@@ -482,10 +482,11 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **Push to talk** (tap mode), **History, the share card, a recorded clip and settings**, **AR mode** (a mark pinned
   in 3D from a frame seen 1.2 s earlier stays on the button, with a stand-in WebXR device), **the access code**.
 
-Latest full run: 18/18 and 83/83. Marks on the moving camera: the port's arrow median 2.4%, p90 4.4%; the Input
-button's circle median 1.8%, p90 2.5% of the screen's width; in AR, median 1.1%. One test is known to be flaky: in
-about one run in four, "live, scripted" fails its p90 limit (7%) after a re-point from a frame seen 1.4 s earlier,
-during the hand's pass; it did so before this round of work too (checked against the earlier commit).
+Latest full run: 19/19 and 83/83. Marks on the moving camera: the port's arrow median 1.6%, p90 2.4%; the Input
+button's circle median 1.6%, p90 2.3% of the screen's width; in AR, median 1.0%. "Live, scripted" passed 12 runs out
+of 12 (arrow p90 2.3–2.4% each time); it used to fail its p90 limit (7%) about one run in five, after a re-point from
+a frame seen 1.4 s earlier, until the tracker refitted each frame's motion on all its inliers and dropped the points
+that drift from it.
 
 **The evals (with real keys; every call is paid):**
 

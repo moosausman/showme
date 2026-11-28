@@ -1,9 +1,10 @@
 // Making marks stick to things as the phone moves (plan §6.4).
 //
 // Every camera frame: grayscale at 480 px on its long side → corners → pyramidal Lucas–Kanade optical flow from the
-// last frame → a homography by RANSAC (jsfeat, MIT). The homographies are chained into C_t, frame 0 → frame t, so the
-// transform from any recent frame F to now is C_now · C_F⁻¹. That's the latency compensation: a model's coordinates
-// for frame F, arriving a second later, go through it to where the thing is now.
+// last frame → a homography by RANSAC (jsfeat, MIT), refitted by least squares on all its inliers (_refit); scene
+// points that keep drifting from it are dropped and replaced (_pruneScene). The homographies are chained into C_t,
+// frame 0 → frame t, so the transform from any recent frame F to now is C_now · C_F⁻¹. That's the latency
+// compensation: a model's coordinates for frame F, arriving a second later, go through it to where the thing is now.
 //
 // Each mark is an "anchor": moved every frame by the scene's homography, or (when they agree) by the median flow of a
 // small patch of points around it, which follows the thing itself where the scene isn't flat. When the patch and the

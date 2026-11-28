@@ -2032,6 +2032,9 @@ document.addEventListener("visibilitychange", () => {
 function placeEye(now) {
   const eye = $("eye");
   if (client?.checking) S.eyeUntil = now + 700;
+  // (and for a moment after a check's verdict, so one answered between two frames shows it too)
+  const verdictAt = client?.checkTimeline?.verdict;
+  if (verdictAt) S.eyeUntil = Math.max(S.eyeUntil || 0, verdictAt + 700);
   const m = S.eyeUntil > now && S.mode === "live" ? currentMark() : null;
   const on = !!m?.shown && m.state === "ok";
   if (eye.hidden === on) eye.hidden = !on;
