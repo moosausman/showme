@@ -6,11 +6,15 @@
 //   POST /api/turn, /api/check, /api/say, /api/listen, /api/stt-token, /api/ping   Claude live (see each below)
 //   POST /api/point        find one target precisely (Gemini when there's a key for it, else Claude)
 //
-// The API keys never leave the Worker. Every /api route needs the access code (X-Access-Code) and is rate limited.
+// The API keys never leave the Worker. Every /api route needs the access code (X-Access-Code; ACCESS_CODE can list
+// several, comma-separated) and is rate limited; each code's paid requests are added up per day, up to
+// DAILY_SPEND_CAP_USD (src/spend.js).
 import { LIVE_VOICES, liveSetup } from "./prompts.js";
 import { claudeCheck, claudeTurn, claudeTurnStream, pointAt, pointProvider, PROVIDERS, ProviderError } from "./providers.js";
 import { ELEVEN_VOICES, elevenListen, elevenSay, elevenSttToken, VoiceError } from "./voice.js";
 import { JOB_DEFAULTS, modelFor } from "./models.js";
+import { addSpend, codeKey, costOf, overCap } from "./spend.js";
+import { PRICES } from "../public/lib/prices.js";
 
 const MAX_IMAGE_BYTES = 1.5 * 1024 * 1024;
 const LIMITS = {
@@ -110,7 +114,7 @@ function providersAvailable(env) {
 }
 
 /** POST /api/live-token: mint a one-use token for a Live session whose whole setup is locked into it */
-async function liveToken(request, env, fetchImpl) {
+async function liveToken(request, env, fetchImpl, meter = {}) {
   if (!env.GEMINI_API_KEY) return fail(503, "live_unavailable", { message: "GEMINI_API_KEY is not set" });
   const { body, error } = await readJson(request, 8 * 1024);
   if (error) return fail(400, error);
@@ -122,6 +126,8 @@ async function liveToken(request, env, fetchImpl) {
   const setup = liveSetup({ model, voice, handle, lang, strict });
   const now = Date.now();
   const minutes = sessionMinutes(env);
+  // (a Live session's cost is counted up front, for its whole length)
+  meter.liveMinutes = minutes;
   const tokenBody = {
     uses: 1,
     // the token (and so the session) ends a little after the phone's own session cap
@@ -159,7 +165,7 @@ async function liveToken(request, env, fetchImpl) {
 }
 
 /** POST /api/ask: one photo and a question → a normalised answer */
-async function ask(request, env, deps) {
+async function ask(request, env, deps, meter = { calls: [] }) {
   const { body, error } = await readJson(request, Math.ceil(MAX_IMAGE_BYTES * 1.4) + 32 * 1024);
   if (error === "too_large") return fail(413, "too_large", { message: "The photo is too big (1.5 MB at most)." });
   if (error) return fail(400, error);
@@ -187,6 +193,7 @@ async function ask(request, env, deps) {
     const t0 = Date.now();
     try {
       const answer = await deps.providers[name](env, req);
+      if (answer.usage) meter.calls.push({ provider: name, model: answer.model, usage: answer.usage });
       return json({ ...answer, provider: name, ms: Date.now() - t0, ...(errors.length ? { fellBackFrom: errors[0].provider } : {}) });
     } catch (err) {
       const e = err instanceof ProviderError ? err : new ProviderError(name, String(err?.message || err));
@@ -226,7 +233,7 @@ const cleanSteps = (list) => (Array.isArray(list) ? list : []).slice(0, 8).filte
   }));
 
 /** POST /api/turn: Claude live, one turn */
-async function turn(request, env, deps) {
+async function turn(request, env, deps, meter = { calls: [] }) {
   if (!env.ANTHROPIC_API_KEY && !deps.claude && !deps.claudeTurn) return fail(503, "no_claude", { message: "ANTHROPIC_API_KEY is not set on the server." });
   const { body, error } = await readJson(request, Math.ceil(MAX_IMAGE_BYTES * 1.4) + 32 * 1024);
   if (error) return fail(error === "too_large" ? 413 : 400, error);
@@ -248,10 +255,11 @@ async function turn(request, env, deps) {
     lang,
     strict: body.strict === true && !!lang,
   };
-  if (body.stream !== false) return turnStreamed(req, body, env, deps);
+  if (body.stream !== false) return turnStreamed(req, body, env, deps, meter);
   const t0 = Date.now();
   try {
     const out = await (deps.claudeTurn || claudeTurn)(env, req, deps.claude);
+    if (out.usage) meter.calls.push({ provider: "claude", model: out.model, usage: out.usage });
     return json({ ...out, ms: Date.now() - t0 });
   } catch (err) {
     return fail(err.status === 429 ? 429 : 502, "turn_failed", { message: String(err?.message || err).slice(0, 300) });
@@ -260,11 +268,19 @@ async function turn(request, env, deps) {
 
 /** The streamed turn: newline-delimited JSON events (claudeTurnStream), with ElevenLabs' audio in among them when
  *  the phone asks for it (body.tts: {voice}) and the server has a key */
-function turnStreamed(req, body, env, deps) {
+function turnStreamed(req, body, env, deps, meter = { calls: [] }) {
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter();
   const enc = new TextEncoder();
-  const write = (obj) => writer.write(enc.encode(`${JSON.stringify(obj)}\n`)).catch(() => {});
+  // (what it used is added up as the stream ends: Claude's tokens, and what ElevenLabs said)
+  meter.deferred = true;
+  const write = (obj) => {
+    if (obj.t === "end") {
+      if (obj.usage) meter.calls.push({ provider: "claude", model: obj.model, usage: obj.usage });
+      if (tts && obj.say) meter.ttsChars = (meter.ttsChars || 0) + obj.say.length;
+    }
+    return writer.write(enc.encode(`${JSON.stringify(obj)}\n`)).catch(() => {});
+  };
   const tts = body.tts && env.ELEVENLABS_API_KEY ? { voice: typeof body.tts.voice === "string" ? body.tts.voice : "" } : null;
   (async () => {
     try {
@@ -273,13 +289,14 @@ function turnStreamed(req, body, env, deps) {
       await write({ t: "error", status: err.status === 429 ? 429 : err.status === 503 ? 503 : 502, message: String(err?.message || err).slice(0, 300) });
     } finally {
       writer.close().catch(() => {});
+      await meter.settle?.();
     }
   })();
   return new Response(readable, { headers: { "content-type": "application/x-ndjson; charset=utf-8", ...SECURITY_HEADERS } });
 }
 
 /** POST /api/check: is the open step done in this frame? */
-async function check(request, env, deps) {
+async function check(request, env, deps, meter = { calls: [] }) {
   if (!env.ANTHROPIC_API_KEY && !deps.claude && !deps.claudeCheck) return fail(503, "no_claude");
   const { body, error } = await readJson(request, Math.ceil(MAX_IMAGE_BYTES * 1.4) + 8 * 1024);
   if (error) return fail(error === "too_large" ? 413 : 400, error);
@@ -290,7 +307,9 @@ async function check(request, env, deps) {
   try {
     const target = typeof body.target === "string" ? body.target.slice(0, 40) : "";
     const thumb = typeof body.thumb === "string" && /^[A-Za-z0-9+/=]+$/.test(body.thumb.slice(0, 2000)) && body.thumb.length < 400 * 1024 ? body.thumb : undefined;
-    return json(await (deps.claudeCheck || claudeCheck)(env, { ...f, thumb, step: { ...step, target }, model: claudeChoice(body).model }, deps.claude));
+    const out = await (deps.claudeCheck || claudeCheck)(env, { ...f, thumb, step: { ...step, target }, model: claudeChoice(body).model }, deps.claude);
+    if (out.usage) meter.calls.push({ provider: "claude", model: out.model, usage: out.usage });
+    return json(out);
   } catch (err) {
     return fail(err.status === 429 ? 429 : 502, "check_failed", { message: String(err?.message || err).slice(0, 300) });
   }
@@ -298,7 +317,7 @@ async function check(request, env, deps) {
 
 /** POST /api/point: {image, width, height, label, step?, refine?, not_here?, hint?, provider?, model?} → one target,
  *  found or not: {found, point: [x, y], box: [x0, y0, x1, y1] (0–1 of the picture), confidence, provider, model} */
-async function point(request, env, deps) {
+async function point(request, env, deps, meter = { calls: [] }) {
   const { body, error } = await readJson(request, Math.ceil(MAX_IMAGE_BYTES * 1.4) + 8 * 1024);
   if (error) return fail(error === "too_large" ? 413 : 400, error);
   const f = frameOf(body);
@@ -319,6 +338,7 @@ async function point(request, env, deps) {
   const t0 = Date.now();
   try {
     const out = await (deps.pointAt || pointAt)(env, req, { fetchImpl: deps.fetch, client: deps.claude });
+    if (out.usage) meter.calls.push({ provider: out.provider, model: out.model, usage: out.usage });
     return json({ ...out, ms: Date.now() - t0 });
   } catch (err) {
     const status = err.status === 429 ? 429 : err.status === 503 ? 503 : 502;
@@ -327,11 +347,12 @@ async function point(request, env, deps) {
 }
 
 /** POST /api/say: {text, voice} → spoken MP3 (ElevenLabs) */
-async function say(request, env, deps) {
+async function say(request, env, deps, meter = {}) {
   const { body, error } = await readJson(request, 8 * 1024);
   if (error) return fail(400, error);
   const text = typeof body.text === "string" ? body.text.trim().slice(0, 600) : "";
   if (!text) return fail(400, "no_text");
+  meter.ttsChars = text.length;
   try {
     const pcm = body.format === "pcm";
     const res = await elevenSay(env, { text, voice: body.voice, format: pcm ? "pcm" : "mp3" }, deps.fetch);
@@ -342,7 +363,9 @@ async function say(request, env, deps) {
 }
 
 /** POST /api/stt-token: a single-use token for ElevenLabs' realtime speech-to-text (the phone streams to it directly) */
-async function sttToken(env, deps) {
+async function sttToken(env, deps, meter = {}) {
+  // (a realtime transcription runs while the button's held: 30 s at most)
+  meter.sttSeconds = 30;
   try {
     return json(await elevenSttToken(env, deps.fetch));
   } catch (err) {
@@ -351,7 +374,7 @@ async function sttToken(env, deps) {
 }
 
 /** POST /api/listen?lang=…: a clip of speech (audio/wav) → its words (ElevenLabs) */
-async function listen(request, env, deps) {
+async function listen(request, env, deps, meter = {}) {
   const type = (request.headers.get("content-type") || "").split(";")[0];
   if (!/^audio\/(wav|x-wav|webm|mp4|mpeg|ogg)$/.test(type)) return fail(415, "not_audio");
   const len = Number(request.headers.get("content-length") || 0);
@@ -359,6 +382,8 @@ async function listen(request, env, deps) {
   const audio = await request.arrayBuffer();
   if (!audio.byteLength || audio.byteLength > 2 * 1024 * 1024) return fail(audio.byteLength ? 413 : 400, audio.byteLength ? "too_large" : "no_audio");
   const lang = new URL(request.url).searchParams.get("lang") || "";
+  // (how long it is: a 16 kHz 16-bit WAV's samples, else roughly by its size)
+  meter.sttSeconds = type === "audio/wav" || type === "audio/x-wav" ? Math.max(0, audio.byteLength - 44) / 32000 : audio.byteLength / 16000;
   try {
     return json(await elevenListen(env, { audio, type, lang: LANG_RE.test(lang) ? lang : "" }, deps.fetch));
   } catch (err) {
@@ -393,9 +418,25 @@ export function makeWorker(deps = {}) {
       const origin = request.headers.get("origin");
       if (origin && hostOf(origin) !== url.host) return fail(403, "wrong_origin");
       if (!env.ACCESS_CODE) return fail(503, "not_configured", { message: "ACCESS_CODE is not set on the server." });
-      if (!sameCode(request.headers.get("x-access-code") || "", env.ACCESS_CODE)) return fail(401, "bad_code");
+      const given = request.headers.get("x-access-code") || "";
+      const codes = String(env.ACCESS_CODE).split(",").map((c) => c.trim()).filter(Boolean);
+      if (!codes.some((c) => sameCode(given, c))) return fail(401, "bad_code");
       const lim = await limited(env, route, clientIp(request));
       if (!lim.ok) return fail(429, "rate_limited", { retryAfter: lim.retryAfter }, { "retry-after": String(lim.retryAfter) });
+      // the day's spending for this code: what's paid for stops at the cap
+      const key = codeKey(given);
+      const paid = route !== "session" && route !== "ping";
+      if (paid) {
+        const cap = await overCap(env, key);
+        if (cap.over) return fail(429, "daily_cap", { message: "Today's spending limit for this access code is used up. It starts again at midnight UTC.", spent: +cap.spent.toFixed(4), cap: cap.cap });
+      }
+      // what this request uses, added to the day's spend once it's done (a streamed turn: when its stream ends)
+      const meter = { calls: [], ttsChars: 0, sttSeconds: 0, liveMinutes: 0, deferred: false, settled: false };
+      meter.settle = () => {
+        if (meter.settled) return;
+        meter.settled = true;
+        return addSpend(env, key, costOf(meter, PRICES.geminiLive?.perMinute));
+      };
       try {
         if (route === "session") {
           return json({
@@ -412,18 +453,24 @@ export function makeWorker(deps = {}) {
             jobs: Object.fromEntries(Object.keys(JOB_DEFAULTS).map((job) => [job, modelFor(job, env)])),
             // what finds targets precisely, and when it's asked
             pointing: { provider: pointProvider(env), passes: env.POINT_PASSES === "one" ? "one" : "two" },
+            spend: await overCap(env, codeKey(given)).then((c) => ({ today: +c.spent.toFixed(4), cap: c.cap })),
           });
         }
-        if (route === "token") return await liveToken(request, env, d.fetch);
-        if (route === "turn") return await turn(request, env, d);
-        if (route === "check") return await check(request, env, d);
-        if (route === "say") return await say(request, env, d);
-        if (route === "listen") return await listen(request, env, d);
-        if (route === "stt") return await sttToken(env, d);
-        if (route === "point") return await point(request, env, d);
         // (warms the connection the moment the talk button's pressed)
         if (route === "ping") return json({ ok: true });
-        return await ask(request, env, d);
+        const handlers = {
+          token: () => liveToken(request, env, d.fetch, meter),
+          turn: () => turn(request, env, d, meter),
+          check: () => check(request, env, d, meter),
+          say: () => say(request, env, d, meter),
+          listen: () => listen(request, env, d, meter),
+          stt: () => sttToken(env, d, meter),
+          point: () => point(request, env, d, meter),
+          ask: () => ask(request, env, d, meter),
+        };
+        const res = await handlers[route]();
+        if (!meter.deferred) await meter.settle();
+        return res;
       } catch (err) {
         return fail(500, "server_error", { message: String(err?.message || err).slice(0, 200) });
       }

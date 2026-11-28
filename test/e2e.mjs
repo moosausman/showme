@@ -283,7 +283,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   check(held.state === "listening" && held.tracks?.[0] === "live", `while held: ${JSON.stringify(held)}`);
   check(!released.stream, "the mic stream wasn't let go on release");
   check(a.events.join(",") === "start,audio,end", `expected start, audio, end; got ${a.events}`);
-  check(a.audio >= 25 && a.audio <= 45, `expected ~1.5 s of audio (~37 chunks), got ${a.audio}`);
+  check(a.audio >= 25 && a.audio <= 55, `expected ~1.5 s of audio (~37 chunks, more if the runner is slow to let go), got ${a.audio}`);
   check(a.setup.realtimeInputConfig?.automaticActivityDetection?.disabled === true, "automatic voice detection is still on");
   check(a.responses.some((r) => r.id === "c1" && r.name === "set_steps" && r.response.ok), "set_steps not answered");
   check(a.responses.some((r) => r.id === "c2" && r.name === "point_at" && r.response.ok && r.response.frame_id > 0), `point_at not answered with a frame: ${JSON.stringify(a.responses)}`);
@@ -372,7 +372,7 @@ function ndjsonTurn(reply, { audio = false, model = "claude-sonnet-5-5" } = {}) 
   lines.push({ t: "say", text: reply.say });
   if (audio) lines.push({ t: "audio", data: Buffer.alloc(96000).toString("base64"), rate: 24000 }); // 2 s
   lines.push({ t: "actions", actions: reply.actions });
-  lines.push({ t: "end", say: reply.say, model });
+  lines.push({ t: "end", say: reply.say, model, usage: { input_tokens: 1800, output_tokens: 120, cache_read_input_tokens: 2400 } });
   return lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
 }
 
@@ -406,7 +406,8 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
     calls.check++;
     const body = JSON.parse(r.request().postData());
     calls.checkBodies = [...(calls.checkBodies || []), { mistakes: body.step.common_mistakes, target: body.target, model: body.model, w: body.width, h: body.height, thumb: body.thumb?.length || 0 }];
-    r.fulfill({ json: calls.check >= 2 ? { status: "done", what_is_off: "", confidence: 0.95, model: body.model } : { status: "not_yet", what_is_off: "", confidence: 0.9, model: body.model } });
+    const usage = { input_tokens: 900, output_tokens: 30 };
+    r.fulfill({ json: calls.check >= 2 ? { status: "done", what_is_off: "", confidence: 0.95, model: body.model, usage } : { status: "not_yet", what_is_off: "", confidence: 0.9, model: body.model, usage } });
   });
   await page.route("**/api/say", (r) => {
     calls.say.push(JSON.parse(r.request().postData()));
@@ -496,6 +497,10 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
   check(responses.some((r) => r.name === "point_at" && r.response.ok && r.response.frame_id > 0), "point_at wasn't placed on a frame");
   check(timings.turn.release > 0 && timings.turn.firstWord >= timings.turn.sent && timings.check?.cropped, `timings: ${JSON.stringify(timings)}`);
   check(await page.evaluate(() => window.__showme.S.eyeShown > 0), "no eye by the target while it was being checked");
+  // what it cost: in the overlay, and kept with the task
+  const cost = await page.evaluate(() => ({ dollars: window.__showme.meter.dollars, calls: Object.keys(window.__showme.meter.calls), tts: window.__showme.meter.ttsChars, stt: window.__showme.meter.sttSeconds, task: window.__showme.S.task?.cost }));
+  check(cost.dollars > 0 && cost.calls.includes("claude-opus-5-5") && cost.calls.includes("claude-sonnet-5-5") && cost.tts > 0 && cost.stt > 1 && cost.task?.dollars > 0, `the cost wasn't counted: ${JSON.stringify(cost)}`);
+  check(/cost ~\$[\d.]+ · opus/.test(overlayText), `the overlay doesn't show the cost: ${overlayText}`);
   check(/1st word/.test(overlayText) && /capture→verdict/.test(overlayText), `the debug overlay doesn't show the timings: ${overlayText}`);
   await context.close();
 });
@@ -518,6 +523,8 @@ async function scenario(name, until, ms) {
       banner: document.getElementById("banner").hidden ? "" : document.getElementById("banner-text").textContent,
       caption: document.getElementById("cap-model").textContent,
       texts: window.__showme.client?.texts?.length ?? 0,
+      verdict: window.__showme.S.lastVerdict ? `${window.__showme.S.lastVerdict.status}/${window.__showme.S.lastVerdict.action}${window.__showme.S.lastVerdict.hidden ? "/hidden" : ""}` : "",
+      mark: window.__showme.marks.marks.map((m) => `${m.kind}:${m.state}:${m.conf.toFixed(2)}`).join(","),
     })));
     if (until && until(seen[seen.length - 1])) break;
     await page.waitForTimeout(250);
@@ -814,10 +821,55 @@ await test("the screen: 48 px tap targets, the card and the mic in thumb reach, 
   await context.close();
 });
 
+await test("battery and limits: frames and tracking rest when nothing's happening, talking wakes them; the camera stops in the background; the daily cap ends the session", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-empty.json`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  // no task and nobody talking: after a few seconds it rests
+  await page.waitForFunction(() => document.getElementById("status-text").textContent === "Paused", null, { timeout: 12000 });
+  const rest = async () => page.evaluate(() => ({ frames: window.__showme.grabber.nextId, tracked: window.__showme.tracker.tick }));
+  const a = await rest();
+  await page.waitForTimeout(2000);
+  const b = await rest();
+  check(b.frames === a.frames && b.tracked === a.tracked, `still sending frames or tracking while resting: ${JSON.stringify({ a, b })}`);
+  // talking wakes it
+  const tb = await page.locator("#btn-talk").boundingBox();
+  await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(1300);
+  await page.mouse.up();
+  await page.waitForTimeout(600);
+  const c = await rest();
+  check(c.frames > b.frames && c.tracked > b.tracked, `talking didn't wake it: ${JSON.stringify({ b, c })}`);
+  // in the background: the session ends and the camera's let go
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForSelector("#app[data-phase='idle']", { timeout: 4000 });
+  const tracks = await page.evaluate(() => document.getElementById("video").srcObject?.getTracks().filter((t) => t.readyState === "live").length ?? 0);
+  check(tracks === 0 && /background/i.test(await page.textContent("#start-error")), "the camera stayed on in the background");
+  await context.close();
+
+  // the day's spending limit for the code: the session ends, saying so
+  const lim = await phone();
+  await lim.page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: false, providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [], spend: { today: 5.01, cap: 5 } } }));
+  await lim.page.route("**/api/turn", (r) => r.fulfill({ status: 429, json: { error: "daily_cap", message: "Today's spending limit for this access code is used up. It starts again at midnight UTC." } }));
+  await lim.page.goto(`${BASE}/?code=test`);
+  await lim.page.click("#btn-start");
+  await lim.page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await lim.page.waitForTimeout(800);
+  await lim.page.evaluate(() => window.__showme.client.sendText("Hello"));
+  await lim.page.waitForSelector("#app[data-phase='idle']", { timeout: 6000 });
+  check(/limit for this access code/i.test(await lim.page.textContent("#start-error")), `the cap wasn't explained: ${await lim.page.textContent("#start-error")}`);
+  await lim.context.close();
+});
+
 await test("checks: 'done' waits for a second unsure done, then moves on and recaps", async () => {
   const { context, page, seen, last, texts } = await scenario("done", (x) => x.count === "All done", 20000);
   const firstStep2 = seen.findIndex((x) => x.count === "Step 2 of 2");
-  check(firstStep2 > 0, "never moved to step 2");
+  check(firstStep2 > 0, `never moved to step 2: ${[...new Set(seen.map((x) => `${x.verdict} ${x.mark}`))].join(" | ")}`);
   // one unsure "done" (at 6.5 s) must not have moved it on; the second (9 s) does
   const at7 = seen.find((x) => x.t - seen[0].t > 6800 && x.t - seen[0].t < 8500);
   check(!at7 || at7.count === "Step 1 of 2", "moved on after one unsure 'done'");

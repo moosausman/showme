@@ -20,6 +20,7 @@ import { ARView, arSupported } from "./xr.js";
 import { cleanVerdict, judge, newJudge, recap, rulesFor } from "./lib/verdict.js";
 import { Talk } from "./talk.js";
 import { Pointer } from "./pointing.js";
+import { formatDollars, Meter } from "./cost.js";
 import { isSmall } from "./lib/pointing.js";
 
 const $ = (id) => document.getElementById(id);
@@ -28,7 +29,9 @@ const MOCK = params.get("mock"); // "1" (snapshot answers) or "live" (a scripted
 const DEBUG = params.has("debug") || (!params.has("demo") && loadSettings().debug);
 const LAG_MS = Number(params.get("lag")) || 300; // a frame is only "seen" this long after it's sent
 const FRAME_MS = 1000; // one frame a second to the model (its limit)
-const IDLE_PAUSE_MS = 20000; // no task and nobody talking: stop sending frames
+const IDLE_PAUSE_MS = 20000; // nothing happening this long: stop sending frames and checking
+const NO_TASK_PAUSE_MS = 6000; // no task (and nobody talking) this long: the same
+const TRACK_MIN_MS = 32; // the tracker at 30 frames a second at most
 const CODE_KEY = "showme:code";
 const LOST_CONF = 0.42;
 // when to check the open step (Claude): something changed round the target, then it's held still this long; again
@@ -80,13 +83,18 @@ const sound = new Sound();
 const tracker = new Tracker();
 const grabber = new FrameGrabber({ stamp: params.get("stamp") !== "0" });
 const snapGrabber = new FrameGrabber({ longSide: 1024, quality: 0.8, stamp: false });
+// what this session costs, roughly (public/cost.js)
+const meter = new Meter();
 // finding targets precisely: a second, close-up look at small ones; "Not there"; a lost mark found again
 const pointer = new Pointer({
   api: (path, opts) => api(path, opts),
   provider: () => (MOCK || S.ar ? null : S.server?.pointing?.provider || null),
   choice: () => claudeChoice(S.settings, "point"),
 });
-pointer.onPassed = (t) => (S.timings.point = t);
+pointer.onPassed = (t) => {
+  S.timings.point = t;
+  for (const p of t.passes) meter.call(p);
+};
 
 const bounds = () => {
   const r = overlay.getBoundingClientRect();
@@ -108,7 +116,7 @@ const buddy = new Buddy(overlay, bounds);
 // (a new mark draws itself in once the buddy has flown to it)
 marks.drawDelay = (sx, sy) => buddy.delayFor(sx, sy);
 
-window.__showme = { S, marks, buddy, tracker, grabber, sound, get client() { return client; }, get talk() { return talk; } };
+window.__showme = { S, marks, buddy, tracker, grabber, sound, meter, get client() { return client; }, get talk() { return talk; } };
 
 // ------------------------------------------------------------------ ui helpers
 
@@ -358,6 +366,7 @@ function goToStep(i, { tellModel = false, why = "" } = {}) {
 // ------------------------------------------------------------------ tool calls (live)
 
 function handleTool({ id, name, args }) {
+  S.lastActivity = performance.now();
   let res;
   try {
     res = runTool(name, args || {});
@@ -484,13 +493,17 @@ function runTool(name, args) {
 // ------------------------------------------------------------------ checking the user's work
 
 /** The open step's first target, as its mark */
-const currentMark = () => marks.marks.find((m) => m.step === S.current + 1) || null;
+const currentMark = () => marks.marks.find((m) => m.step === S.current + 1 && (m.kind === "arrow" || m.kind === "circle" || m.kind === "box")) || null;
 
-/** Whether the open step's target was covered or off screen in a frame (by the tracker, or AR) */
+/** Whether the open step's target was out of the camera's view (not just under the step card, which the camera still
+ *  sees past) */
+const outOfFrame = (m) => m.u < -0.02 || m.u > 1.02 || m.v < -0.02 || m.v > 1.02;
+
+/** Whether the open step's target was covered or out of view in a frame (by the tracker, or AR) */
 function targetHidden(frameId) {
   const m = currentMark();
   if (!m) return false;
-  if (m.state === "off") return true;
+  if (outOfFrame(m)) return true;
   if (m.pin) return m.conf < LOST_CONF;
   const sent = grabber.sent.find((f) => f.id === frameId);
   if (m.anchor && sent?.ref) return (tracker.confAt(m.anchor, sent.ref) ?? 1) < LOST_CONF;
@@ -501,7 +514,7 @@ function targetHidden(frameId) {
 function targetHiddenAt(ref) {
   const m = currentMark();
   if (!m) return false;
-  if (m.state === "off") return true;
+  if (outOfFrame(m)) return true;
   if (m.anchor) return (tracker.confAt(m.anchor, ref) ?? 1) < LOST_CONF;
   return m.state === "lost";
 }
@@ -519,6 +532,10 @@ function tell(text, note = "say") {
 
 /** A step check's verdict ({status, what_is_off, confidence, step, frame}): what to do about it (lib/verdict.js) */
 function onCheck(v) {
+  if (v.usage) {
+    meter.call({ provider: "claude", model: v.model, usage: v.usage });
+    noteCost();
+  }
   if (!S.steps.length || S.done) return { action: "none" };
   if (v.step && Number(v.step) !== S.current + 1) return { action: "none", why: "another step" };
   const now = performance.now();
@@ -569,6 +586,16 @@ function onCheck(v) {
     tell(text, "show");
   }
   return d;
+}
+
+/** A task's cost so far, kept with it */
+function noteCost() {
+  if (!S.task) return;
+  const cost = { dollars: +(meter.dollars - (S.task.costFrom || 0)).toFixed(4), partial: meter.partial };
+  if (cost.dollars !== S.task.cost?.dollars) {
+    S.task.cost = cost;
+    keepTask();
+  }
 }
 
 /** The last step's done: the recap */
@@ -655,9 +682,20 @@ async function notThere() {
 
 // ------------------------------------------------------------------ live mode
 
+/** Whether to stop sending frames and checking: nothing's happened for a while (nobody talking, nothing moving at the
+ *  target, nothing from the model), or there's no task and nobody's talked for a few seconds. Talking, or a hand at
+ *  the target, starts it again at once. */
 function framesPaused() {
   const task = S.steps.length && !S.done;
-  return !task && !marks.marks.length && performance.now() - S.lastVoiceAt > IDLE_PAUSE_MS;
+  const idle = performance.now() - Math.max(S.lastVoiceAt, S.lastActivity || 0, S.awaitingReply ? performance.now() : 0);
+  return idle > IDLE_PAUSE_MS || (!task && !marks.marks.length && idle > NO_TASK_PAUSE_MS);
+}
+
+/** Something's happening at the target (a hand there, or what's there changed), for framesPaused */
+function noteActivity(now) {
+  const m = currentMark();
+  const act = m?.anchor ? tracker.activity(m.anchor) : null;
+  if (act && (act.motion > CHECK.moving || act.change > CHECK.change)) S.lastActivity = now;
 }
 
 async function getToken(handle) {
@@ -719,6 +757,7 @@ async function speakText(text) {
   try {
     if (usesEleven()) {
       try {
+        meter.tts(text.length);
         await streamSpeech(text);
         while (sound.playing) await new Promise((r) => setTimeout(r, 80));
         return;
@@ -741,6 +780,7 @@ async function prepareClips() {
   S.clips = {};
   if (!usesEleven()) return;
   for (const [k, text] of Object.entries(CLIPS)) {
+    meter.tts(text.length);
     try {
       const res = await fetch("/api/say", { method: "POST", headers: { "content-type": "application/json", "x-access-code": code() || S.code || "" }, body: JSON.stringify({ text, voice: S.settings.elVoice, format: "pcm" }) });
       if (res.ok) S.clips[k] = new Uint8Array(await res.arrayBuffer());
@@ -783,8 +823,27 @@ async function startLive() {
         })
       : new LiveClient({ getToken });
   const c = client;
-  c.addEventListener("busy", (e) => client === c && (S.thinking = e.detail.on));
-  c.addEventListener("timing", (e) => client === c && (S.timings[e.detail.kind] = e.detail));
+  c.addEventListener("busy", (e) => {
+    if (client !== c) return;
+    S.thinking = e.detail.on;
+    // (a turn under way needs a frame, paused or not)
+    if (e.detail.on) {
+      S.lastActivity = performance.now();
+      S.forceFrame = true;
+    }
+  });
+  c.addEventListener("timing", (e) => {
+    if (client !== c) return;
+    const t = e.detail;
+    S.timings[t.kind] = t;
+    if (t.usage) meter.call({ provider: "claude", model: t.model, usage: t.usage });
+    if (t.kind === "turn") {
+      if (t.audio && t.sayChars) meter.tts(t.sayChars);
+      if (t.press != null && t.release != null && t.how && t.how !== "browser") meter.stt((t.release - t.press) / 1000);
+    }
+    noteCost();
+  });
+  c.addEventListener("usage", (e) => client === c && (meter.live(e.detail.tokens), noteCost()));
   c.addEventListener("check", (e) => client === c && onCheck(e.detail));
   c.addEventListener("open", (e) => {
     if (client !== c) return;
@@ -799,10 +858,11 @@ async function startLive() {
       c.sendText(`[phone] Continuing a task from a previous session. Steps: ${list} We're on step ${S.current + 1}. Call point_at for it when you can see it. Don't call set_steps again unless the user asks for something new.`);
     }
     if (!e.detail.resumed && engine === "claude") prepareClips();
+    S.lastActivity = performance.now();
     // the session's time limit runs from its start (a resumed connection doesn't restart it)
     if (!e.detail.resumed) {
       clearTimeout(S.sessionTimer);
-      S.sessionTimer = setTimeout(() => endLive("Session limit reached. Tap Start to keep going; your steps are kept."), c.sessionMs || 300000);
+      S.sessionTimer = setTimeout(() => endLive("Session limit reached. Tap Start to keep going; your steps are kept."), S.server?.sessionMs || c.sessionMs || 300000);
     }
   });
   c.addEventListener("audio", (e) => {
@@ -865,6 +925,8 @@ async function startLive() {
     if (client !== c) return;
     if (!e.detail.fatal) return;
     console.warn("live connection closed:", e.detail.reason);
+    // (the day's spending limit: nothing else will work either)
+    if (/spending limit/i.test(e.detail.reason || "")) return endLive("Today's limit for this access code is used up. It starts again at midnight UTC.");
     fallBack("The live connection dropped, so it switched to snapshot mode.");
   });
 
@@ -1006,7 +1068,15 @@ function onFrame() {
   // to track every frame, every other one, which optical flow's pyramid copes with)
   S.frameNo = (S.frameNo || 0) + 1;
   S.trackMs = (S.trackMs ?? 8) * 0.95 + (tracker.stats.ms || 0) * 0.05;
-  if (S.trackMs < 24 || S.frameNo % 2 === 0) tracker.process(video, vw, vh);
+  // the tracker (at 480 px, at most 30 times a second; every other frame on a slow phone) rests when there's nothing
+  // to follow and nothing on its way (it needs its history for a mark the model is about to place)
+  const tnow = performance.now();
+  const needed = marks.marks.length || S.frozen || S.ar || !framesPaused() || pointer.waiting.length;
+  if (needed && tnow - (S.trackedAt || 0) >= TRACK_MIN_MS && (S.trackMs < 24 || S.frameNo % 2 === 0)) {
+    tracker.process(video, vw, vh);
+    S.trackedAt = tnow;
+    noteActivity(tnow);
+  }
   if (pointer.waiting.length) pointer.take(video, tracker.ref());
   if (S.mode !== "live" || S.phase !== "live" || !client?.ready) return;
   const now = performance.now();
@@ -1025,7 +1095,7 @@ function onFrame() {
  *  frame. Watches the tracker's patch round the target: a change there (or a hand moving there), then still for
  *  CHECK.settleMs → "settled". A slower backup timer catches what the tracker missed. */
 function maybeCheck(vw, vh, now) {
-  if (!S.steps.length || S.done || client.checking || client.busy || talk.active) return;
+  if (!S.steps.length || S.done || client.checking || client.busy || talk.active || framesPaused()) return;
   const w = (S.watch ||= { since: now, changed: false, stillSince: 0, last: now, confirmAt: 0 });
   if (w.step !== S.current) Object.assign(w, { step: S.current, since: now, changed: false, stillSince: 0, last: now, confirmAt: 0 });
   if (now - w.last < CHECK.gapMs) return;
@@ -1136,10 +1206,13 @@ async function ask(question) {
         body: JSON.stringify({ image, width: shot.w, height: shot.h, question, history: S.history, ...effectiveLang(S.settings), ...claudeChoice(S.settings, "snapshot"), provider: params.get("provider") || undefined }),
       });
     }
+    if (answer.usage) meter.call({ provider: answer.provider, model: answer.model, usage: answer.usage });
     showAnswer(answer, question);
+    noteCost();
     if (still) lookCloser(await still, ref);
   } catch (err) {
     if (err.status === 401) return codeRejected();
+    if (capReached(err)) return unfreeze();
     const msg = err.status === 429 ? `Too many questions for now. Try again in ${Math.ceil((err.retryAfter || 60) / 60)} min.` : err.status === 413 ? "That photo was too big." : `Couldn't get an answer: ${err.message}`;
     banner("error", msg, 6000);
     unfreeze();
@@ -1282,9 +1355,16 @@ async function apiStream(path, body) {
   }
   if (!res.ok) {
     const data = await res.json().catch(() => null);
-    throw Object.assign(new Error(data?.message || data?.error || `HTTP ${res.status}`), { status: res.status });
+    throw Object.assign(new Error(data?.message || data?.error || `HTTP ${res.status}`), { status: res.status, code: data?.error });
   }
   return res;
+}
+
+/** The server's daily spending limit for this code is used up */
+function capReached(err) {
+  if (err?.code !== "daily_cap") return false;
+  banner("error", "Today's limit for this access code is used up. It starts again at midnight UTC.", 9000);
+  return true;
 }
 
 function codeRejected() {
@@ -1313,6 +1393,7 @@ function showStartError(text, isError = true) {
 
 async function start(mode) {
   showStartError("");
+  meter.reset();
   $("btn-start").disabled = true;
   const typed = $("code-input").value.trim();
   if (typed) keepCode(typed);
@@ -1505,6 +1586,7 @@ function startTask({ mode, question, steps, say: said = "", shot = null }) {
     done: false,
     lang: effectiveLang(S.settings).lang,
     shot,
+    costFrom: meter.dollars,
   };
   keepTask();
 }
@@ -1672,7 +1754,7 @@ async function historySheet() {
         t.shot?.image ? h("img", { src: t.shot.image, alt: "" }) : h("span", { class: "noimg" }),
         h("span", { class: "t-text" },
           h("span", { class: "t-q", dir: "auto" }, t.question || t.steps[0]?.text || "A question"),
-          h("span", { class: "t-meta" }, `${t.steps.length} step${t.steps.length === 1 ? "" : "s"} · ${t.done ? "done ✓" : t.reached ? `got to step ${t.reached + 1}` : "not finished"} · ${ago(t.at)}`)))))));
+          h("span", { class: "t-meta" }, `${t.steps.length} step${t.steps.length === 1 ? "" : "s"} · ${t.done ? "done ✓" : t.reached ? `got to step ${t.reached + 1}` : "not finished"} · ${ago(t.at)}${t.cost?.dollars ? ` · ~${formatDollars(t.cost.dollars)}${t.cost.partial ? "+" : ""}` : ""}`)))))));
     body.append(h("div", { class: "row-actions" }, h("button", { class: "btn danger", type: "button", on: { click: async () => {
       if (!confirm("Delete all of your history on this phone?")) return;
       await clearTasks();
@@ -1917,8 +1999,25 @@ window.addEventListener("offline", () => banner("error", "You're offline."));
 window.addEventListener("online", () => $("banner").dataset.kind === "error" && banner(null));
 window.addEventListener("resize", layoutBottom);
 document.addEventListener("visibilitychange", () => {
-  // a session left running in the background costs money and can't see anything useful
+  // a session left running in the background costs money and can't see anything useful: the camera, tracking and
+  // checks stop with it
   if (document.hidden && S.mode === "live" && client) endLive("Paused while showme was in the background. Tap Start to carry on.");
+  else if (document.hidden && stream && S.mode === "snapshot") {
+    stopFrames?.();
+    stopFrames = null;
+    stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+    S.cameraAsleep = true;
+  }
+  if (!document.hidden && S.cameraAsleep && S.phase === "snapshot") {
+    S.cameraAsleep = false;
+    openCamera({ audio: false }).then((s) => {
+      stream = s;
+      video.srcObject = s;
+      video.play().catch(() => {});
+      if (!stopFrames) stopFrames = onEveryFrame(video, onFrame);
+    }).catch(() => toast("The camera didn't come back. Tap ✕ and Start again."));
+  }
   if (!document.hidden && stream) keepAwake(true);
 });
 
@@ -1951,6 +2050,7 @@ function timingText() {
     if (t.server) out.push(`  server: ${Object.entries(t.server).map(([k, v]) => `${k} ${Math.round(v)}`).join(" ")}`);
     if (t.frameAge != null) out.push(`  frame age ${Math.round(t.frameAge)}`);
   }
+  out.push(meter.text() + (S.server?.spend ? ` · today ${formatDollars(S.server.spend.today)} of ${formatDollars(S.server.spend.cap)}` : ""));
   const p = S.timings.point;
   if (p) out.push(`point (${p.passes.map((x) => `${x.provider} ${Math.round(x.ms || 0)}${x.found ? "" : " ✗"}`).join(" → ") || "-"}): ${Math.round(p.ms)} ms${p.found ? "" : ", not found"}`);
   if (c) {

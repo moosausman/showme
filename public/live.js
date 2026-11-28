@@ -85,6 +85,14 @@ export class LiveClient extends EventTarget {
   }
 
   handleMessage(msg) {
+    // (what the session's used so far, for the cost estimate: the Live API reports it as it goes)
+    if (msg.usageMetadata?.totalTokenCount) {
+      // (a running total, or a turn's own: either way, what's new)
+      const total = msg.usageMetadata.totalTokenCount;
+      const prev = this.tokens || 0;
+      this.emit("usage", { tokens: total >= prev ? total - prev : total });
+      this.tokens = total;
+    }
     const sc = msg.serverContent;
     if (sc) {
       if (sc.interrupted) this.emit("interrupted");

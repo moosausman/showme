@@ -12,21 +12,31 @@ run_worker_first = ["/api/*"]
 # Model names change often, the Live ones especially: check the Gemini Live API docs before deploying.
 GEMINI_LIVE_MODEL = "gemini-3.1-flash-live-preview"
 GEMINI_MODEL = "gemini-3.7-flash"
-CLAUDE_MODEL = "claude-sonnet-5-5"
 DEFAULT_PROVIDER = "claude"
-# Claude live: the model that checks "is this step done?" every few seconds (defaults to CLAUDE_MODEL)
-# CLAUDE_CHECK_MODEL = "claude-haiku-5-5"
+# A Claude model for each job (src/models.js has the defaults; the phone's Settings can choose too):
+# CLAUDE_PLAN_MODEL = "claude-sonnet-5-5"      planning and talking (CLAUDE_PLAN_EFFORT = "low")
+# CLAUDE_CHECK_MODEL = "claude-haiku-5-5"      checking each step
+# CLAUDE_POINT_MODEL = "claude-haiku-5-5"      pointing again, the close-up second look
+# CLAUDE_SNAPSHOT_MODEL = "claude-opus-5-5"    snapshot answers (CLAUDE_SNAPSHOT_EFFORT = "high")
+# CLAUDE_DEEP_MODEL = "claude-opus-5-5"        deep mode
+# Pointing: Gemini when there's a key for it, else Claude; one pass or two (the close-up)
+# POINT_PROVIDER = "auto"
+# POINT_PASSES = "two"
+# GEMINI_POINT_MODEL = "gemini-3.7-flash"
 # ElevenLabs: showme's voice and ears in Claude live mode (needs ELEVENLABS_API_KEY)
 ELEVENLABS_TTS_MODEL = "eleven_flash_v2_5"
 ELEVENLABS_STT_MODEL = "scribe_v2"
 LIVE_VOICE = "Puck"
+# A live session's length (1 to 15 minutes)
 LIVE_SESSION_MINUTES = "5"
+# What each access code may spend a day (US dollars, by the prices in public/lib/prices.js; 0: no cap)
+DAILY_SPEND_CAP_USD = "5"
 
 # Secrets (never in this file):
 #   wrangler secret put ANTHROPIC_API_KEY
 #   wrangler secret put ELEVENLABS_API_KEY   (optional)
 #   wrangler secret put GEMINI_API_KEY       (optional: Gemini Live)
-#   wrangler secret put ACCESS_CODE
+#   wrangler secret put ACCESS_CODE          (one, or several separated by commas: each has its own daily cap)
 # For `wrangler dev`, put them in .dev.vars instead (see .dev.vars.example).
 
 # Optional: a hard rate limit shared by every isolate (the Worker also keeps a per-isolate one).
@@ -34,3 +44,8 @@ LIVE_SESSION_MINUTES = "5"
 # name = "RATE_LIMITER"
 # namespace_id = "1001"
 # simple = { limit = 30, period = 60 }
+
+# Optional: one daily spending count for each access code across every isolate (else each isolate keeps its own).
+# [[kv_namespaces]]
+# binding = "SPEND"
+# id = "<your KV namespace id>"

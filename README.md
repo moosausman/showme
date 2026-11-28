@@ -370,6 +370,8 @@ src/models.js        which Claude model and effort each job uses
 public/pointing.js   the close-up second pass, "Not there", finding a mark again (POST /api/point)
 public/lib/pointing.js  the close-up's crop, mapping it back, hit and overlap (shared with the pointing eval)
 public/lib/prices.js the prices (Claude, Gemini, ElevenLabs), in one place
+public/cost.js       a session's cost, as it goes
+src/spend.js         the daily spending cap per access code
 src/saystream.js     picks the spoken part out of Claude's streamed answer, sentence by sentence
 src/prompts.js       the live system instruction and tool declarations; the snapshot prompt and schemas
 public/app.js        the state machine: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; error;
@@ -504,13 +506,29 @@ with real keys, so it costs money.
 - **To do first with real keys:** confirm the model names, run a session, and run `test/eval-pointing.mjs`
   (then set `POINT_PROVIDER`, `POINT_PASSES` and `CLAUDE_POINT_MODEL` to what it picks).
 
-## Cost and abuse
+## Cost, battery and limits
 
-A live session streams audio and video both ways, so it costs more than a photo. Sessions are capped (5 min), frames
-pause when nothing's happening, and the app stops when it's in the background. Before sharing the link, you have the
-access code, one-use tokens and per-client rate limits (30 asks and 12 live sessions per 10 minutes per IP, per Worker
-instance). For a hard limit across instances, uncomment the `[[ratelimits]]` binding in `wrangler.toml`. Also set a
-budget alert in Google AI Studio, and change the code after a demo.
+- **What a session costs** is estimated as it goes ([`public/cost.js`](public/cost.js)): every model call's tokens by
+  model, what ElevenLabs said (characters) and heard (seconds), and Gemini Live's tokens, priced from one file,
+  [`public/lib/prices.js`](public/lib/prices.js). It's shown in the `?debug=1` overlay (with the day's spending for
+  the access code, from the server) and kept with each task in History. Gemini's prices depend on your plan: set them
+  in that file (until then its share is left out and the estimate is marked "+").
+- **A daily spending cap per access code** ([`src/spend.js`](src/spend.js)): the server adds up what each code's
+  requests used (the same prices), per UTC day, and once it reaches `DAILY_SPEND_CAP_USD` (default $5; 0 turns it
+  off) that code's paid requests get "Today's limit … is used up" until midnight UTC. `ACCESS_CODE` can list several
+  codes, comma-separated, each with its own cap. It's counted per Worker instance; bind a KV namespace as `SPEND` for
+  one count across all of them. Codes are kept only as a short hash.
+- **Sessions are capped** at `LIVE_SESSION_MINUTES` (5 by default, 1 to 15), Gemini Live and Claude live alike.
+- **Resting:** frames stop going to the model, and checks stop, when nothing's happened for 20 s (nobody talking,
+  nothing moving at the target, nothing from the model), or when there's no task and nobody's talked for 6 s. Pressing
+  the talk button, or a hand at the target, wakes it at once. The status says "Paused".
+- **In the background,** a live session ends and the camera, tracking and checks stop with it; in snapshot mode the
+  camera is let go and comes back when you return.
+- **The tracker** works on a 480 px copy of the video, at most 30 times a second (every other frame on a slow phone),
+  and rests when there's nothing to follow and nothing on its way.
+- **Rate limits** stay as they were: per client, per route (30 asks and 12 live sessions per 10 minutes, and so on),
+  per Worker instance; uncomment `[[ratelimits]]` in `wrangler.toml` for a hard limit across instances. Also set a
+  budget alert with each provider, and change the code after a demo.
 
 ## Later
 

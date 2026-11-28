@@ -3,6 +3,7 @@ import { beforeEach, test } from "node:test";
 import { claude, claudeTurn, gemini, ProviderError } from "../../src/providers.js";
 import { LIVE_TOOLS, liveSetup } from "../../src/prompts.js";
 import { allow, makeWorker, resetLimits, sameCode } from "../../src/worker.js";
+import { codeKey, costOf, resetSpend, spentToday } from "../../src/spend.js";
 
 const ENV = { ACCESS_CODE: "secret-code", GEMINI_API_KEY: "g-key", ANTHROPIC_API_KEY: "a-key", GEMINI_LIVE_MODEL: "gemini-live-test" };
 const IMG = Buffer.from("fake jpeg bytes").toString("base64");
@@ -566,4 +567,35 @@ test("claudeTurn: notes and a sketch become write and draw, in Gemini's 0–1000
   assert.deepEqual(write, [{ name: "write", args: { step: 2, at: [500, 250], text: "HDMI 1" } }]);
   const draw = out.actions.find((a) => a.name === "draw");
   assert.deepEqual(draw.args, { step: 2, shapes: [{ kind: "arrow", points: [[0, 0], [1000, 500]] }, { kind: "tick", points: [[250, 750]] }] });
+});
+
+// ------------------------------------------------------------------ spending
+
+test("a daily spending cap per access code: each paid request adds what it used; over the cap, 429 until tomorrow", async () => {
+  resetSpend();
+  // two codes; a cap of a tenth of a cent
+  const env = { ...ENV, ACCESS_CODE: "secret-code, other-code", DAILY_SPEND_CAP_USD: "0.001" };
+  const usage = { input_tokens: 20000, output_tokens: 100 }; // (Haiku: $0.00205)
+  const w = makeWorker({ claudeCheck: async () => ({ status: "not_yet", what_is_off: "", confidence: 0.9, model: "claude-haiku-5-5", usage }) });
+  const body = { image: IMG, width: 10, height: 10, step: { text: "a", done_when: "b" } };
+  assert.equal((await w.fetch(req("/api/check", { body }), env)).status, 200);
+  const spent = await spentToday(env, codeKey("secret-code"));
+  assert.ok(Math.abs(spent - costOf({ calls: [{ provider: "claude", model: "claude-haiku-5-5", usage }] })) < 1e-9);
+  const over = await w.fetch(req("/api/check", { body }), env);
+  assert.equal(over.status, 429);
+  assert.equal((await over.json()).error, "daily_cap");
+  // the other code has its own day; the session (free) still answers, and says how much has gone
+  assert.equal((await w.fetch(req("/api/check", { body, code: "other-code" }), env)).status, 200);
+  const s = await (await w.fetch(req("/api/session", { method: "GET" }), env)).json();
+  assert.ok(s.ok && s.spend.today > 0.001 && s.spend.cap === 0.001);
+  // speech is counted by its characters, a clip heard by its length
+  resetSpend();
+  const w2 = makeWorker({ fetch: async () => new Response(new Uint8Array(4)) });
+  const env2 = { ...env, ELEVENLABS_API_KEY: "el", DAILY_SPEND_CAP_USD: "10" };
+  await w2.fetch(req("/api/say", { body: { text: "x".repeat(500) } }), env2);
+  assert.ok(Math.abs((await spentToday(env2, codeKey("secret-code"))) - 0.025) < 1e-9);
+  // 0 turns the cap off
+  resetSpend();
+  const env3 = { ...env, DAILY_SPEND_CAP_USD: "0" };
+  for (let i = 0; i < 3; i++) assert.equal((await w.fetch(req("/api/check", { body }), env3)).status, 200);
 });

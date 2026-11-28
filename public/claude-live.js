@@ -282,6 +282,8 @@ export class ClaudeLive extends EventTarget {
         } else if (ev.t === "error") throw Object.assign(new Error(ev.message), { status: ev.status });
       });
       if (!this.ready) return;
+      tl.sayChars = say.length;
+      tl.audio = audio;
       if (!isNote) this.history.push({ who: "user", text: said });
       if (say) this.history.push({ who: "you", text: say });
       if (this.history.length > 16) this.history.splice(0, this.history.length - 16);
@@ -303,7 +305,7 @@ export class ClaudeLive extends EventTarget {
       }
     } catch (err) {
       console.warn("turn failed:", err.message);
-      if (err.status === 401 || err.status === 503) {
+      if (err.status === 401 || err.status === 503 || err.code === "daily_cap") {
         this.close();
         this.emit("closed", { reason: err.message, fatal: true });
       } else this.emit("model-text", { text: "Sorry, I missed that. Say it again?" });

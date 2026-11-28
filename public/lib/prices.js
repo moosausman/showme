@@ -14,6 +14,9 @@ export const PRICES = {
     // per million tokens; set from https://ai.google.dev/pricing for the models you use
     "gemini-3.7-flash": { input: null, output: null },
   },
+  geminiLive: {
+    perMinute: null, // a Gemini Live session's audio and video, per minute, roughly: set it from Google's pricing
+  },
   elevenlabs: {
     ttsPer1kChars: 0.05, // flash text-to-speech, roughly (it depends on your plan)
     sttPerHour: 0.4, // speech-to-text (batch and realtime), roughly

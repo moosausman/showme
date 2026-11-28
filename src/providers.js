@@ -46,7 +46,8 @@ export async function gemini(env, req, fetchImpl = fetch) {
   const text = parts.filter((p) => typeof p.text === "string" && !p.thought).map((p) => p.text).join("");
   const raw = parseLooseJson(text);
   if (!raw) throw new ProviderError("gemini", "Gemini's answer wasn't JSON");
-  return normAnswer(raw, "gemini");
+  const u = data.usageMetadata || {};
+  return { ...normAnswer(raw, "gemini"), model, usage: { input_tokens: u.promptTokenCount || 0, output_tokens: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0) } };
 }
 
 /** Ask Claude about a photo (structured output; parsed tolerantly all the same, and retried once) */
@@ -91,7 +92,7 @@ export async function claude(env, req, clientImpl = null) {
     if (msg.stop_reason === "refusal") throw new ProviderError("claude", "Claude declined to answer");
     const text = (msg.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
     const raw = parseLooseJson(text);
-    if (raw) return normAnswer(raw, "pixels", { width: req.width, height: req.height });
+    if (raw) return { ...normAnswer(raw, "pixels", { width: req.width, height: req.height }), model: msg.model || model, usage: msg.usage };
     lastError = msg.stop_reason === "max_tokens" ? "Claude's answer was cut off" : "Claude's answer wasn't JSON";
   }
   throw new ProviderError("claude", lastError);
