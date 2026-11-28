@@ -4,7 +4,7 @@
 //   mark  = { kind: "arrow" | "circle" | "box", x, y, w, h, label, point, box }   0–1 of the frame: x, y where it's
 //           drawn (an arrow's tip on the point, a circle round the box's centre), w, h the box's size; point [x, y] the
 //           exact spot to act on, box [x0, y0, x1, y1] the tight box round the target (null when none was given)
-//   step  = { text, done_when, marks: [mark] }
+//   step  = { text, done_when, action, marks: [mark] }   action: what the hands do ("plug", "press"… or "")
 //   answer = { say, caution, need_view, steps: [step] }
 //
 // Coordinate conventions coming in:
@@ -22,6 +22,8 @@ export const LIMITS = {
   say: 600,
   caution: 220,
   needView: 140,
+  note: 48, // a handwritten note: a few words
+  sketch: 4, // shapes in one sketch
 };
 export const KINDS = ["arrow", "circle", "box"];
 
@@ -118,6 +120,42 @@ export function normMark(m, conv = "gemini", size = null) {
   return { kind, x: r(x), y: r(y), w: r(w), h: r(h), label: cleanLabel(m.label), point: at.map(r), box: box ? box.map(r) : null };
 }
 
+/** What a step asks the hands to do (lib/markshape.js draws it), or "" */
+export const ACTIONS = ["press", "plug", "unplug", "rotate_cw", "rotate_ccw", "slide_left", "slide_right", "slide_up", "slide_down", "pull", "flip", "read"];
+export function cleanAction(a) {
+  const v = typeof a === "string" ? a.toLowerCase().trim().replace(/[\s-]+/g, "_") : "";
+  const alias = { push: "press", tap: "press", insert: "plug", connect: "plug", remove: "unplug", disconnect: "unplug", turn_cw: "rotate_cw", turn_ccw: "rotate_ccw", clockwise: "rotate_cw", anticlockwise: "rotate_ccw", counterclockwise: "rotate_ccw", look: "read", toggle: "flip", switch: "flip" }[v];
+  return ACTIONS.includes(alias || v) ? alias || v : "";
+}
+
+/** A handwritten note by something: {x, y (what it's about, 0–1), text (a few words)}, or null */
+export function normNote(n, conv = "gemini", size = null) {
+  if (!n || typeof n !== "object") return null;
+  const at = readPoint(n.at ?? n.point, conv, size);
+  const text = cleanText(typeof n.text === "string" ? n.text : "", LIMITS.note);
+  if (!at || !text) return null;
+  return { kind: "note", x: at[0], y: at[1], text };
+}
+
+export const SKETCH_KINDS = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight"];
+
+/** A sketch: shapes ({kind, points}) with their points 0–1, anchored at the first point; or null */
+export function normSketch(list, conv = "gemini", size = null) {
+  if (!Array.isArray(list)) return null;
+  const shapes = list
+    .filter((sh) => sh && typeof sh === "object")
+    .map((sh) => {
+      const kind = typeof sh.kind === "string" ? sh.kind.toLowerCase().trim() : "";
+      const points = (Array.isArray(sh.points) ? sh.points : []).slice(0, 8).map((p) => readPoint(p, conv, size)).filter(Boolean);
+      return { kind, points };
+    })
+    .filter((sh) => SKETCH_KINDS.includes(sh.kind) && sh.points.length >= (["tick", "cross", "circle", "box"].includes(sh.kind) ? 1 : 2))
+    .slice(0, LIMITS.sketch);
+  if (!shapes.length) return null;
+  const [x, y] = shapes[0].points[0];
+  return { kind: "sketch", x, y, shapes };
+}
+
 /** Up to three marks */
 export function normMarks(list, conv, size) {
   if (!Array.isArray(list)) return [];
@@ -134,6 +172,7 @@ export function normLiveSteps(list) {
       text: cleanText(s.text, LIMITS.text),
       done_when: cleanText(s.done_when ?? s.doneWhen, LIMITS.doneWhen),
       common_mistakes: (Array.isArray(s.common_mistakes) ? s.common_mistakes : []).map((m) => cleanText(m, LIMITS.doneWhen)).filter(Boolean).slice(0, 4),
+      action: cleanAction(s.action),
     }))
     .filter((s) => s.text)
     .slice(0, LIMITS.liveSteps);
@@ -147,6 +186,7 @@ export function normAnswer(raw, conv = "gemini", size = null) {
     .map((s) => ({
       text: cleanText(s.text, LIMITS.text),
       done_when: cleanText(s.done_when ?? s.doneWhen, LIMITS.doneWhen),
+      action: cleanAction(s.action),
       marks: normMarks(s.marks, conv, size),
     }))
     .filter((s) => s.text)

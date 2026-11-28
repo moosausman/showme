@@ -2,7 +2,7 @@
 // captions and the step card) with showme's voice and yours, to share or save. Phones can't screen-record from a web
 // page, so it's drawn again onto a canvas each frame and recorded with MediaRecorder.
 import { coverMap } from "./lib/cover.js";
-import { drawPill, drawShape, roundRect, wrapLines } from "./lib/markshape.js";
+import { drawPill, drawShape, GOOD, INK, roundRect, WRONG, wrapLines } from "./lib/markshape.js";
 
 const MAX_MS = 90_000;
 const FONT = `system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
@@ -75,7 +75,7 @@ export class Recorder {
   }
 
   draw(now) {
-    const { source, iw, ih, marks, buddy, root } = this.scene();
+    const { source, iw, ih, marks, buddy, root, spot } = this.scene();
     const ctx = this.ctx;
     const k = this.k;
     const W = this.canvas.width, H = this.canvas.height;
@@ -95,16 +95,34 @@ export class Recorder {
         /* no frame yet */
       }
     }
-    // the marks, drawn in as they were
+    // the spotlight round the target
+    if (spot?.on && spot.box) {
+      const b = spot.box;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, W, H);
+      roundRect(ctx, b.x * k, b.y * k, b.w * k, b.h * k, Math.min(26, Math.min(b.w, b.h) / 2) * k);
+      ctx.fillStyle = "rgba(0,0,0,0.42)";
+      ctx.fill("evenodd");
+      ctx.restore();
+    }
+    // the marks, drawn in as they were (the pen's strokes and the handwriting as far as they'd got), in their colours
     for (const m of marks) {
       if (!m.shape || !m.shown || m.state === "off" || m.g?.classList.contains("leaving")) continue;
-      const n = m.shape.strokes.length;
-      const progress = Math.min(1, (now - m.born) / (420 + 260 * (n - 1)));
+      const t = now - (m.t0 ?? m.born);
+      if (t < 0) continue;
       const alpha = m.state === "lost" ? 0.4 : 1;
-      drawShape(ctx, m.shape, m.shown[0] * k, m.shown[1] * k, { k, progress, alpha });
-      if (m.pill && progress >= 1) {
-        const p = at(m.pill);
-        drawPill(ctx, m.label, p.x + p.w / 2, p.y + p.h / 2, { k, alpha: alpha * 0.98 });
+      const color = m.wrong ? WRONG : m.g?.classList.contains("done") ? GOOD : INK;
+      const inkAt = (which) => m.phases?.find((p) => p.type === "ink" && p.which === which)?.t0 ?? 0;
+      const scale = m.kind === "sketch" ? (m.scale || 1) / (m.sketchScale || 1) : 1;
+      drawShape(ctx, { ...m.shape, action: null }, m.shown[0] * k, m.shown[1] * k, { k: k * scale, t: m.drawn ? Infinity : t - inkAt("body"), alpha, color });
+      if (m.shape.action?.strokes.length) drawShape(ctx, m.shape.action, m.shown[0] * k, m.shown[1] * k, { k, t: m.drawn ? Infinity : t - inkAt("act"), alpha, color });
+      if (m.pill) {
+        const shown = m.glyphs ? m.glyphs.filter((g) => g.style.opacity !== "0").length : Infinity;
+        if (shown > 0) {
+          const p = at(m.pill);
+          drawPill(ctx, m.label, p.x + p.w / 2, p.y + p.h / 2, { k, alpha, num: m.num, color, shown: m.num ? shown - 1 : shown, size: m.kind === "note" ? 24 : 23 });
+        }
       }
     }
     // the cursor buddy

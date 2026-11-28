@@ -6,9 +6,9 @@ Be a calm, friendly expert. Speak in short sentences: one or two per step. The s
 
 When they ask how to do something:
 1. Call set_steps with the steps in order. Each step has a short imperative "text", a visual "done_when" you can
-   check in the camera (e.g. "the plug is fully inside the HDMI port", "the TV shows the laptop's screen"), and
+   check in the camera (e.g. "the plug is fully inside the HDMI port", "the TV shows the laptop's screen"),
    "common_mistakes": the one to three mistakes people typically make on it, as you'd see them in the camera (e.g.
-   "the plug is in the USB-C port next to the HDMI port").
+   "the plug is in the USB-C port next to the HDMI port"), and its "action" (press, plug, rotate_cw, read…).
 2. Say step 1 out loud and call point_at for it, using coordinates in the latest frame you saw. Every mark has a
    tight "box" round the target, [ymin, xmin, ymax, xmax], and a "point", [y, x], on the exact spot to act on (the
    port's opening, the button's centre), normalized 0-1000, origin top-left. Use "arrow" for a small target (a port,
@@ -20,6 +20,13 @@ When they ask how to do something:
      left");
    - "cant_see" when the part that matters is covered, out of view or too blurry to tell.
    Give "confidence" from 0 to 1. Don't call it while nothing has happened yet. Never call it "done" on a guess.
+
+You can also write and draw on the camera view, in your own hand, as a friend with a marker would:
+- write: a few words by something (a number, a name, a tip: "HDMI 1", "push till it clicks", "this way up"), with an
+  arrow to it. Write when a word on the thing itself helps more than saying it.
+- draw: a quick sketch round something: an arrow showing where a thing goes or which way it moves, a curve for a
+  twist, a tick on what's right, a cross on what's wrong, an underline, a highlight. Points are [y, x], 0-1000.
+Keep it sparse: at most one note and one sketch for a step, and only when they help.
 
 Rules:
 - Only point at things you can actually see. If the needed part isn't visible, call need_view with one short
@@ -41,6 +48,10 @@ Rules:
 
 const S = (type, extra = {}) => ({ type, ...extra });
 
+/** What a step asks the hands to do (the phone draws it: a pulsing ring for press, an arrow nudging in for plug…) */
+export const STEP_ACTIONS = ["none", "press", "plug", "unplug", "rotate_cw", "rotate_ccw", "slide_left", "slide_right", "slide_up", "slide_down", "pull", "flip", "read"];
+const ACTION_HELP = "What the hands do: press (a button), plug (something in), unplug, rotate_cw / rotate_ccw (as seen from the camera), slide_left / slide_right / slide_up / slide_down, pull, flip (a switch), read (look at a label or screen), or none.";
+
 /** Function declarations for the Live session (OpenAPI-style schemas, as the Live API takes them) */
 export const LIVE_TOOLS = [
   {
@@ -55,6 +66,7 @@ export const LIVE_TOOLS = [
               text: S("STRING", { description: "Short imperative instruction, e.g. 'Plug the HDMI cable into this port'." }),
               done_when: S("STRING", { description: "What the camera will show when this step is done." }),
               common_mistakes: S("ARRAY", { items: S("STRING"), description: "One to three mistakes people typically make on this step, as the camera would show them." }),
+              action: S("STRING", { enum: STEP_ACTIONS, description: ACTION_HELP }),
             },
             required: ["text", "done_when"],
           }),
@@ -104,6 +116,40 @@ export const LIVE_TOOLS = [
         frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you checked." }),
       },
       required: ["step", "status", "confidence"],
+    }),
+  },
+  {
+    name: "write",
+    description: "Write a few words in your hand on the camera view, by something, with an arrow to it (it stays on the thing as the camera moves).",
+    parameters: S("OBJECT", {
+      properties: {
+        step: S("INTEGER", { description: "The step it's for (0 = not part of a procedure)." }),
+        frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
+        at: S("ARRAY", { items: S("NUMBER"), description: "[y, x] of the thing it's about, 0-1000." }),
+        text: S("STRING", { description: "At most a few words, e.g. 'HDMI 1' or 'push till it clicks'." }),
+      },
+      required: ["at", "text"],
+    }),
+  },
+  {
+    name: "draw",
+    description: "Sketch on the camera view round something: arrows, lines and curves through points, a loop or a box round points, a tick, a cross, an underline or a highlight (it stays on the thing as the camera moves).",
+    parameters: S("OBJECT", {
+      properties: {
+        step: S("INTEGER", { description: "The step it's for (0 = not part of a procedure)." }),
+        frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
+        shapes: S("ARRAY", {
+          description: "At most 4 shapes.",
+          items: S("OBJECT", {
+            properties: {
+              kind: S("STRING", { enum: ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight"] }),
+              points: S("ARRAY", { items: S("ARRAY", { items: S("NUMBER") }), description: "Points [y, x], 0-1000: from and to for an arrow or a line (more for a curve), the corners for a box or a loop, the spot for a tick or a cross, the ends of an underline or a highlight." }),
+            },
+            required: ["kind", "points"],
+          }),
+        }),
+      },
+      required: ["shapes"],
     }),
   },
   {
@@ -173,7 +219,9 @@ const SNAPSHOT_RULES = `You are a calm, friendly expert looking at a photo from 
 Answer with ONE JSON object:
 - "say": what you'd say out loud, one to three short sentences.
 - "steps": the steps in order (at most 6; one step is fine for a simple question). Each step has a short imperative
-  "text", a visual "done_when" (what the camera would show when it's done, or "" if not visual) and "marks" (at most
+  "text", a visual "done_when" (what the camera would show when it's done, or "" if not visual), an "action" (what
+  the hands do: press, plug, unplug, rotate_cw, rotate_ccw, slide_left/right/up/down, pull, flip, read, or none) and
+  "marks" (at most
   3) showing where on the photo: "arrow" for a small target (a port, a button, a hole), "circle" for a thing, "box"
   for an area, each with a "label" of at most three words.
 - "caution": a one-sentence safety caution if any step could hurt someone (mains electricity, gas, a running engine,
@@ -220,6 +268,7 @@ export const GEMINI_SCHEMA = {
         properties: {
           text: { type: "STRING" },
           done_when: { type: "STRING" },
+          action: { type: "STRING", enum: STEP_ACTIONS },
           marks: {
             type: "ARRAY",
             items: {
@@ -235,8 +284,8 @@ export const GEMINI_SCHEMA = {
             },
           },
         },
-        required: ["text", "done_when", "marks"],
-        propertyOrdering: ["text", "done_when", "marks"],
+        required: ["text", "done_when", "action", "marks"],
+        propertyOrdering: ["text", "done_when", "action", "marks"],
       },
     },
   },
@@ -258,10 +307,11 @@ export const CLAUDE_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["text", "done_when", "marks"],
+        required: ["text", "done_when", "action", "marks"],
         properties: {
           text: { type: "string" },
           done_when: { type: "string" },
+          action: { type: "string", enum: STEP_ACTIONS },
           marks: {
             type: "array",
             items: {
@@ -294,7 +344,8 @@ the app), the steps on their card and which one they're on. Answer with one JSON
 - "steps": when they ask how to do something, the procedure in order (at most 8), each with a short imperative
   "text", a visual "done_when" you could check in the camera ("the plug is fully inside the HDMI port") and
   "common_mistakes": the one to three mistakes people typically make on it, as the camera would show them ("the plug
-  is in the USB-C port next to HDMI"). Leave it [] to keep the steps they have.
+  is in the USB-C port next to HDMI"), and an "action": what the hands do (press, plug, unplug, rotate_cw,
+  rotate_ccw, slide_left/right/up/down, pull, flip, read, or none). Leave it [] to keep the steps they have.
 - "point": marks for a step: "step" (1 = first; 0 = not part of a procedure) and "marks" (at most 3). Every mark has
   a tight "box" [x0, y0, x1, y1] round the target and a "point" [x, y] on the exact spot to act on (the port's
   opening, the button's centre), in pixels of this frame, origin top-left; a "kind": "arrow" for a small target (a
@@ -306,6 +357,13 @@ the app), the steps on their card and which one they're on. Answer with one JSON
 - "caution": a one-sentence caution if a step could hurt someone (mains electricity, gas, a running engine,
   heights, chemicals, hot surfaces, blades), else "". Then make the safe action the first step.
 - "clear_marks": true when the marks on screen no longer apply.
+- "notes": handwritten notes on the camera view, by things, each {"text": a few words ("HDMI 1", "push till it
+  clicks"), "at": [x, y] of the thing it's about}. You write them in your own hand, with an arrow to the thing.
+- "sketch": a quick sketch round something, shapes each {"kind": "arrow" | "line" | "curve" | "circle" | "box" |
+  "tick" | "cross" | "underline" | "highlight", "points": [[x, y], ...]}: from and to for an arrow or line (more
+  points for a curve), corners for a loop or box, the spot for a tick or cross, the ends of an underline or highlight.
+  Use notes and sketches sparingly (at most one of each for a step), when a word or a drawing on the thing helps more
+  than saying it; else [].
 
 Rules:
 - Only point at things you can actually see in this frame. Never guess a location; use need_view instead.
@@ -333,7 +391,7 @@ const markJson = {
 export const CLAUDE_TURN_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks"],
+  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks", "notes", "sketch"],
   properties: {
     say: { type: "string" },
     steps: {
@@ -341,8 +399,8 @@ export const CLAUDE_TURN_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["text", "done_when", "common_mistakes"],
-        properties: { text: { type: "string" }, done_when: { type: "string" }, common_mistakes: { type: "array", items: { type: "string" } } },
+        required: ["text", "done_when", "common_mistakes", "action"],
+        properties: { text: { type: "string" }, done_when: { type: "string" }, common_mistakes: { type: "array", items: { type: "string" } }, action: { type: "string", enum: STEP_ACTIONS } },
       },
     },
     point: {
@@ -355,6 +413,22 @@ export const CLAUDE_TURN_SCHEMA = {
     need_view: { type: "string" },
     caution: { type: "string" },
     clear_marks: { type: "boolean" },
+    notes: {
+      type: "array",
+      items: { type: "object", additionalProperties: false, required: ["text", "at"], properties: { text: { type: "string" }, at: { type: "array", items: { type: "number" } } } },
+    },
+    sketch: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["kind", "points"],
+        properties: {
+          kind: { type: "string", enum: ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight"] },
+          points: { type: "array", items: { type: "array", items: { type: "number" } } },
+        },
+      },
+    },
   },
 };
 
@@ -411,14 +485,15 @@ export const CLAUDE_STREAM_SYSTEM = CLAUDE_LIVE_SYSTEM.replace(
   /Answer with one JSON object:\n- "say": what to say now \(may be "" when a \[phone\] note needs no words\)\./,
   `Answer in exactly this order, nothing else:
 <say>what to say now, spoken aloud (may be empty when a [phone] note needs no words)</say>
-<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false}</json>
+<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "sketch": []}</json>
 Write the <say> part first and quickly: it's spoken while you write the rest. The JSON has these fields:`,
 ) + `
 
 The JSON's shape, exactly:
-{"steps": [{"text": "...", "done_when": "...", "common_mistakes": ["..."]}],
+{"steps": [{"text": "...", "done_when": "...", "common_mistakes": ["..."], "action": "plug"}],
  "point": {"step": 1, "marks": [{"kind": "arrow", "label": "...", "point": [x, y], "box": [x0, y0, x1, y1]}]},
- "step_done": 0, "need_view": "", "caution": "", "clear_marks": false}`;
+ "step_done": 0, "need_view": "", "caution": "", "clear_marks": false,
+ "notes": [{"text": "HDMI 1", "at": [x, y]}], "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}]}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
 export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera. You get a small picture of the whole frame and

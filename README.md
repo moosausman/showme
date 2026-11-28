@@ -300,14 +300,42 @@ the 2D mode; a native ARKit app would be the way to get 3D anchors on an iPhone.
   prebuilt ones. Both are locked into the session's token by the Worker, so the voice is checked against a list there.
   Snapshot mode uses the language for the answer, the browser's speech recognition and the read-out answer.
 
-### The marks
+### The marks: Max's pen on the camera ([`public/marks.js`](public/marks.js), [`public/lib/pen.js`](public/lib/pen.js), [`public/lib/hand.js`](public/lib/hand.js))
 
-These are hand-drawn: a loop that overshoots where it started, a box drawn in one stroke, and an arrow that bows a
-little, with its head drawn in one go. Each one draws in over about 400 ms and is gone over twice, the second pass
-lighter. Arrows come in from the emptiest side of the picture around the target, keeping the tail on screen and off
-other marks. The shapes and Clicky's flight arc for the cursor buddy are ported from Max
-([`moosausman/max`](https://github.com/moosausman/max): `web/src/lib/hand.ts`, `lib/maxSketch.ts`,
-`lib/maxBoard.ts flightAt`, `lib/cursor.ts`).
+showme draws like Max does: the cursor buddy is the pen.
+- **It draws as you watch.** The buddy flies to a thing on Clicky's arc, then draws its arrow, loop or box a stroke at
+  a time, riding the tip of the stroke, and writes its label by hand a letter at a time, then moves on to the next.
+  Strokes are paced like a real hand (Max's `pace`: off slowly, quick in the middle, slowing on bends and at corners).
+- **Marker ink.** Every stroke is perfect-freehand ink (Excalidraw's pen, MIT, vendored in `public/vendor/`): tapered
+  where it starts and lifts, heavier where the pen was slow. The shapes are Max's hand: a loop that overshoots where
+  it began and doesn't quite close, a box in one stroke that runs on past its corner, an arrow that bows a little
+  with its head drawn in one go, each a little different (seeded), with a hand's slight shake.
+- **Handwriting.** Labels and notes are written in Max's hand (Patrick Hand, with Excalifont for what it doesn't
+  have; both OFL, in `public/fonts/`), each letter uncovered from its left as the pen crosses it. When a step has
+  more than one target, each is numbered with a circled number.
+- **It writes and draws what helps.** Besides pointing, the model can `write` a few words by something ("HDMI 1, not
+  USB", "push till it clicks"), with an arrow to it, and `draw` a quick sketch round it: an arrow showing where a
+  thing goes, a curve, a loop or a box, a tick on what's right, a cross on what's wrong, an underline, a highlight.
+  Both stay on the thing as the camera moves. (Gemini Live has `write` and `draw` tools; Claude answers with
+  `notes` and `sketch`.)
+- **The spotlight** is the main highlight: everything but the current target is dimmed, through a soft rounded
+  cutout that fades in, with a glowing edge.
+- **What to do.** Each step has an action, and the mark shows it: plug, an arrow nudging into the port; unplug or
+  pull, an arrow nudging out; rotate, an arc arrow turning the right way; press, a ring pulsing on the point; slide,
+  an arrow alongside; flip, an up-and-down arrow; read, a magnifier.
+- **Readable anywhere.** Bright ink on a dark halo. The current step is yellow, a step with a mistake orange, a step
+  done green as it fades.
+- **Smooth.** Marks ride a critically damped spring towards where the tracker puts them, with moves under a pixel
+  ignored. When a mark is pointed at again (a closer look, "Not there", the model again), it glides there.
+- **Labels** go where there's most room (beyond an arrow's tail, or the clearest side of a loop, outside its
+  glyph), never under the step card, off screen or on another label, with a leader line when they had to move away.
+  A note finds the clearest side of its thing, off other marks, labels and arrows.
+- **Sizes** follow the target's box, with limits so marks stay readable near and far.
+- **Reduced motion** (the system setting): everything is there at once; nothing is drawn in, glides, pulses or nudges.
+- A recorded clip draws the same strokes and handwriting, as far as they'd got.
+
+The pen, the hand and the buddy's flight are ported from Max ([`moosausman/max`](https://github.com/moosausman/max):
+`lib/hand.ts`, `components/max/ink.ts`, `lib/pen.ts`, `lib/cursor.ts`, `lib/maxBoard.ts`).
 
 ## Files
 
@@ -331,7 +359,12 @@ public/camera.js     camera and mic, every-frame callback, frames for the model 
 public/audio.js      AudioContext unlocked by the Start tap, mic → PCM worklet, the model's voice queued, the chime
 public/pcm-worklet.js  mic → 16 kHz 16-bit PCM in 40 ms chunks
 public/tracker.js    optical-flow tracking, latency compensation, per-mark patches, confidence
-public/marks.js      the SVG marks, cover mapping, smoothing, fading, edge arrows, label pills
+public/marks.js      the SVG marks: spotlight, springs, action glyph motion, labels and leader lines, edge arrows
+public/lib/markshape.js  each mark's strokes, its action glyph, sketches; drawn the same on SVG and canvas
+public/lib/hand.js   Max's hand: pace, loops, boxes, lines, arrows, arcs, ticks, crosses
+public/lib/pen.js    Max's pen: marker ink (perfect-freehand), stroke and letter timing
+public/vendor/       jsfeat (optical flow) and perfect-freehand (the ink), served as they are
+public/fonts/        the handwriting: Patrick Hand and Excalifont (OFL)
 public/buddy.js      the cursor buddy
 public/speech.js     snapshot mode's hold-to-talk (Web Speech) and spoken answers
 public/xr.js         AR mode: the WebXR session, the camera image, hit tests and anchors, pins projected to the screen

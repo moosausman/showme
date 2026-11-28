@@ -15,7 +15,8 @@
     "eval": "node test/eval-pointing.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.14.0"
+    "@anthropic-ai/sdk": "^1.14.0",
+    "perfect-freehand": "1.2.3"
   },
   "devDependencies": {
     "wrangler": "^4.169.0"

@@ -196,7 +196,8 @@ await test("live (scripted): marks stick to the port and auto-advance", async ()
   check(responses.some((r) => r.name === "set_steps" && r.response.ok), "set_steps not answered ok");
   // every mark must stay on its target: within 5% of the screen width (plan §10), even the one the model didn't name
   // a frame for (by then the app has learnt how long the model takes)
-  check(marksReport.length === 4, `expected four marks, got ${JSON.stringify(marksReport)}`);
+  // (the port's arrow is pointed at three times: the same mark, moved; then the Input button's circle)
+  check(marksReport.length === 2 && marksReport[0].kind === "arrow" && marksReport[1].kind === "circle", `expected the arrow and the circle, got ${JSON.stringify(marksReport)}`);
   const tasks = await page.evaluate(() => import("/history.js").then((m) => m.listTasks()));
   report.live.history = tasks.map((t) => ({ question: t.question, steps: t.steps.length, done: t.done, shot: !!t.shot?.image, marks: t.shot?.marks?.length }));
   check(tasks.length === 1 && tasks[0].done && tasks[0].steps.length === 2, `history: ${JSON.stringify(report.live.history)}`);
@@ -273,7 +274,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   report.protocol = conns.map((c) => ({ url: c.url.replace(/access_token=[^&]+/, "access_token=…"), frames: c.frames, audio: c.audio, responses: c.responses, texts: c.texts, handle: c.setup?.sessionResumption?.handle ?? null }));
   const [a, b] = conns;
   check(a && a.url.includes("BidiGenerateContentConstrained?access_token=auth_tokens%2Ffake"), `first connection URL: ${a?.url}`);
-  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 7, "setup missing model or tools");
+  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 9, "setup missing model or tools");
   check(a.frames >= 3 && a.frames <= 6, `expected ~1 frame a second, got ${a.frames} in ~4 s`);
   check(before === 0, `audio was sent before the button was held (${before} chunks)`);
   check(afterTap.length === 0, `a 90 ms tap sent something: ${afterTap}`);
@@ -620,8 +621,11 @@ await test("pointing: a small target gets a close-up second look; Not there poin
   await page.waitForFunction(() => window.__showme.client.history.some((h) => h.text === "It's this one."), null, { timeout: 6000 });
   await page.waitForTimeout(900);
   const onWrong = await errs(300);
+  // (the model's second point moved the same mark there; "Not there" moves it once more)
+  const moved = () => page.evaluate(() => +(document.querySelector("#overlay .mark-arrow:not(.leaving)")?.dataset.moved || 0));
+  const movedBefore = await moved();
   await page.click("#btn-notthere");
-  await page.waitForFunction(() => document.querySelector("#overlay .mark-arrow:not(.leaving)")?.dataset.moved === "1", null, { timeout: 8000 });
+  await page.waitForFunction((n) => +(document.querySelector("#overlay .mark-arrow:not(.leaving)")?.dataset.moved || 0) > n, movedBefore, { timeout: 8000 });
   await page.waitForTimeout(450);
   const fixed = await errs(1200);
   await shot(page, "pointing-2-not-there");
@@ -639,6 +643,109 @@ await test("pointing: a small target gets a close-up second look; Not there poin
   report.pointing = { before, after, onWrong, fixed, calls: calls.point };
   console.log(`     close-up: ${before.toFixed(0)} → ${after.toFixed(0)} px off; not there: ${onWrong.toFixed(0)} → ${fixed.toFixed(0)} px off`);
   await context.close();
+});
+
+await test("drawings: Max's pen draws each mark and writes its label by hand (the buddy on the tip), spotlight, numbers, notes, sketches, action glyphs, colours, labels clear of the card", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-draw.json`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#overlay .mark-arrow", { timeout: 6000 });
+  // while it's drawing: the buddy is the pen, on the tip of the stroke or the letter being written
+  const pen = [];
+  for (let i = 0; i < 60; i++) {
+    pen.push(await page.evaluate(() => {
+      const L = window.__showme.marks, b = window.__showme.buddy;
+      const m = L.marks.find((x) => x.kind === "arrow");
+      return {
+        drawing: !!L.pen && !L.pen.coming, coming: !!L.pen?.coming, writing: !!L.pen?.writing, kind: L.pen?.mark?.kind,
+        gap: L.pen && !L.pen.coming && b.at ? Math.hypot(b.at[0] - L.pen.at[0], b.at[1] - L.pen.at[1]) : null,
+        letters: m?.glyphs?.filter((g) => g.style.opacity !== "0").length ?? 0, ink: m?.bodyPaths?.[0]?.ink.getAttribute("d")?.length ?? 0,
+      };
+    }));
+    if (await page.evaluate(() => window.__showme.marks.marks.length >= 4 && window.__showme.marks.marks.every((m) => m.drawn))) break;
+    await page.waitForTimeout(90);
+  }
+  const drawingSamples = pen.filter((p) => p.drawing && p.gap != null);
+  check(drawingSamples.length > 5 && drawingSamples.every((p) => p.gap < 3), `the buddy isn't on the pen's tip while drawing: ${JSON.stringify(drawingSamples.slice(0, 5))}`);
+  check(pen.some((p) => p.coming), "the buddy didn't fly to the next mark before it was drawn");
+  check(pen.some((p) => p.writing) && pen.some((p) => p.kind === "note") && pen.some((p) => p.kind === "sketch"), `not everything was drawn by the pen: ${[...new Set(pen.map((p) => p.kind))]}`);
+  const inks = pen.map((p) => p.ink).filter((n) => n > 0);
+  check(inks.length > 3 && inks[0] < inks[inks.length - 1], `the arrow wasn't drawn in a stroke at a time: ${inks.slice(0, 8)}`);
+  const letters = pen.map((p) => p.letters);
+  check(letters.some((n) => n > 0 && n < letters[letters.length - 1]), `the label wasn't written a letter at a time: ${letters.join(",")}`);
+  await page.waitForFunction(() => window.__showme.marks.marks.length >= 4 && window.__showme.marks.marks.every((m) => m.drawn), null, { timeout: 8000 });
+  const look = () => page.evaluate(() => {
+    const r = (el) => {
+      const b = el.getBoundingClientRect();
+      return { x: b.left, y: b.top, w: b.width, h: b.height };
+    };
+    const all = window.__showme.marks.marks.filter((m) => !m.g.classList.contains("leaving"));
+    const ms = all.filter((m) => ["arrow", "circle", "box"].includes(m.kind));
+    const spot = document.querySelector("#overlay .spot");
+    const edge = spot.querySelector(".spot-edge");
+    return {
+      marks: ms.map((m) => ({
+        id: m.id, kind: m.kind, step: m.step, action: m.g.dataset.action, num: m.pill?.querySelector(".num")?.textContent || "",
+        sx: m.shown[0], sy: m.shown[1], cls: m.g.getAttribute("class"),
+        body: m.body.getAttribute("transform") || "", act: m.act?.getAttribute("transform") || "", actOpacity: m.act?.getAttribute("opacity") || "",
+        actName: m.act ? m.act.getAttribute("class") : "", pill: m.pill ? r(m.pill) : null, pillCls: m.pill?.className || "",
+      })),
+      note: all.filter((m) => m.kind === "note").map((m) => ({ text: m.pill.textContent, ink: m.bodyPaths.filter((p) => p.ink.getAttribute("d")).length, pill: r(m.pill) }))[0],
+      sketch: all.filter((m) => m.kind === "sketch").map((m) => ({ strokes: m.bodyPaths.filter((p) => p.ink.getAttribute("d")).length }))[0],
+      spot: { on: spot.classList.contains("on"), tone: spot.dataset.tone || "", x: +edge.getAttribute("x"), y: +edge.getAttribute("y"), w: +edge.getAttribute("width"), h: +edge.getAttribute("height") },
+      card: r(document.getElementById("card")),
+      top: r(document.querySelector(".topbar") || document.getElementById("status")),
+      W: innerWidth,
+      H: innerHeight,
+    };
+  });
+  const a = await look();
+  await page.waitForTimeout(280);
+  const b = await look();
+  await shot(page, "draw-1-pen-notes-sketch");
+  const [arrow, circle] = a.marks;
+  check(arrow.num === "1" && circle.num === "2", `the step's two targets aren't numbered: ${arrow.num}, ${circle.num}`);
+  check(a.note?.text === "HDMI 1, not USB" && a.note.ink >= 2, `the note wasn't written with its arrow: ${JSON.stringify(a.note)}`);
+  check(a.sketch?.strokes >= 3, `the sketch wasn't drawn: ${JSON.stringify(a.sketch)}`);
+  check(a.spot.on && arrow.sx >= a.spot.x && arrow.sx <= a.spot.x + a.spot.w && arrow.sy >= a.spot.y && arrow.sy <= a.spot.y + a.spot.h, `the spotlight isn't on the first target: ${JSON.stringify({ spot: a.spot, at: [arrow.sx, arrow.sy] })}`);
+  check(arrow.action === "plug" && arrow.body !== b.marks[0].body, `the plug arrow doesn't nudge: ${arrow.body} → ${b.marks[0].body}`);
+  for (const m of a.marks) {
+    const p = m.pill;
+    check(p && p.x >= 0 && p.x + p.w <= a.W && p.y >= a.top.y + a.top.h - 2 && p.y + p.h <= a.card.y + 2, `label ${m.id} is off screen or under the card/top bar: ${JSON.stringify({ p, card: a.card, top: a.top })}`);
+  }
+  // a mistake: the step's marks and the spotlight turn orange
+  await page.waitForFunction(() => document.getElementById("card").classList.contains("wrong"), null, { timeout: 6000 });
+  await page.waitForTimeout(100);
+  const w = await look();
+  check(w.marks.every((m) => /\bwrong\b/.test(m.cls) && /\bwrong\b/.test(m.pillCls)) && w.spot.tone === "wrong", `the marks didn't turn orange: ${JSON.stringify(w.marks.map((m) => m.cls))} ${w.spot.tone}`);
+  await shot(page, "draw-2-wrong");
+  // done: they turn green as they go
+  await page.waitForFunction(() => document.querySelector("#overlay .mark.leaving.done"), null, { timeout: 6000 });
+  // step 2: press → a ring pulsing on the point
+  await page.waitForFunction(() => document.querySelector("#overlay .mark[data-action='press']:not(.leaving) .act-press"), null, { timeout: 6000 });
+  await page.waitForTimeout(1700);
+  const p1 = await look();
+  await page.waitForTimeout(350);
+  const p2 = await look();
+  check(p1.marks[0].actOpacity !== p2.marks[0].actOpacity && p1.marks[0].act !== p2.marks[0].act, `the press ring doesn't pulse: ${p1.marks[0].act} / ${p2.marks[0].act}`);
+  await shot(page, "draw-3-press");
+  // step 3: rotate clockwise → an arc arrow
+  await page.waitForFunction(() => document.querySelector("#overlay .mark:not(.leaving) .act-rotate_cw"), null, { timeout: 6000 });
+  await page.waitForTimeout(1500);
+  await shot(page, "draw-4-rotate");
+  await context.close();
+
+  // with reduced motion: no waiting, no gliding, nothing moving
+  const r = await phone();
+  await r.page.emulateMedia({ reducedMotion: "reduce" });
+  await r.page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-draw.json`);
+  await r.page.click("#btn-start");
+  await r.page.waitForFunction(() => document.querySelectorAll("#overlay .mark:not(.leaving)").length >= 4, null, { timeout: 6000 });
+  const now = await r.page.evaluate(() => ({ drawn: window.__showme.marks.marks.every((m) => m.drawn || m.t0 + m.total < performance.now()), pen: window.__showme.marks.pen }));
+  await r.page.waitForTimeout(1500);
+  const still = await r.page.evaluate(() => ({ reduced: window.__showme.marks.reduced, body: window.__showme.marks.marks[0].body.getAttribute("transform"), letters: window.__showme.marks.marks[0].glyphs.every((g) => g.style.opacity !== "0") }));
+  check(still.reduced && now.drawn && !now.pen && !still.body && still.letters, `reduced motion still draws in or moves: ${JSON.stringify({ now, still })}`);
+  await r.context.close();
 });
 
 await test("checks: 'done' waits for a second unsure done, then moves on and recaps", async () => {

@@ -1,0 +1,168 @@
+{
+  "name": "drawings",
+  "events": [
+    {
+      "at": 400,
+      "type": "user-text",
+      "text": "How do I connect this to the TV?"
+    },
+    {
+      "at": 900,
+      "type": "tool",
+      "name": "set_steps",
+      "args": {
+        "steps": [
+          {
+            "text": "Plug the HDMI cable in",
+            "done_when": "the plug is in the port",
+            "action": "plug"
+          },
+          {
+            "text": "Press Input on the remote",
+            "done_when": "the input menu shows",
+            "action": "press"
+          },
+          {
+            "text": "Turn the volume up",
+            "done_when": "the volume shows",
+            "action": "rotate_cw"
+          }
+        ]
+      }
+    },
+    {
+      "at": 1100,
+      "type": "tool",
+      "name": "point_at",
+      "seenAgo": 500,
+      "args": {
+        "step": 1,
+        "marks": [
+          {
+            "kind": "arrow",
+            "label": "HDMI port",
+            "point": {
+              "truth": "hdmi"
+            }
+          },
+          {
+            "kind": "circle",
+            "label": "Remote",
+            "box": {
+              "truth": "input"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "at": 1200,
+      "type": "tool",
+      "name": "write",
+      "seenAgo": 500,
+      "args": {
+        "step": 1,
+        "at": {
+          "truth": "hdmi"
+        },
+        "text": "HDMI 1, not USB"
+      }
+    },
+    {
+      "at": 1300,
+      "type": "tool",
+      "name": "draw",
+      "seenAgo": 500,
+      "args": {
+        "step": 1,
+        "shapes": [
+          {
+            "kind": "arrow",
+            "points": [
+              {
+                "truth": "hdmi",
+                "dx": -170,
+                "dy": -40
+              },
+              {
+                "truth": "hdmi",
+                "dx": -45,
+                "dy": -5
+              }
+            ]
+          },
+          {
+            "kind": "tick",
+            "points": [
+              {
+                "truth": "input",
+                "dx": 120,
+                "dy": -20
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "at": 8200,
+      "type": "check",
+      "status": "wrong",
+      "what_is_off": "That's the USB port; HDMI is the wider one.",
+      "confidence": 0.95,
+      "step": 1
+    },
+    {
+      "at": 10600,
+      "type": "tool",
+      "name": "step_done",
+      "args": {
+        "step": 1
+      }
+    },
+    {
+      "at": 10800,
+      "type": "tool",
+      "name": "point_at",
+      "seenAgo": 400,
+      "args": {
+        "step": 2,
+        "marks": [
+          {
+            "kind": "circle",
+            "label": "Input",
+            "box": {
+              "truth": "input"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "at": 13600,
+      "type": "tool",
+      "name": "step_done",
+      "args": {
+        "step": 2
+      }
+    },
+    {
+      "at": 13800,
+      "type": "tool",
+      "name": "point_at",
+      "seenAgo": 400,
+      "args": {
+        "step": 3,
+        "marks": [
+          {
+            "kind": "circle",
+            "label": "Volume",
+            "box": {
+              "truth": "input"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

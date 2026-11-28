@@ -1,9 +1,16 @@
-// The marks drawn over the video (plan §5.5): hand-drawn arrows, circles and boxes with a label pill, placed with the
-// cover mapping, moved smoothly to where the tracker says the thing is, faded with a "finding it…" pulse when the
-// tracker loses it, and shown as an arrow at the screen's edge when it's off screen.
+// The marks over the video, drawn by Max's pen: the cursor buddy flies to each thing, then draws its arrow, loop or box
+// a stroke at a time in marker ink (lib/hand.js, lib/pen.js), writes its label by hand a letter at a time, and moves
+// on. Marks follow the thing they're on (the tracker), on a spring; a spotlight dims everything but the current
+// target; a glyph shows the step's action (press, plug, rotate…). The model can also write a note by something
+// (kind "note": the words, then an arrow to it) and sketch round it (kind "sketch": lines, arrows, ticks…).
+//
+// A mark the tracker loses fades ("finding it…"); one off screen is shown as an arrow at the screen's edge.
+// Colours: the current step's marks in the accent colour, a step with a mistake in orange, a step done in green.
+// With reduced motion, everything's there at once: nothing is drawn in, glides, pulses or nudges.
 import { coverMap, screenSize, toImage, toScreen } from "./lib/cover.js";
-import { emptiestSide, pathD } from "./lib/ink.js";
-import { arrowLength, markShape } from "./lib/markshape.js";
+import { emptiestSide } from "./lib/ink.js";
+import { actionMotion, arrowLength, markShape, sketchShape } from "./lib/markshape.js";
+import { inkPath, progressAt, tipAt, writeMs, writer } from "./lib/pen.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const el = (tag, attrs = {}, parent) => {
@@ -13,13 +20,20 @@ const el = (tag, attrs = {}, parent) => {
   return n;
 };
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+const f1 = (n) => n.toFixed(1);
 
 const LOST_CONF = 0.42;
 const REPOINT_AFTER_MS = 1300;
 const REPOINT_EVERY_MS = 4500;
+const SPRING = { k: 1600, c: 2 * Math.sqrt(1600), deadband: 1.2 }; // critically damped (no overshoot), quick (~50 ms behind a moving target); moves under a pixel or so (jitter) ignored
+const SIZE = { min: 36, maxW: 0.8, maxH: 0.6 }; // a circle or box: at least this many px, at most this share of the screen
+const HOP_MS = 260; // the pen's hop from one mark to the next, at least
+const GAP_MS = 60; // between a mark's parts (its loop, its glyph, its label)
+
+export const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export class MarkLayer {
-  /** svg: the overlay; labels: a div over it for the pills; tracker: optional; safe(): {top, bottom} insets in px */
+  /** svg: the overlay; labels: a div over it for the handwriting; tracker: optional; safe(): {top, bottom} insets */
   constructor({ svg, labels, tracker = null, safe = () => ({ top: 0, bottom: 0 }), onLost = null }) {
     this.svg = svg;
     this.labels = labels;
@@ -33,7 +47,15 @@ export class MarkLayer {
     this.dim = false;
     this.gray = null; // () => {gray, w, h} for the emptier-side choice when there's no tracker frame (a frozen frame)
     this.ar = null; // the ARView, in AR mode
+    this.focusStep = 0; // the step whose target gets the spotlight
+    this.wrongStep = 0; // a step with a mistake on it: its marks turn orange
+    this.drawDelay = null; // (sx, sy) → ms before the pen can start there (while the buddy flies to it)
+    this.pen = null; // where the pen is, while it's drawing or writing: {at, mark, coming, writing}
+    this.penFree = 0; // when the pen's done with what it has to draw
+    this.reduced = reducedMotion();
+    this.spot = this.buildSpot();
     this.layer = el("g", { class: "marks" }, svg);
+    this.leaders = el("g", { class: "leaders" }, svg);
     this.edges = el("g", { class: "edges" }, svg);
     this.last = performance.now();
   }
@@ -50,15 +72,18 @@ export class MarkLayer {
     return coverMap(r.width, r.height, this.iw, this.ih);
   }
 
-  /** Add a mark ({kind, x, y, w, h, label}, normalised in the frame `ref` was taken at). With a tracker and a ref
-   *  it's latency-compensated and follows the thing; else it stays where it was put (a frozen frame). */
-  add(spec, { ref = null, step = 0, follow = true } = {}) {
+  /** Add a mark ({kind, x, y, w, h, label, point, box, action, num}; or {kind: "note", x, y, text}; or
+   *  {kind: "sketch", x, y, shapes: [{kind, points: [[u, v]…]}]}), normalised in the frame `ref` was taken at. With a
+   *  tracker and a ref it's latency-compensated and follows the thing; else it stays where it was put (a frozen
+   *  frame). It's drawn when the pen gets to it. */
+  add(spec, { ref = null, step = 0, follow = true, delay = null } = {}) {
     const m = {
       id: this.nextId++,
       spec,
       step,
       kind: spec.kind,
-      label: spec.label || "",
+      label: spec.kind === "note" ? spec.text || "" : spec.label || "",
+      num: spec.num || 0,
       u: spec.x,
       v: spec.y,
       scale: 1,
@@ -68,7 +93,9 @@ export class MarkLayer {
       lostSince: 0,
       lastRepoint: 0,
       state: "ok",
-      shown: null, // [sx, sy] on screen, smoothed
+      shown: null, // [sx, sy] on screen, on its spring
+      vel: [0, 0],
+      aim: null, // the spring's target, with the jitter filtered out
     };
     if (this.ar && ref?.ar) {
       // AR mode: pinned in the world, from where the camera was when the model saw it
@@ -85,17 +112,36 @@ export class MarkLayer {
     }
     this.marks.push(m);
     this.build(m);
+    // when the pen gets to it: after what it's drawing now, and after the buddy's flown there
+    const now = performance.now();
+    if (this.reduced) {
+      // (all there at once)
+      m.t0 = now - m.total - 1;
+      m.drawn = true;
+      m.g.classList.add("drawn");
+      this.renderInk(m, Infinity);
+      this.renderWrite(m, 1);
+      m.dot?.classList.add("on");
+    } else {
+      const map = this.map();
+      const fly = delay ?? (this.drawDelay ? this.drawDelay(...toScreen(map, m.u, m.v)) : 0);
+      m.t0 = Math.max(now + fly, this.penFree > now ? this.penFree + HOP_MS : now + fly);
+      this.penFree = m.t0 + m.total;
+    }
+    m.delay = m.t0 - now;
     return m;
   }
 
-  /** Move a mark to a better spot (a second, closer look; "Not there"; found again), given in the frame `ref` was
-   *  taken at. It glides there from where it is, rather than popping. */
+  /** Move a mark to a better spot (a second, closer look; "Not there"; found again; pointed at again), given in the
+   *  frame `ref` was taken at. It glides there from where it is, rather than popping. */
   move(m, spec, ref = null) {
     if (!this.marks.includes(m)) return false;
-    m.spec = { ...spec, kind: m.kind };
-    if (m.label !== (spec.label || m.label)) {
+    const was = m.spec;
+    m.spec = { ...spec, kind: m.kind, action: spec.action ?? was.action, num: spec.num ?? was.num };
+    m.num = m.spec.num || 0;
+    if (spec.label && m.label !== spec.label) {
       m.label = spec.label;
-      if (m.pill) m.pill.textContent = m.label;
+      if (m.pill) this.fillPill(m, true);
     }
     if (m.pin) return false; // (AR pins stay put)
     if (m.anchor) {
@@ -117,6 +163,8 @@ export class MarkLayer {
     m.lostSince = 0;
     m.moved = (m.moved || 0) + 1;
     m.g.dataset.moved = String(m.moved);
+    // (its shape is fitted to the new box on the next frame)
+    m.built = null;
     return true;
   }
 
@@ -140,8 +188,8 @@ export class MarkLayer {
     }
   }
 
-  /** Remove marks (all, or one step's), fading them out */
-  clear(filter = () => true) {
+  /** Remove marks (all, or one step's), fading them out; `as: "done"` turns them green first */
+  clear(filter = () => true, { as = "" } = {}) {
     const keep = [];
     for (const m of this.marks) {
       if (!filter(m)) {
@@ -151,15 +199,23 @@ export class MarkLayer {
       if (m.anchor) this.tracker?.drop(m.anchor);
       for (const id of m.wrongSpots || []) this.tracker?.drop(id);
       if (m.pin) this.ar?.drop(m.pin);
+      if (as) {
+        m.g.classList.add(as);
+        m.pill?.classList.add(as);
+      }
       m.g.classList.add("leaving");
       m.pill?.classList.add("leaving");
       m.edge?.remove();
+      m.leader?.remove();
       setTimeout(() => {
         m.g.remove();
         m.pill?.remove();
-      }, 320);
+      }, as ? 900 : 320);
     }
     this.marks = keep;
+    // (what's gone isn't waiting for the pen)
+    const now = performance.now();
+    this.penFree = Math.max(now, ...this.marks.filter((m) => !m.drawn).map((m) => m.t0 + m.total));
   }
 
   setDim(on) {
@@ -168,61 +224,220 @@ export class MarkLayer {
     this.labels.classList.toggle("dim", on);
   }
 
-  /** The mark's shape, in screen pixels round its target at (0, 0) */
+  // ---------------------------------------------------------------- building
+
+  /** The target's box on the screen, relative to the mark's point (its centre offset, and its size), in px */
+  targetBox(m, map) {
+    const s = m.scale || 1;
+    const box = m.spec.box;
+    const [bw, bh] = box ? screenSize(map, box[2] - box[0], box[3] - box[1]) : screenSize(map, m.spec.w || 0, m.spec.h || 0);
+    const [ox, oy] = box ? screenSize(map, (box[0] + box[2]) / 2 - m.spec.x, (box[1] + box[3]) / 2 - m.spec.y) : [0, 0];
+    return { ox: ox * s, oy: oy * s, w: bw * s, h: bh * s };
+  }
+
+  /** A circle or box's size on screen: the target's box, kept readable at any distance */
+  shapeSize(m, map) {
+    const t = this.targetBox(m, map);
+    const w = t.w || screenSize(map, 0.07, 0)[0], h = t.h || screenSize(map, 0, 0.07)[1];
+    return { w: clamp(w, SIZE.min, map.W * SIZE.maxW), h: clamp(h, SIZE.min, map.H * SIZE.maxH) };
+  }
+
+  /** An arrow's fit to its target: its tip clear of the target's box, its length in proportion */
+  arrowFit(m, map) {
+    const t = this.targetBox(m, map);
+    const size = Math.max(t.w, t.h);
+    const gap = clamp(size / 2 + 6, 10, 48);
+    return { gap, length: clamp(Math.max(arrowLength(map.W, map.H), gap + 56), 64, 150), size };
+  }
+
+  /** The mark: its shape (round its target at (0, 0), in screen pixels), handwriting, leader line and edge arrow */
   build(m) {
     const map = this.map();
-    const g = el("g", { class: `mark mark-${m.kind}`, "data-id": m.id, "data-state": "ok" }, this.layer);
+    const g = el("g", { class: `mark mark-${m.kind}`, "data-id": m.id, "data-state": "ok", "data-step": m.step }, this.layer);
     m.g = g;
-    const seed = `${m.id}:${m.label}`;
-    m.seed = seed;
-    if (m.kind === "arrow") {
-      const L = arrowLength(map.W, map.H);
-      m.shape = markShape("arrow", { seed, angle: this.inAngle(m, map, L), length: L });
-      m.angle = m.shape.angle;
-      m.tail = m.shape.tail;
-      // the target dot and its ring
-      el("circle", { class: "ring", r: 13 }, g);
-      el("circle", { class: "dot", r: 4.5 }, g);
-    } else {
-      m.built = this.shapeSize(m, map);
-      m.shape = markShape(m.kind, { seed, w: m.built.w, h: m.built.h });
-    }
-    const strokes = m.shape.strokes;
-    m.paths = [];
-    strokes.forEach((pts, i) => {
-      const d = pathD(pts);
-      const delay = i * 260;
-      el("path", { class: "shadow", d, pathLength: 1, style: `animation-delay:${delay}ms` }, g);
-      el("path", { class: "ink", d, pathLength: 1, style: `animation-delay:${delay}ms` }, g);
-      // the second pass, slightly offset and lighter, as a marker gone over twice
-      el("path", { class: "ink2", d, pathLength: 1, transform: "translate(1.4 0.9)", style: `animation-delay:${delay + 60}ms` }, g);
-    });
-    m.paths = [...g.querySelectorAll("path")];
-    if (m.label) {
+    m.seed = `${m.id}:${m.label}`;
+    m.body = el("g", { class: "body" }, g);
+    if (m.label || m.num) {
       const pill = document.createElement("div");
-      pill.className = "pill";
-      pill.textContent = m.label;
+      pill.className = m.kind === "note" ? "pill hand note" : "pill hand";
       this.labels.appendChild(pill);
       m.pill = pill;
+      this.fillPill(m);
+      if (m.kind !== "note") {
+        m.leader = el("g", { class: "leader" }, this.leaders);
+        el("path", { class: "halo" }, m.leader);
+        el("path", { class: "line" }, m.leader);
+      }
     }
+    this.shape(m, map);
     const edge = el("g", { class: "edge" }, this.edges);
     el("path", { d: "M0 -11 L13 0 L0 11 Z", class: "edge-tri" }, edge);
     m.edge = edge;
   }
 
-  shapeSize(m, map) {
-    const [w, h] = screenSize(map, m.spec.w || 0.07, m.spec.h || 0.07);
-    return { w: Math.max(18, w * m.scale), h: Math.max(18, h * m.scale), scale: m.scale };
+  /** The handwriting: a span a letter (and the step's number first, circled), each uncovered as the pen writes it */
+  fillPill(m, written = false) {
+    m.pill.textContent = "";
+    const add = (text, cls, parent = m.pill) => {
+      const s = document.createElement("span");
+      s.className = cls;
+      s.textContent = text;
+      if (!written && !this.reduced) s.style.opacity = "0";
+      parent.appendChild(s);
+      return s;
+    };
+    if (m.num) add(String(m.num), "g num");
+    // (a word's letters kept together, so a note wraps only between words)
+    m.label.split(/(\s+)/).forEach((part) => {
+      if (!part) return;
+      if (/^\s+$/.test(part)) return add(" ", "g sp");
+      const word = document.createElement("span");
+      word.className = "w";
+      m.pill.appendChild(word);
+      for (const ch of part) add(ch, "g", word);
+    });
+    m.glyphs = [...m.pill.querySelectorAll(".g")];
+    m.writer = null;
+    m.pill.classList.toggle("only-num", !m.label);
   }
 
-  /** Rebuild a circle or box when the thing on screen has grown or shrunk (the phone moved closer or away) */
+  /** (Re)draw the shape's strokes and its action glyph, fitted to the target as it is now; and when each part of it
+   *  is drawn: its strokes, its glyph and its label (a note: its words, then the arrow to its thing) */
+  shape(m, map) {
+    const action = m.spec.action || "";
+    if (m.kind === "arrow") {
+      const fit = this.arrowFit(m, map);
+      const angle = m.angle ?? this.inAngle(m, map, fit.length);
+      m.shape = markShape("arrow", { seed: m.seed, angle, length: fit.length, gap: fit.gap, w: fit.size, h: fit.size, action });
+      m.angle = m.shape.angle;
+      m.tail = m.shape.tail;
+      m.built = { w: fit.size, h: fit.size };
+    } else if (m.kind === "note") {
+      // the words where there's room near it, an arrow from them to it
+      m.noteOff ||= this.noteSpot(m, map);
+      const d = Math.hypot(m.noteOff[0], m.noteOff[1]);
+      const reachOut = this.noteReach(m, m.noteOff);
+      m.angle = Math.atan2(m.noteOff[1], m.noteOff[0]);
+      m.shape = markShape("arrow", { seed: m.seed, angle: m.angle, length: Math.max(30, d - reachOut), gap: 10, w: 0, h: 0 });
+      m.tail = m.shape.tail;
+      m.built = { w: 0, h: 0 };
+    } else if (m.kind === "sketch") {
+      // (its points, in pixels round the first one, as they are on the screen now)
+      const [ax, ay] = toScreen(map, m.spec.x, m.spec.y);
+      const shapes = (m.spec.shapes || []).map((sh) => ({ ...sh, points: (sh.points || []).map(([u, v]) => { const [x, y] = toScreen(map, u, v); return [x - ax, y - ay]; }) }));
+      m.shape = { kind: "sketch", ...sketchShape(shapes, m.seed), dot: false };
+      m.sketchScale = m.scale || 1;
+      m.built = { w: 1, h: 1 };
+    } else {
+      m.built = this.shapeSize(m, map);
+      m.shape = markShape(m.kind, { seed: m.seed, w: m.built.w, h: m.built.h, action });
+    }
+    m.body.textContent = "";
+    m.act?.remove();
+    const paths = (parent, shape) => shape.strokes.map((pts, i) => {
+      const hl = !!shape.pens[i].highlight;
+      const g = el("g", { class: hl ? "st hl" : "st" }, parent);
+      return { halo: hl ? null : el("path", { class: "halo" }, g), ink: el("path", { class: "ink" }, g), k: -1 };
+    });
+    m.bodyPaths = paths(m.body, m.shape);
+    if (m.kind === "arrow") {
+      // the target's dot and its ring
+      m.ring = el("circle", { class: "ring", r: 13 }, m.body);
+      m.dot = el("circle", { class: "dot", r: 4.5 }, m.body);
+    }
+    const act = m.shape.action;
+    if (act?.strokes.length) {
+      m.act = el("g", { class: `act act-${act.name}` }, m.g);
+      m.actPaths = paths(m.act, act);
+    } else {
+      m.act = null;
+      m.actPaths = [];
+    }
+    m.g.dataset.action = act?.name || "";
+    // what's drawn when
+    const phases = [];
+    let t = 0;
+    const ink = (which, shape) => {
+      if (!shape?.strokes.length) return;
+      phases.push({ type: "ink", which, shape, t0: t, t1: t + shape.ms });
+      t += shape.ms + GAP_MS;
+    };
+    const write = () => {
+      if (!m.glyphs?.length) return;
+      const ms = writeMs(m.glyphs.length);
+      phases.push({ type: "write", t0: t, t1: t + ms });
+      t += ms + GAP_MS;
+    };
+    if (m.kind === "note") {
+      write();
+      ink("body", m.shape);
+    } else {
+      ink("body", m.shape);
+      ink("act", act);
+      write();
+    }
+    m.phases = phases;
+    m.total = Math.max(0, t - GAP_MS);
+    // (a mark redrawn after it was drawn, or with reduced motion: all at once)
+    if (m.drawn || this.reduced) {
+      this.renderInk(m, Infinity);
+      m.dot?.classList.add("on");
+      m.g.classList.add("drawn");
+    }
+    // how far the drawing reaches round its target (its label goes outside it)
+    const pts = [...m.shape.strokes, ...(act?.strokes || [])].flat();
+    m.extent = pts.length
+      ? { x0: Math.min(...pts.map((p) => p[0])), y0: Math.min(...pts.map((p) => p[1])), x1: Math.max(...pts.map((p) => p[0])), y1: Math.max(...pts.map((p) => p[1])) }
+      : { x0: -20, y0: -20, x1: 20, y1: 20 };
+  }
+
+  /** Where a note's words go: away from its thing, on the side with the most room: on the screen's clear part, off
+   *  other marks, their labels and their arrows */
+  noteSpot(m, map) {
+    const safe = this.safe();
+    const [sx, sy] = toScreen(map, m.u, m.v);
+    const pw = m.pill?.offsetWidth || 120, ph = m.pill?.offsetHeight || 30;
+    const tries = [];
+    for (const D of [80 + pw * 0.3, 120 + pw * 0.35]) {
+      for (let k = 0; k < 8; k++) {
+        const a = -Math.PI / 2 + (k * Math.PI) / 4;
+        tries.push([Math.cos(a) * D, Math.sin(a) * D * 0.85]);
+      }
+    }
+    const busy = [];
+    for (const o of this.marks) {
+      if (o === m || !o.shown) continue;
+      busy.push({ x: o.shown[0] - 24, y: o.shown[1] - 24, w: 48, h: 48 });
+      if (o.tail) busy.push({ x: o.shown[0] + Math.min(0, o.tail[0]) - 10, y: o.shown[1] + Math.min(0, o.tail[1]) - 10, w: Math.abs(o.tail[0]) + 20, h: Math.abs(o.tail[1]) + 20 });
+      if (o.pill && o.pillAt) busy.push({ x: o.pillAt[0] - 6, y: o.pillAt[1] - 6, w: o.pill.offsetWidth + 12, h: o.pill.offsetHeight + 12 });
+      if (o.kind === "sketch" && o.extent) busy.push({ x: o.shown[0] + o.extent.x0, y: o.shown[1] + o.extent.y0, w: o.extent.x1 - o.extent.x0, h: o.extent.y1 - o.extent.y0 });
+    }
+    const score = ([dx, dy]) => {
+      const x = sx + dx - pw / 2, y = sy + dy - ph / 2;
+      const out = Math.max(0, 8 - x) + Math.max(0, x + pw - (map.W - 8)) + Math.max(0, safe.top + 8 - y) + Math.max(0, y + ph - (map.H - safe.bottom - 8));
+      const hit = busy.reduce((s, b) => s + Math.max(0, Math.min(x + pw, b.x + b.w) - Math.max(x, b.x)) * Math.max(0, Math.min(y + ph, b.y + b.h) - Math.max(y, b.y)), 0);
+      return out * 40 + hit + Math.hypot(dx, dy) * 0.2 + (dy > 0 ? 20 : 0);
+    };
+    return tries.reduce((best, t) => (score(t) < score(best) ? t : best));
+  }
+
+  /** How far from a note's centre its arrow starts (the edge of its words, towards its thing) */
+  noteReach(m, off) {
+    const pw = (m.pill?.offsetWidth || 120) / 2 + 6, ph = (m.pill?.offsetHeight || 30) / 2 + 6;
+    const d = Math.hypot(off[0], off[1]) || 1;
+    const [ux, uy] = [Math.abs(off[0]) / d, Math.abs(off[1]) / d];
+    return Math.min(ux ? pw / ux : Infinity, uy ? ph / uy : Infinity);
+  }
+
+  /** Refit a mark when the thing on screen has grown or shrunk (the phone moved closer or away), or it was moved */
   resize(m, map) {
-    const s = this.shapeSize(m, map);
-    if (Math.abs(s.w / m.built.w - 1) < 0.1 && Math.abs(s.h / m.built.h - 1) < 0.1) return;
-    m.built = s;
-    m.shape = markShape(m.kind, { seed: m.seed, w: s.w, h: s.h });
-    const d = pathD(m.shape.strokes[0]);
-    for (const p of m.paths) p.setAttribute("d", d);
+    if (!m.built) return this.shape(m, map);
+    if (m.kind === "note" || m.kind === "sketch") return;
+    const s = m.kind === "arrow" ? this.arrowFit(m, map) : this.shapeSize(m, map);
+    const [w, h] = m.kind === "arrow" ? [s.size, s.size] : [s.w, s.h];
+    const tol = m.kind === "arrow" ? 0.35 : 0.12;
+    if (Math.abs(w / (m.built.w || 1) - 1) < tol && Math.abs(h / (m.built.h || 1) - 1) < tol) return;
+    this.shape(m, map);
   }
 
   /** The direction an arrow comes in from: where the picture round the target is emptiest, its tail on screen */
@@ -240,7 +455,7 @@ export class MarkLayer {
       return [u * w, v * h];
     });
     // (room for the label beyond the tail: about half its width, more for a long one)
-    const room = 30 + Math.min(70, (m.label || "").length * 4);
+    const room = 30 + Math.min(70, (m.label || "").length * 5);
     return emptiestSide(src?.gray || null, w, h, m.u * w, m.v * h, 24 * k, L * k, {
       bounds: [u0 * w, v0 * h, u1 * w, v1 * h],
       avoid,
@@ -248,15 +463,156 @@ export class MarkLayer {
     });
   }
 
+  // ---------------------------------------------------------------- drawing: the pen
+
+  /** The ink of a mark's strokes as far as they're drawn `t` ms after it began (Infinity: all) */
+  renderInk(m, t) {
+    for (const ph of m.phases) {
+      if (ph.type !== "ink") continue;
+      const list = ph.which === "body" ? m.bodyPaths : m.actPaths;
+      const prog = progressAt(ph.shape.times, t - ph.t0);
+      ph.shape.strokes.forEach((pts, i) => {
+        const p = prog[i];
+        const key = p >= 1 ? 1 : Math.round(p * 80) / 80;
+        const el = list[i];
+        if (!el || el.k === key) return;
+        el.k = key;
+        const d = p > 0 ? inkPath(pts, ph.shape.pens[i], p) : "";
+        el.ink.setAttribute("d", d);
+        el.halo?.setAttribute("d", d);
+      });
+    }
+  }
+
+  /** A mark's handwriting as far as it's written at `k` (0 to 1); where the pen is on it, in px from the label's
+   *  top left */
+  renderWrite(m, k) {
+    const gl = m.glyphs || [];
+    if (!gl.length) return null;
+    if (!m.writer) {
+      m.writer = writer(gl.map((s, i) => {
+        const next = gl[i + 1];
+        return { ink: s.classList.contains("sp") ? 0.5 : s.offsetWidth || 8, lift: next ? Math.max(0, next.offsetLeft - (s.offsetLeft + s.offsetWidth)) + 4 : 0 };
+      }));
+    }
+    if (k >= 1) {
+      for (const s of gl) {
+        s.style.opacity = "";
+        s.style.clipPath = "";
+      }
+      return null;
+    }
+    const w = m.writer(k);
+    gl.forEach((s, i) => {
+      if (i < w.i) {
+        s.style.opacity = "";
+        s.style.clipPath = "";
+      } else if (i === w.i) {
+        s.style.opacity = "";
+        s.style.clipPath = w.lift >= 0 ? "" : `inset(-40% ${((1 - w.r) * 100).toFixed(1)}% -40% -20%)`;
+      } else s.style.opacity = "0";
+    });
+    const s = gl[w.i];
+    const next = gl[w.i + 1];
+    const x = w.lift >= 0 && next ? s.offsetLeft + s.offsetWidth + (next.offsetLeft - s.offsetLeft - s.offsetWidth) * w.lift : s.offsetLeft + s.offsetWidth * w.r;
+    return [x, s.offsetTop + s.offsetHeight * 0.72];
+  }
+
+  /** Where the pen is on a mark `t` ms after it began, on the screen (and whether it's writing); null once it's done */
+  tipOf(m, t) {
+    const [sx, sy] = m.shown;
+    const label = () => (m.pillAt ? [m.pillAt[0], m.pillAt[1]] : [sx, sy]);
+    for (const ph of m.phases) {
+      if (t > ph.t1) continue;
+      const k = clamp((t - ph.t0) / Math.max(1, ph.t1 - ph.t0), 0, 1);
+      if (ph.type === "write") {
+        const [lx, ly] = label();
+        const at = this.renderWrite(m, k) || [0, 0];
+        return { at: [lx + at[0], ly + at[1]], writing: true };
+      }
+      // the stroke under way (or, between two, on its way from one to the next)
+      const local = t - ph.t0;
+      const times = ph.shape.times;
+      let i = times.findIndex((s) => local <= s.t1);
+      if (i < 0) i = times.length - 1;
+      const s = times[i];
+      let p;
+      if (local < s.t0 && i > 0) {
+        const a = tipAt(ph.shape.strokes[i - 1], 1), b = ph.shape.strokes[i][0];
+        const f = (local - times[i - 1].t1) / Math.max(1, s.t0 - times[i - 1].t1);
+        p = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+      } else p = tipAt(ph.shape.strokes[i], clamp((local - s.t0) / Math.max(1, s.t1 - s.t0), 0, 1));
+      const k2 = m.kind === "sketch" ? (m.scale || 1) / (m.sketchScale || 1) : 1;
+      return { at: [sx + p[0] * k2, sy + p[1] * k2], writing: false };
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------- the spotlight
+
+  buildSpot() {
+    const g = el("g", { class: "spot", "aria-hidden": "true" }, this.svg);
+    return {
+      g,
+      dim: el("rect", { class: "spot-dim" }, g),
+      f1: el("rect", { class: "spot-feather f1" }, g),
+      f2: el("rect", { class: "spot-feather f2" }, g),
+      glow: el("rect", { class: "spot-glow" }, g),
+      edge: el("rect", { class: "spot-edge" }, g),
+      on: false,
+      box: null,
+    };
+  }
+
+  /** Dim everything but the focused step's first target: a soft rounded cutout with a glowing edge */
+  placeSpot(map) {
+    const sp = this.spot;
+    const m = this.marks.find((x) => x.step === this.focusStep && x.shown && (x.kind === "arrow" || x.kind === "circle" || x.kind === "box"));
+    const show = !!m && m.state === "ok" && !this.dim;
+    if (show !== sp.on) {
+      sp.on = show;
+      sp.g.classList.toggle("on", show);
+    }
+    if (!m) return;
+    const t = this.targetBox(m, map);
+    const pad = 12;
+    const w = clamp(Math.max(t.w, 28) + pad * 2, 48, map.W * 0.85), h = clamp(Math.max(t.h, 28) + pad * 2, 48, map.H * 0.6);
+    const cx = m.shown[0] + t.ox, cy = m.shown[1] + t.oy;
+    const x = cx - w / 2, y = cy - h / 2, r = Math.min(26, Math.min(w, h) / 2);
+    const S = Math.max(map.W, map.H) * 2;
+    const rect = (n, inset) => {
+      n.setAttribute("x", f1(x + inset));
+      n.setAttribute("y", f1(y + inset));
+      n.setAttribute("width", f1(Math.max(1, w - inset * 2)));
+      n.setAttribute("height", f1(Math.max(1, h - inset * 2)));
+      n.setAttribute("rx", f1(Math.max(0, r - inset)));
+    };
+    // (the dark is one huge stroke round the hole: no mask to redraw every frame)
+    rect(sp.dim, -S / 2);
+    sp.dim.setAttribute("stroke-width", f1(S));
+    rect(sp.f1, 3);
+    rect(sp.f2, 8);
+    rect(sp.glow, 0);
+    rect(sp.edge, 0);
+    sp.g.dataset.tone = m.wrong ? "wrong" : "";
+    sp.box = { x, y, w, h };
+  }
+
+  // ---------------------------------------------------------------- every frame
+
   /** Called every animation frame */
   frame(now = performance.now()) {
     const dt = Math.min(100, now - this.last);
     this.last = now;
-    if (!this.marks.length) return;
     const map = this.map();
-    const ease = 1 - Math.exp(-dt / 50);
+    this.pen = null;
+    if (!this.marks.length) {
+      if (this.spot.on) this.placeSpot(map);
+      return;
+    }
     const safe = this.safe();
-    for (const m of this.marks) {
+    const pills = [];
+    for (const m of [...this.marks].sort((a, b) => a.t0 - b.t0)) {
       if (m.pin) this.updatePin(m, map);
       else if (m.anchor) {
         const a = this.tracker.get(m.anchor);
@@ -269,15 +625,15 @@ export class MarkLayer {
           m.conf = 0; // the tracker started over (a camera change): keep it where it was, faded
         }
       }
-      const [tx, ty] = toScreen(map, m.u, m.v);
-      if (!m.shown) m.shown = [tx, ty];
-      else {
-        m.shown[0] += (tx - m.shown[0]) * ease;
-        m.shown[1] += (ty - m.shown[1]) * ease;
-      }
+      this.spring(m, toScreen(map, m.u, m.v), dt);
       const [sx, sy] = m.shown;
-      // off screen, or under the step card / the top bar: point to it from the edge of the clear area instead
-      const off = sx < 6 || sx > map.W - 6 || sy < safe.top - 4 || sy > map.H - safe.bottom + 4;
+      // off screen, or under the step card / the top bar: point to it from the edge of the clear area instead (a
+      // sketch: only when all of it is)
+      const out = (x, y) => x < 6 || x > map.W - 6 || y < safe.top - 4 || y > map.H - safe.bottom + 4;
+      const e = m.extent;
+      const off = m.kind === "sketch" && e
+        ? out(sx + e.x0, sy + e.y0) && out(sx + e.x1, sy + e.y1) && out(sx + e.x0, sy + e.y1) && out(sx + e.x1, sy + e.y0) && out(sx + (e.x0 + e.x1) / 2, sy + (e.y0 + e.y1) / 2)
+        : out(sx, sy);
       const lost = m.anchor || m.pin ? m.conf < LOST_CONF : false;
       const state = off ? "off" : lost ? "lost" : "ok";
       if (state !== m.state) {
@@ -287,7 +643,14 @@ export class MarkLayer {
         m.g.classList.toggle("off", state === "off");
         m.pill?.classList.toggle("finding", state === "lost");
         m.pill?.classList.toggle("off", state === "off");
-        m.edge.classList.toggle("on", state === "off");
+        m.edge.classList.toggle("on", state === "off" && m.kind !== "sketch");
+      }
+      const wrong = m.step > 0 && m.step === this.wrongStep;
+      if (wrong !== !!m.wrong) {
+        m.wrong = wrong;
+        m.g.classList.toggle("wrong", wrong);
+        m.pill?.classList.toggle("wrong", wrong);
+        m.edge.classList.toggle("wrong", wrong);
       }
       if (lost && !off) {
         if (!m.lostSince) m.lostSince = now;
@@ -296,20 +659,78 @@ export class MarkLayer {
           this.onLost?.(m);
         }
       } else m.lostSince = 0;
-      m.g.setAttribute("transform", `translate(${sx.toFixed(1)} ${sy.toFixed(1)})`);
-      m.g.dataset.sx = sx.toFixed(1);
-      m.g.dataset.sy = sy.toFixed(1);
+      const k = m.kind === "sketch" ? (m.scale || 1) / (m.sketchScale || 1) : 1;
+      m.g.setAttribute("transform", `translate(${f1(sx)} ${f1(sy)})${k !== 1 ? ` scale(${k.toFixed(3)})` : ""}`);
+      m.g.dataset.sx = f1(sx);
+      m.g.dataset.sy = f1(sy);
       m.g.dataset.conf = m.conf.toFixed(2);
-      if (m.kind !== "arrow" && m.built) this.resize(m, map);
-      if (m.pill) this.placePill(m, map, safe);
+      this.resize(m, map);
       if (off) {
         // an arrow at the edge, pointing to where it is
         const ex = clamp(sx, 22, map.W - 22), ey = clamp(sy, safe.top + 22, map.H - safe.bottom - 22);
         const ang = Math.atan2(sy - ey, sx - ex);
-        m.edge.setAttribute("transform", `translate(${ex.toFixed(1)} ${ey.toFixed(1)}) rotate(${((ang * 180) / Math.PI).toFixed(1)})`);
+        m.edge.setAttribute("transform", `translate(${f1(ex)} ${f1(ey)}) rotate(${f1((ang * 180) / Math.PI)})`);
         m.edgeAt = [ex, ey, ang];
       }
+      if (m.pill) pills.push(m.kind === "note" ? this.placeNote(m, map) : this.placePill(m, map, safe, pills));
+      // drawing: the pen on it, or the mark done
+      if (!m.drawn) {
+        const t = now - m.t0;
+        if (t >= m.total) {
+          m.drawn = true;
+          m.g.classList.add("drawn");
+          this.renderInk(m, Infinity);
+          this.renderWrite(m, 1);
+          m.dot?.classList.add("on");
+        } else if (t >= 0) {
+          this.renderInk(m, t);
+          if (t > (m.phases[0]?.t1 ?? 0) * 0.5) m.dot?.classList.add("on");
+          if (!this.pen) this.pen = { ...this.tipOf(m, t), mark: m };
+        } else if (!this.pen) {
+          // coming: the pen's on its way to where it starts
+          const first = m.phases[0];
+          const at = first?.type === "write" ? (m.pillAt ? [m.pillAt[0], m.pillAt[1] + (m.pill?.offsetHeight || 20) * 0.7] : [sx, sy]) : this.tipOf(m, 0)?.at || [sx, sy];
+          this.pen = { at, mark: m, coming: true, inMs: -t };
+        }
+      } else this.animate(m, now);
     }
+    this.placeSpot(map);
+  }
+
+  /** Move a mark's on-screen position towards where it should be, on a critically damped spring; moves smaller than a
+   *  pixel or so (the tracker's jitter) are ignored. With reduced motion it's just there. */
+  spring(m, [tx, ty], dt) {
+    if (!m.shown || this.reduced) {
+      m.shown = [tx, ty];
+      m.aim = [tx, ty];
+      m.vel = [0, 0];
+      return;
+    }
+    const d = Math.hypot(tx - m.aim[0], ty - m.aim[1]);
+    if (d > SPRING.deadband) {
+      const k = (d - SPRING.deadband) / d;
+      m.aim[0] += (tx - m.aim[0]) * k;
+      m.aim[1] += (ty - m.aim[1]) * k;
+    }
+    for (let left = dt / 1000; left > 1e-6; left -= 0.008) {
+      const h = Math.min(0.008, left);
+      for (const i of [0, 1]) {
+        const a = SPRING.k * (m.aim[i] - m.shown[i]) - SPRING.c * m.vel[i];
+        m.vel[i] += a * h;
+        m.shown[i] += m.vel[i] * h;
+      }
+    }
+  }
+
+  /** The action glyph's motion (or the arrow's own, for "plug"), once it's drawn */
+  animate(m, now) {
+    const act = m.shape?.action;
+    if (!act?.motion || this.reduced) return;
+    const mo = actionMotion(act, now - m.t0 - m.total);
+    const target = act.strokes.length ? m.act : m.body;
+    if (!mo || !target) return;
+    target.setAttribute("transform", `translate(${f1(mo.dx)} ${f1(mo.dy)}) rotate(${f1(mo.rotate)}) scale(${mo.scale.toFixed(3)})`);
+    if (act.motion === "pulse") target.setAttribute("opacity", mo.opacity.toFixed(2));
   }
 
   /** An AR mark: where its pin in the world is on the screen now (in AR mode the "image" is the screen itself) */
@@ -331,40 +752,90 @@ export class MarkLayer {
     m.pinState = p.state;
   }
 
-  placePill(m, map, safe) {
+  /** A note's words: where they were put, by its thing (kept on the clear part of the screen) */
+  placeNote(m, map) {
+    const safe = this.safe();
+    const pw = m.pill.offsetWidth || 120, ph = m.pill.offsetHeight || 30;
     const [sx, sy] = m.shown;
-    const pw = m.pill.offsetWidth || 80, ph = m.pill.offsetHeight || 26;
-    let x, y;
+    const off = m.noteOff || [0, -80];
+    const x = clamp(sx + off[0] - pw / 2, 8, map.W - pw - 8), y = clamp(sy + off[1] - ph / 2, safe.top + 6, map.H - safe.bottom - ph - 6);
+    m.pill.style.transform = `translate(${f1(x)}px, ${f1(y)}px)`;
+    m.pillAt = [x, y];
+    return { x, y, w: pw, h: ph };
+  }
+
+  /** Put a mark's label where there's most room: beyond an arrow's tail, or on the clearest side of a loop; never off
+   *  the clear part of the screen (under the card or the top bar), not on another label; with a leader line when it
+   *  had to move away from its mark. Returns its rectangle. */
+  placePill(m, map, safe, others) {
+    const [sx, sy] = m.shown;
+    const pw = m.pill.offsetWidth || 80, ph = m.pill.offsetHeight || 28;
+    const area = { x0: 8, y0: safe.top + 6, x1: map.W - 8, y1: map.H - safe.bottom - 6 };
+    const fit = (x, y) => [clamp(x, area.x0, area.x1 - pw), clamp(y, area.y0, area.y1 - ph)];
+    const overlap = (x, y) => others.reduce((s, o) => s + Math.max(0, Math.min(x + pw, o.x + o.w) - Math.max(x, o.x)) * Math.max(0, Math.min(y + ph, o.y + o.h) - Math.max(y, o.y)), 0);
+    let x, y, from;
     if (m.state === "off" && m.edgeAt) {
       // beside the arrow at the edge, on the side away from it
       const [ex, ey, ang] = m.edgeAt;
-      x = ex - Math.cos(ang) * (pw / 2 + 20) - pw / 2;
-      y = ey - Math.sin(ang) * (ph / 2 + 16) - ph / 2;
+      [x, y] = fit(ex - Math.cos(ang) * (pw / 2 + 20) - pw / 2, ey - Math.sin(ang) * (ph / 2 + 16) - ph / 2);
+      from = null;
     } else if (m.kind === "arrow") {
-      const L = Math.hypot(m.tail[0], m.tail[1]) + 8;
+      const L = Math.hypot(m.tail[0], m.tail[1]) + 6;
       const dx = Math.cos(m.angle), dy = Math.sin(m.angle);
-      x = sx + dx * L + (dx * pw) / 2 - pw / 2;
-      y = sy + dy * L + (dy * ph) / 2 - ph / 2;
+      [x, y] = fit(sx + dx * L + (dx * pw) / 2 - pw / 2, sy + dy * L + (dy * ph) / 2 - ph / 2);
+      // (out of another label's way, along the arrow's line)
+      for (let i = 0; i < 4 && overlap(x, y) > 0; i++) [x, y] = fit(x + dx * (ph + 4), y + dy * (ph + 4));
+      from = [sx + m.tail[0], sy + m.tail[1]];
     } else {
-      const h = m.built?.h || 40;
-      x = sx - pw / 2;
-      y = sy - h / 2 - 12 - ph;
-      if (y < safe.top + 8) y = sy + h / 2 + 12;
+      // the side of the loop with the most room (and no other label), kept unless another is clearly better; outside
+      // everything drawn round the target, its action glyph too
+      const e = m.extent || { x0: -20, y0: -20, x1: 20, y1: 20 };
+      const g = 4;
+      const sides = {
+        above: [sx - pw / 2, sy + e.y0 - g - ph, [sx, sy + e.y0 + 4]],
+        below: [sx - pw / 2, sy + e.y1 + g, [sx, sy + e.y1 - 4]],
+        right: [sx + e.x1 + g, sy - ph / 2, [sx + e.x1 - 4, sy]],
+        left: [sx + e.x0 - g - pw, sy - ph / 2, [sx + e.x0 + 4, sy]],
+      };
+      const score = (k) => {
+        const [x0, y0] = sides[k];
+        const [cx, cy] = fit(x0, y0);
+        return Math.hypot(cx - x0, cy - y0) * 3 + overlap(cx, cy) / 20 + (k === "above" ? 0 : k === "below" ? 4 : 8);
+      };
+      let side = m.pillSide || "above";
+      for (const k of Object.keys(sides)) if (score(k) + 6 < score(side)) side = k;
+      m.pillSide = side;
+      [x, y] = fit(sides[side][0], sides[side][1]);
+      from = sides[side][2];
     }
-    x = clamp(x, 8, map.W - pw - 8);
-    y = clamp(y, safe.top + 6, map.H - safe.bottom - ph - 6);
-    m.pill.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    m.pill.style.transform = `translate(${f1(x)}px, ${f1(y)}px)`;
+    m.pillAt = [x, y];
+    // a leader line when the label couldn't sit right by its mark
+    if (m.leader) {
+      const cx = from ? clamp(from[0], x, x + pw) : 0, cy = from ? clamp(from[1], y, y + ph) : 0;
+      const far = !!from && m.drawn && Math.hypot(cx - from[0], cy - from[1]) > 14 && m.state !== "off";
+      if (far !== !!m.leaderOn) {
+        m.leaderOn = far;
+        m.leader.classList.toggle("on", far);
+      }
+      if (far) {
+        const d = `M${f1(from[0])} ${f1(from[1])}L${f1(cx)} ${f1(cy)}`;
+        for (const p of m.leader.children) p.setAttribute("d", d);
+      }
+    }
+    return { x, y, w: pw, h: ph };
   }
 
-  /** The first mark of a step, for the cursor buddy: where it is and where its arrow's tail is */
+  /** Where the buddy rests by the focused step's first mark once it's drawn: beside its arrow's tail, or by its loop */
   lead() {
-    const m = this.marks.find((x) => x.shown && x.state !== "off");
+    const ok = (x) => x.shown && x.state !== "off";
+    const m = this.marks.find((x) => ok(x) && (!this.focusStep || x.step === this.focusStep)) || this.marks.find(ok);
     if (!m) return null;
-    if (m.kind === "arrow") {
-      // just beside the arrow's tail (not on its label, which is beyond the tail)
+    if (m.kind === "arrow" || m.kind === "note") {
       const [px, py] = [-Math.sin(m.angle), Math.cos(m.angle)];
       return { at: [m.shown[0] + m.tail[0] * 0.92 + px * 20, m.shown[1] + m.tail[1] * 0.92 + py * 20], target: m.shown, mark: m };
     }
-    return { at: [m.shown[0] + (m.built?.w || 40) / 2 + 6, m.shown[1] - (m.built?.h || 40) / 2 - 6], target: m.shown, mark: m };
+    const e = m.extent || { x1: 20, y0: -20 };
+    return { at: [m.shown[0] + e.x1 + 6, m.shown[1] + e.y0 - 6], target: m.shown, mark: m };
   }
 }

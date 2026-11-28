@@ -1,0 +1,6 @@
+Excalifont, the handwriting font of Excalidraw (https://github.com/excalidraw/excalidraw), by the Excalidraw team.
+Licensed under the SIL Open Font License, Version 1.1 (https://openfontlicense.org). These are its woff2 subsets, as
+used by Max (moosausman/max), served unchanged.
+
+Patrick Hand, by Patrick Wagesreiter (https://fonts.google.com/specimen/Patrick+Hand), licensed under the SIL Open Font
+License, Version 1.1. Its woff2, as used by Max, served unchanged.

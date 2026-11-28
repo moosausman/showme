@@ -41,13 +41,21 @@ button { cursor: pointer; }
 #labels { position: absolute; inset: 0; pointer-events: none; }
 
 /* ---------------------------------------------------------------- marks */
-.mark path { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1 1; stroke-dashoffset: 1; animation: draw 420ms cubic-bezier(.3,.6,.3,1) forwards; }
-.mark .shadow { stroke: rgba(0, 0, 0, 0.42); stroke-width: 8; }
-.mark .ink { stroke: var(--ink); stroke-width: 4.2; }
-.mark .ink2 { stroke: #fff3c2; stroke-width: 2; opacity: 0.5; }
-.mark .dot { fill: var(--ink); stroke: rgba(0, 0, 0, 0.5); stroke-width: 1.5; animation: pop 300ms 200ms both; }
-.mark .ring { fill: none; stroke: var(--ink); stroke-width: 2; opacity: 0; transform-box: fill-box; transform-origin: center; animation: ring 1.8s 500ms ease-out infinite; }
-@keyframes draw { to { stroke-dashoffset: 0; } }
+/* a bright stroke on a dark halo, readable on any background; the current step in the accent colour, a step with a
+   mistake in orange, a step done in green */
+:root { --wrong: #ff9d4d; }
+.mark, .pill, .edge, .spot { --c: var(--ink); }
+.mark.wrong, .pill.wrong, .edge.wrong, .spot[data-tone="wrong"] { --c: var(--wrong); }
+.mark.done, .pill.done { --c: var(--good); }
+/* Max's ink: a filled outline (perfect-freehand) on a dark halo, drawn in by the pen (marks.js) */
+.mark .st .ink { fill: var(--c); stroke: none; transition: fill 250ms ease; }
+.mark .st .halo { fill: rgba(0, 0, 0, 0.6); stroke: rgba(0, 0, 0, 0.6); stroke-width: 3.6; stroke-linejoin: round; }
+.mark .st.hl .ink { opacity: 0.38; }
+.mark .dot { fill: var(--c); stroke: rgba(0, 0, 0, 0.55); stroke-width: 1.5; opacity: 0; transform-box: fill-box; transform-origin: center; }
+.mark .dot.on { opacity: 1; animation: pop 300ms both; }
+.mark .ring { fill: none; stroke: var(--c); stroke-width: 2; opacity: 0; transform-box: fill-box; transform-origin: center; animation: ring 1.8s 300ms ease-out infinite; }
+.mark:not(.drawn) .ring { display: none; }
+.mark[data-action="press"] .ring { display: none; } /* (the press glyph pulses instead) */
 @keyframes pop { from { transform: scale(0); } 70% { transform: scale(1.4); } to { transform: scale(1); } }
 @keyframes ring { 0% { opacity: .9; transform: scale(.4); } 80%, 100% { opacity: 0; transform: scale(1.5); } }
 .mark { transition: opacity 260ms ease; }
@@ -55,23 +63,76 @@ button { cursor: pointer; }
 .mark.finding .ring { animation-duration: 0.9s; stroke: #fff; }
 .mark.off { opacity: 0; }
 .mark.leaving { opacity: 0; transition: opacity 300ms ease; }
+.mark.leaving.done { transition: opacity 500ms ease 350ms; }
 #overlay.dim .mark { opacity: 0.25; }
+
+/* the spotlight: everything but the target dimmed, a soft rounded edge with a glow */
+.spot { opacity: 0; transition: opacity 450ms ease; }
+.spot.on { opacity: 1; }
+.spot rect { fill: none; }
+.spot-dim { stroke: rgba(0, 0, 0, 0.42); }
+.spot-feather.f1 { stroke: rgba(0, 0, 0, 0.2); stroke-width: 6; }
+.spot-feather.f2 { stroke: rgba(0, 0, 0, 0.08); stroke-width: 6; }
+.spot-glow { stroke: var(--c); stroke-width: 9; opacity: 0.18; }
+.spot-edge { stroke: var(--c); stroke-width: 1.6; opacity: 0.8; }
+#overlay.dim .spot { opacity: 0; }
+
+/* a label's leader line, when it couldn't sit right by its mark */
+.leader { opacity: 0; transition: opacity 200ms ease; }
+.leader.on { opacity: 1; }
+.leader path { fill: none; stroke-linecap: round; }
+.leader .halo { stroke: rgba(0, 0, 0, 0.5); stroke-width: 4; }
+.leader .line { stroke: var(--ink); stroke-width: 1.6; stroke-dasharray: 3 4; }
 
 .pill {
   position: absolute; left: 0; top: 0; padding: 5px 11px 5px 9px; border-radius: 999px; white-space: nowrap;
-  font-size: 14px; font-weight: 650; letter-spacing: .01em; color: #111; background: var(--ink);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: opacity 260ms ease; animation: pill-in 300ms 250ms both;
+  font-size: 14px; font-weight: 650; letter-spacing: .01em; color: #111; background: var(--c);
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.35), 0 2px 10px rgba(0, 0, 0, 0.35); transition: opacity 260ms ease, background 250ms ease;
+  animation: pill-in 300ms 250ms both;
 }
+/* Max's handwriting (Patrick Hand, Excalifont for the rest): accent ink on a dark halo, a letter at a time */
+@font-face { font-family: "Patrick Hand"; src: url("fonts/PatrickHand-Regular.woff2") format("woff2"); font-display: swap; font-weight: 400; }
+@font-face { font-family: "Excalifont"; src: url("fonts/excalifont-latin.woff2") format("woff2"); font-display: swap;
+  unicode-range: U+20-7E, U+A0-A3, U+A5-A6, U+A8-AB, U+AD-B1, U+B4, U+B6-B8, U+BA-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA, U+2DC, U+304, U+308, U+2013-2014, U+2018-201A, U+201C-201E, U+2020, U+2022, U+2024-2026, U+2030, U+2039-203A, U+20AC, U+2122, U+2212; }
+@font-face { font-family: "Excalifont"; src: url("fonts/excalifont-latin-ext.woff2") format("woff2"); font-display: swap;
+  unicode-range: U+100-130, U+132-137, U+139-149, U+14C-151, U+154-17E, U+192, U+1FC-1FF, U+218-21B, U+237, U+1E80-1E85, U+1EF2-1EF3, U+2113; }
+@font-face { font-family: "Excalifont"; src: url("fonts/excalifont-greek.woff2") format("woff2"); font-display: swap;
+  unicode-range: U+37E, U+384-38A, U+38C, U+38E-393, U+395-3A1, U+3A3-3A8, U+3AA-3CF, U+3D7; }
+@font-face { font-family: "Excalifont"; src: url("fonts/excalifont-symbols.woff2") format("woff2"); font-display: swap;
+  unicode-range: U+2C7, U+2D8-2D9, U+2DB, U+2DD, U+302, U+306-307, U+30A-30C, U+326-328, U+212E, U+2211, U+FB01-FB02; }
+:root { --hand: "Patrick Hand", "Excalifont", "Segoe Print", "Bradley Hand", cursive; }
+.pill.hand {
+  padding: 0 3px; border-radius: 0; background: none; box-shadow: none; animation: none;
+  font: 400 23px/1.12 var(--hand); letter-spacing: .01em; color: var(--c);
+  text-shadow: 0 0 1.5px #000, 0 0 3px rgba(0, 0, 0, .9), 0 1px 4px rgba(0, 0, 0, .8), 1px 0 0 rgba(0, 0, 0, .7), -1px 0 0 rgba(0, 0, 0, .7), 0 -1px 0 rgba(0, 0, 0, .7);
+}
+.pill.hand .w { display: inline-block; white-space: nowrap; }
+.pill.hand .g { display: inline-block; white-space: pre; }
+.pill.hand .g.sp { display: inline; }
+.pill.hand .num {
+  display: inline-grid; place-items: center; width: 1.12em; height: 1.12em; margin-right: .28em; border: 2px solid var(--c); border-radius: 50%;
+  font-size: .82em; line-height: 1; vertical-align: .08em; background: rgba(0, 0, 0, .3); box-shadow: 0 0 3px rgba(0, 0, 0, .8);
+}
+.pill.hand.note { max-width: min(200px, 56vw); white-space: normal; font-size: 24px; line-height: 1.05; text-align: center; }
+.pill.hand.finding::after { content: ""; }
+.buddy.drawing .buddy-tri { filter: drop-shadow(0 0 6px rgba(79, 140, 255, .95)); }
+.pill .num {
+  display: inline-grid; place-items: center; min-width: 19px; height: 19px; margin-right: 6px; border-radius: 50%;
+  background: #111; color: var(--c); font-size: 12px; font-weight: 800; vertical-align: 1px;
+}
+.pill.only-num { padding: 4px; }
+.pill.only-num .num { margin: 0; }
 .pill.finding { opacity: 0.55; }
 .pill.finding::after { content: " · finding it…"; font-weight: 500; }
 .pill.off { opacity: 0.85; }
 .pill.leaving { opacity: 0; }
+.pill.leaving.done { transition: opacity 500ms ease 350ms; }
 #labels.dim .pill { opacity: 0.3; }
-@keyframes pill-in { from { opacity: 0; transform: translateY(4px) scale(.9); } }
+@keyframes pill-in { from { opacity: 0; scale: .9; } } /* (scale, not transform: transform is where the pill is) */
 
 .edge { opacity: 0; transition: opacity 200ms ease; }
 .edge.on { opacity: 1; }
-.edge-tri { fill: var(--ink); stroke: rgba(0, 0, 0, .5); stroke-width: 1.5; }
+.edge-tri { fill: var(--c); stroke: rgba(0, 0, 0, .55); stroke-width: 1.5; }
 
 .buddy-tri { fill: var(--buddy); filter: drop-shadow(0 0 5px rgba(79, 140, 255, .8)); }
 .buddy-pulse { fill: none; stroke: var(--buddy); stroke-width: 2; opacity: 0; }
@@ -276,8 +337,9 @@ video.preview { max-height: 56vh; }
 
 @media (prefers-reduced-motion: reduce) {
   .card.shake { animation: none; }
-  .mark path { animation-duration: 1ms; }
+  .mark .dot, .pill { animation-delay: 0ms !important; }
   .mark .ring, .buddy-pulse { animation: none !important; }
+  .spot, .leader, .mark .ink, .pill { transition: none; }
 }
 @media (min-width: 700px) {
   .step-text { font-size: 22px; }

@@ -1,7 +1,7 @@
 // Snapshot answers: one photo and a question in, one cleaned answer out (public/lib/norm.js). Gemini answers in its
 // own 0–1000 [y, x] convention; Claude in pixels of the photo. Both are normalised to the same shape.
 import Anthropic from "@anthropic-ai/sdk";
-import { normAnswer, normLiveSteps, normMarks, parseLooseJson } from "../public/lib/norm.js";
+import { normAnswer, normLiveSteps, normMarks, normNote, normSketch, parseLooseJson } from "../public/lib/norm.js";
 import { cleanVerdict } from "../public/lib/verdict.js";
 import { modelFor, thinkingOff } from "./models.js";
 import { SayParser } from "./saystream.js";
@@ -179,6 +179,15 @@ export function turnActions(raw, req) {
       },
     });
   }
+  // what it writes and sketches (in Gemini's 0–1000 [y, x], as Gemini Live's write and draw)
+  const step = Math.max(0, Math.round(Number(raw.point?.step)) || 0) || (steps.length ? 1 : Math.max(0, req.current + 1 || 0));
+  const g2 = (u, v) => [Math.round(v * 1000), Math.round(u * 1000)];
+  for (const n of (Array.isArray(raw.notes) ? raw.notes : []).slice(0, 2)) {
+    const note = normNote(n, "pixels", { width: req.width, height: req.height });
+    if (note) actions.push({ name: "write", args: { step, at: g2(note.x, note.y), text: note.text } });
+  }
+  const sketch = normSketch(raw.sketch, "pixels", { width: req.width, height: req.height });
+  if (sketch) actions.push({ name: "draw", args: { step, shapes: sketch.shapes.map((sh) => ({ kind: sh.kind, points: sh.points.map(([u, v]) => g2(u, v)) })) } });
   return actions;
 }
 

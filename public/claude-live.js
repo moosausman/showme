@@ -271,7 +271,7 @@ export class ClaudeLive extends EventTarget {
           tl.actions = performance.now();
           // what it does on screen, about the frame it looked at
           for (const a of ev.actions || []) {
-            const args = a.name === "point_at" ? { ...a.args, frame: f.id } : a.args;
+            const args = a.name === "point_at" || a.name === "write" || a.name === "draw" ? { ...a.args, frame: f.id } : a.args;
             this.emit("tool", { id: `claude-${this.nextId++}`, name: a.name, args });
           }
         } else if (ev.t === "time") (tl.server ||= {})[ev.stage] = ev.ms;

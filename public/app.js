@@ -5,7 +5,7 @@
 import { Buddy } from "./buddy.js";
 import { checkShot, FrameGrabber, onEveryFrame, openCamera, openMic } from "./camera.js";
 import { Sound } from "./audio.js";
-import { normAnswer, normLiveSteps, normMarks } from "./lib/norm.js";
+import { normAnswer, normLiveSteps, normMarks, normNote, normSketch } from "./lib/norm.js";
 import { LiveClient } from "./live.js";
 import { MarkLayer } from "./marks.js";
 import { MockLive } from "./mock-live.js";
@@ -105,8 +105,10 @@ function insets() {
 
 const marks = new MarkLayer({ svg: overlay, labels: $("labels"), tracker, safe: insets, onLost: repoint });
 const buddy = new Buddy(overlay, bounds);
+// (a new mark draws itself in once the buddy has flown to it)
+marks.drawDelay = (sx, sy) => buddy.delayFor(sx, sy);
 
-window.__showme = { S, marks, tracker, grabber, sound, get client() { return client; }, get talk() { return talk; } };
+window.__showme = { S, marks, buddy, tracker, grabber, sound, get client() { return client; }, get talk() { return talk; } };
 
 // ------------------------------------------------------------------ ui helpers
 
@@ -202,6 +204,8 @@ function endCaption(who) {
 function renderCard() {
   const card = $("card");
   const n = S.steps.length;
+  marks.focusStep = n && !S.done ? S.current + 1 : 0;
+  marks.wrongStep = S.wrong && !S.done ? S.current + 1 : 0;
   if (!n) {
     card.hidden = true;
     layoutBottom();
@@ -267,11 +271,11 @@ function goToStep(i, { tellModel = false, why = "" } = {}) {
   if (i >= n) {
     S.done = true;
     S.current = n - 1;
-    marks.clear();
+    marks.clear(() => true, { as: "done" });
   } else {
     S.done = false;
     S.current = Math.max(0, i);
-    if (S.current !== was) marks.clear((m) => m.step !== S.current + 1 && m.step !== 0);
+    if (S.current !== was) marks.clear((m) => m.step !== S.current + 1 && m.step !== 0, { as: S.current > was ? "done" : "" });
   }
   if (S.mode === "snapshot") showSnapshotMarks();
   renderCard();
@@ -329,8 +333,15 @@ function runTool(name, args) {
         S.pendingDone = null;
         renderCard();
       }
-      marks.clear((m) => m.step === step || m.step === 0 || step === 0);
-      const placed = specs.map((spec) => marks.add(spec, { ref: frame?.ref ?? null, step }));
+      const action = S.steps[step - 1]?.action || "";
+      for (const [i, spec] of specs.entries()) Object.assign(spec, { action, num: specs.length > 1 ? i + 1 : 0 });
+      // the step's marks that are already up glide to their new places; the rest are drawn
+      // (a note or a sketch on the step stays: it's not what's being pointed at)
+      const pointing = (m) => m.kind === "arrow" || m.kind === "circle" || m.kind === "box";
+      const had = marks.marks.filter((m) => m.step === step && pointing(m) && !m.g.classList.contains("leaving"));
+      const reuse = had.slice(0, specs.length).filter((m, i) => m.kind === specs[i].kind && !m.pin);
+      marks.clear((m) => (m.step === step || m.step === 0 || step === 0) && pointing(m) && !reuse.includes(m));
+      const placed = specs.map((spec, i) => (reuse[i] ? (marks.move(reuse[i], spec, frame?.ref ?? null), reuse[i]) : marks.add(spec, { ref: frame?.ref ?? null, step })));
       marks.setDim(false);
       if (frame) lookAgain(placed, frame.id);
       if (S.task && !S.task.shot && specs.length) setTimeout(() => takeShot().then((shot) => S.task && !S.task.shot && shot && ((S.task.shot = shot), keepTask())), 600);
@@ -379,6 +390,26 @@ function runTool(name, args) {
     case "clear_marks": {
       marks.clear();
       return { ok: true };
+    }
+    case "write": {
+      // a few words in showme's hand by something, with an arrow to it
+      const note = normNote(args, "gemini");
+      if (!note) return { ok: false, error: "a note needs text and a point, at: [y, x] in 0-1000" };
+      const frame = grabber.pick(Number(args.frame), LAG_MS);
+      const step = Number.isFinite(Number(args.step)) ? Math.round(Number(args.step)) : S.steps.length ? S.current + 1 : 0;
+      marks.add(note, { ref: frame?.ref ?? null, step });
+      marks.setDim(false);
+      return { ok: true, frame_id: frame?.id ?? null };
+    }
+    case "draw": {
+      // a sketch round something: lines, arrows, curves, a loop or a box, a tick, a cross, an underline, a highlight
+      const sketch = normSketch(args.shapes, "gemini");
+      if (!sketch) return { ok: false, error: "nothing to draw: shapes need a kind and points, [y, x] in 0-1000" };
+      const frame = grabber.pick(Number(args.frame), LAG_MS);
+      const step = Number.isFinite(Number(args.step)) ? Math.round(Number(args.step)) : S.steps.length ? S.current + 1 : 0;
+      marks.add(sketch, { ref: frame?.ref ?? null, step });
+      marks.setDim(false);
+      return { ok: true, frame_id: frame?.id ?? null, drawn: sketch.shapes.length };
     }
     default:
       return { ok: false, error: `unknown tool ${name}` };
@@ -1076,7 +1107,7 @@ async function lookCloser(bitmap, ref) {
         const out = await pointer.look(f, spec, { full: false, step: step.text });
         if (S.steps !== steps || !out?.spec) continue;
         step.marks[j] = out.spec;
-        const m = marks.marks.find((x) => x.spec === spec);
+        const m = marks.marks.find((x) => x.step === i + 1 && x.label === spec.label && x.spec.x === spec.x && x.spec.y === spec.y);
         if (m && i === S.current) marks.move(m, out.spec, S.frozen ? null : ref);
       }
     }
@@ -1091,9 +1122,9 @@ function showSnapshotMarks() {
   const step = S.steps[S.current];
   if (!step || S.done) return;
   const ref = S.frozenRef;
-  for (const spec of step.marks || []) {
-    const m = marks.add(spec, { ref, step: S.current + 1, follow: !S.frozen });
-    void m;
+  const list = step.marks || [];
+  for (const [i, spec] of list.entries()) {
+    marks.add({ ...spec, action: step.action || "", num: list.length > 1 ? i + 1 : 0 }, { ref, step: S.current + 1, follow: !S.frozen });
   }
 }
 
@@ -1421,7 +1452,7 @@ function shotOf(src, specs) {
 /** The picture on screen now, with the marks where they are now */
 async function takeShot() {
   const src = S.frozen ? frozen : video;
-  const live = marks.marks.filter((m) => m.state !== "off").map((m) => ({ kind: m.kind, x: m.u, y: m.v, w: (m.spec.w || 0) * (m.scale || 1), h: (m.spec.h || 0) * (m.scale || 1), label: m.label }));
+  const live = marks.marks.filter((m) => m.state !== "off" && ["arrow", "circle", "box"].includes(m.kind)).map((m) => ({ kind: m.kind, x: m.u, y: m.v, w: (m.spec.w || 0) * (m.scale || 1), h: (m.spec.h || 0) * (m.scale || 1), label: m.label }));
   return shotOf(src, live);
 }
 
@@ -1617,7 +1648,7 @@ const recorder = new Recorder({
   sound,
   scene: () => {
     const src = S.ar ? S.ar.camera : S.frozen ? frozen : video;
-    return { source: src, iw: src.videoWidth || src.width, ih: src.videoHeight || src.height, marks: marks.marks, buddy, root: app };
+    return { source: src, iw: src.videoWidth || src.width, ih: src.videoHeight || src.height, marks: marks.marks, buddy, root: app, spot: marks.spot };
   },
   onTick: (ms) => {
     const sec = Math.floor(ms / 1000);
@@ -1828,7 +1859,7 @@ function drawOnce(now) {
   if (now - lastDraw < 6) return;
   lastDraw = now;
   marks.frame(now);
-  buddy.frame(S.phase === "idle" ? null : marks.lead(), now);
+  buddy.frame(S.phase === "idle" ? null : marks.lead(), now, marks.pen);
   updateStatus();
   drawWave();
   const showNotThere = !S.done && S.phase !== "idle" && marks.marks.some((m) => m.state !== "off");

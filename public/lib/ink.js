@@ -1,11 +1,9 @@
-// Hand-drawn marks: a loop round something, a box in one stroke, an arrow that bows a little with a head drawn in
-// one go, each a little different (by a seed: the same each time for the same mark), with the slight shake of a real
-// line. Ported from Max's pen (moosausman/max web/src/lib/hand.ts and lib/maxSketch.ts `seeded`), in plain JS.
-// Every function returns points [x, y] in whatever units it's given (here: screen pixels, relative to the target).
+// Helpers for the hand-drawn marks (the shapes themselves are Rough.js's: lib/markshape.js): a seeded random number
+// generator (Max's `seeded`, moosausman/max lib/maxSketch.ts), a stroke's length and end direction, SVG paths, the
+// cursor buddy's flight, and which side of a target is emptiest for an arrow to come in from.
 
 const TAU = Math.PI * 2;
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
-const r2 = (n) => Math.round(n * 100) / 100;
 const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
 /** A small seeded random number generator (FNV-1a hash of the seed, then mulberry32) */
@@ -25,140 +23,6 @@ export function strokeLength(pts) {
   let n = 0;
   for (let i = 1; i < pts.length; i++) n += dist(pts[i - 1], pts[i]);
   return n;
-}
-
-/** The slight shake of a hand's line: each point moved a little across the stroke, smoothly, never at its ends */
-export function shake(pts, seed, amp = 0.55) {
-  if (pts.length < 3 || amp <= 0) return pts;
-  const r = seeded(`shake:${seed}`);
-  const [p1, p2, p3] = [r() * TAU, r() * TAU, r() * TAU];
-  const len = strokeLength(pts);
-  let s = 0;
-  return pts.map((q, i) => {
-    if (i > 0) s += dist(pts[i - 1], q);
-    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
-    const d = dist(a, b) || 1;
-    const [nx, ny] = [-(b[1] - a[1]) / d, (b[0] - a[0]) / d];
-    const ease = Math.min(1, s / 6, (len - s) / 6);
-    const j = amp * ease * (0.55 * Math.sin(s / 23 + p1) + 0.3 * Math.sin(s / 9.1 + p2) + 0.15 * Math.sin(s / 3.7 + p3));
-    return [r2(q[0] + nx * j), r2(q[1] + ny * j)];
-  });
-}
-
-/** A loop round a box {x, y, w, h}: started near the top, going on a little past where it began and not quite
- *  closing, slightly tilted and uneven (a simplified version of Max's handOval) */
-export function handOval(b, seed, pad = 8) {
-  const r = seeded(`oval:${seed}`);
-  const [cx, cy] = [b.x + b.w / 2, b.y + b.h / 2];
-  const ax = (b.w / 2 + pad) * 1.14;
-  const by = (b.h / 2 + pad * 0.9) * 1.14;
-  const tilt = (r() - 0.5) * 0.12;
-  const drift = -0.015 + r() * 0.07;
-  const lump = [0.01 + r() * 0.015, r() * TAU, 0.005 + r() * 0.01, r() * TAU];
-  const ccw = r() < 0.75;
-  const u0 = 0.02 + r() * 0.08;
-  const sweep = TAU + 0.3 + r() * 0.3;
-  const steps = clamp(Math.round((Math.PI * (ax + by) * 1.2) / 3), 40, 400);
-  const e = 2 / 2.25; // (a little squarer than an ellipse)
-  const out = [];
-  for (let i = 0; i <= steps; i++) {
-    const f = i / steps;
-    const u = u0 + (ccw ? -1 : 1) * (sweep / TAU) * f;
-    const t = -Math.PI / 2 + u * TAU;
-    const [c, sn] = [Math.cos(t), Math.sin(t)];
-    const x0 = ax * Math.sign(c) * Math.abs(c) ** e;
-    const y0 = by * Math.sign(sn) * Math.abs(sn) ** e;
-    const rho = (1 + drift * f) * (1 + lump[0] * Math.sin(2 * t + lump[1]) + lump[2] * Math.sin(3 * t + lump[3]));
-    const [x, y] = [x0 * rho, y0 * rho];
-    out.push([r2(cx + x * Math.cos(tilt) - y * Math.sin(tilt)), r2(cy + x * Math.sin(tilt) + y * Math.cos(tilt))]);
-  }
-  return shake(out, seed, 0.6);
-}
-
-/** A box round {x, y, w, h} in one stroke: from near the top left, round, and on past where it began; each side a
- *  little bowed, its corners a touch round (Max's handBox) */
-export function handBox(b, seed, padding = 8) {
-  const r = seeded(`box:${seed}`);
-  const p = padding;
-  const j = (n) => (r() - 0.5) * 2 * n;
-  const c = [
-    [b.x - p + j(1.5), b.y - p + j(1.5)],
-    [b.x + b.w + p + j(1.5), b.y - p + j(1.5)],
-    [b.x + b.w + p + j(1.5), b.y + b.h + p + j(1.5)],
-    [b.x - p + j(1.5), b.y + b.h + p + j(1.5)],
-  ];
-  const path = [[c[0][0] + 2, c[0][1] + 3]];
-  const side = (u, v) => {
-    const d = dist(u, v);
-    const count = Math.max(4, Math.round(d / 4));
-    const bow = j(Math.min(1.8, d * 0.014));
-    const [nx, ny] = [-(v[1] - u[1]) / (d || 1), (v[0] - u[0]) / (d || 1)];
-    for (let i = 1; i <= count; i++) {
-      const t = i / count;
-      const s = Math.sin(Math.PI * t) * bow;
-      path.push([r2(u[0] + (v[0] - u[0]) * t + nx * s), r2(u[1] + (v[1] - u[1]) * t + ny * s)]);
-    }
-  };
-  side(path[0], c[1]);
-  side(c[1], c[2]);
-  side(c[2], c[3]);
-  side(c[3], c[0]);
-  side(c[0], [c[0][0] + 10 + r() * 8, c[0][1] + j(1.2)]);
-  return shake(roundCorners(path, 4), seed, 0.4);
-}
-
-function roundCorners(pts, radius) {
-  if (pts.length < 3) return pts;
-  const out = [pts[0]];
-  for (let i = 1; i < pts.length - 1; i++) {
-    const [a, q, b] = [pts[i - 1], pts[i], pts[i + 1]];
-    let d = Math.abs(Math.atan2(b[1] - q[1], b[0] - q[0]) - Math.atan2(q[1] - a[1], q[0] - a[0]));
-    if (d > Math.PI) d = TAU - d;
-    if (d < 0.6) {
-      out.push(q);
-      continue;
-    }
-    const [da, db] = [dist(a, q), dist(q, b)];
-    const rr = Math.min(radius, da / 2, db / 2);
-    const s = [q[0] + ((a[0] - q[0]) * rr) / (da || 1), q[1] + ((a[1] - q[1]) * rr) / (da || 1)];
-    const e = [q[0] + ((b[0] - q[0]) * rr) / (db || 1), q[1] + ((b[1] - q[1]) * rr) / (db || 1)];
-    for (let k = 0; k <= 4; k++) {
-      const t = k / 4;
-      out.push([r2((1 - t) ** 2 * s[0] + 2 * (1 - t) * t * q[0] + t * t * e[0]), r2((1 - t) ** 2 * s[1] + 2 * (1 - t) * t * q[1] + t * t * e[1])]);
-    }
-  }
-  out.push(pts[pts.length - 1]);
-  return out;
-}
-
-/** An arrow's body from `tail` to `tip`, bowed a little to one side as a quick hand draws it */
-export function handArrowBody(tail, tip, seed) {
-  const r = seeded(`arrow:${seed}`);
-  const d = dist(tail, tip);
-  const [nx, ny] = [-(tip[1] - tail[1]) / (d || 1), (tip[0] - tail[0]) / (d || 1)];
-  const bow = (r() < 0.5 ? -1 : 1) * d * (0.1 + r() * 0.1);
-  const at = 0.45 + r() * 0.15;
-  const ctrl = [tail[0] + (tip[0] - tail[0]) * at + nx * bow, tail[1] + (tip[1] - tail[1]) * at + ny * bow];
-  const count = clamp(Math.round(d / 3), 12, 120);
-  const pts = [];
-  for (let i = 0; i <= count; i++) {
-    const t = i / count;
-    const u = 1 - t;
-    pts.push([r2(u * u * tail[0] + 2 * u * t * ctrl[0] + t * t * tip[0]), r2(u * u * tail[1] + 2 * u * t * ctrl[1] + t * t * tip[1])]);
-  }
-  return shake(pts, seed, 0.7);
-}
-
-/** An arrow's head at `tip`, pointing along `angle` (radians, the way the line goes into it), drawn in one stroke as a
- *  hand does: one barb, into the tip, out along the other, the two never quite the same (Max's handHead) */
-export function handHead(tip, angle, seed, size = 15) {
-  const r = seeded(`head:${seed}`);
-  const [s1, s2] = [size * (0.85 + r() * 0.3), size * (0.7 + r() * 0.3)];
-  const [a1, a2] = [0.42 + r() * 0.2, 0.4 + r() * 0.2];
-  const wing = (s, a) => [r2(tip[0] - s * Math.cos(angle + a)), r2(tip[1] - s * Math.sin(angle + a))];
-  const w1 = wing(s1, a1), w2 = wing(s2, -a2);
-  const line = (u, v, count) => Array.from({ length: count }, (_, i) => [r2(u[0] + ((v[0] - u[0]) * (i + 1)) / count), r2(u[1] + ((v[1] - u[1]) * (i + 1)) / count)]);
-  return [w1, ...line(w1, tip, 5), ...line(tip, w2, 5)];
 }
 
 /** The way a stroke goes at its end (radians), over its last few units */

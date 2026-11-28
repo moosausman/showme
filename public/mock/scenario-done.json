@@ -18,14 +18,16 @@
       "common_mistakes": [
        "the plug is in the USB-C port next to HDMI",
        "the plug is only half in"
-      ]
+      ],
+      "action": "plug"
      },
      {
       "text": "Press Input on the TV remote",
       "done_when": "the TV's input menu is on screen",
       "common_mistakes": [
        "the power button was pressed instead"
-      ]
+      ],
+      "action": "press"
      }
     ]
    }
@@ -110,6 +112,13 @@
    },
    {
     "at": 3000,
+    "type": "check",
+    "status": "done",
+    "confidence": 0.95,
+    "step": 2
+   },
+   {
+    "at": 4800,
     "type": "check",
     "status": "done",
     "confidence": 0.95,

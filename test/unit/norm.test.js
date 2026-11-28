@@ -89,11 +89,14 @@ test("answers: empty caution and need_view become null; text is trimmed and capp
 });
 
 test("live steps", () => {
-  const s = normLiveSteps([{ text: "Plug it in", done_when: "the plug is in", common_mistakes: ["in the USB-C port", "", 3, "half in", "a", "b"] }, "Press Input", { text: "" }, null]);
+  const s = normLiveSteps([{ text: "Plug it in", done_when: "the plug is in", common_mistakes: ["in the USB-C port", "", 3, "half in", "a", "b"], action: "plug" }, "Press Input", { text: "" }, null]);
   assert.deepEqual(s, [
-    { text: "Plug it in", done_when: "the plug is in", common_mistakes: ["in the USB-C port", "half in", "a", "b"] },
-    { text: "Press Input", done_when: "", common_mistakes: [] },
+    { text: "Plug it in", done_when: "the plug is in", common_mistakes: ["in the USB-C port", "half in", "a", "b"], action: "plug" },
+    { text: "Press Input", done_when: "", common_mistakes: [], action: "" },
   ]);
+  // an action is one the phone can draw (or near enough), else none
+  const a = normLiveSteps([{ text: "a", action: "Rotate CW" }, { text: "b", action: "insert" }, { text: "c", action: "dance" }, { text: "d", action: "none" }]);
+  assert.deepEqual(a.map((x) => x.action), ["rotate_cw", "plug", "", ""]);
   assert.equal(normLiveSteps(Array.from({ length: 20 }, (_, i) => `s${i}`)).length, LIMITS.liveSteps);
   assert.deepEqual(normLiveSteps("nope"), []);
 });
@@ -108,4 +111,17 @@ test("JSON from a model, fenced or with words round it", () => {
   assert.deepEqual(parseLooseJson('Here you go: {"a": {"b": 3}} hope it helps'), { a: { b: 3 } });
   assert.equal(parseLooseJson("no json here"), null);
   assert.equal(parseLooseJson(undefined), null);
+});
+
+test("notes and sketches: a few words by a point; shapes with their points, anchored at the first", async () => {
+  const { normNote, normSketch } = await import("../../public/lib/norm.js");
+  assert.deepEqual(normNote({ at: [500, 250], text: "  HDMI   1 " }, "gemini"), { kind: "note", x: 0.25, y: 0.5, text: "HDMI 1" });
+  assert.equal(normNote({ at: [500, 250], text: "" }, "gemini"), null);
+  assert.equal(normNote({ text: "hi" }, "gemini"), null);
+  assert.deepEqual(normNote({ at: [100, 50], text: "x" }, "pixels", { width: 200, height: 100 }), { kind: "note", x: 0.5, y: 0.5, text: "x" });
+  const s = normSketch([{ kind: "arrow", points: [[100, 100], [200, 300]] }, { kind: "tick", points: [[50, 50]] }, { kind: "arrow", points: [[1, 1]] }, { kind: "spiral", points: [[1, 1], [2, 2]] }], "gemini");
+  assert.equal(s.kind, "sketch");
+  assert.deepEqual([s.x, s.y], [0.1, 0.1]);
+  assert.deepEqual(s.shapes.map((x) => x.kind), ["arrow", "tick"]); // (an arrow needs two points; no spirals)
+  assert.equal(normSketch([], "gemini"), null);
 });

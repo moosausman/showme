@@ -81,6 +81,14 @@ export class MockLive extends EventTarget {
           }
         }
       }
+      // (a note's point, and a sketch's, on the truth too: {truth, dx, dy} → that thing's [y, x], moved by dx, dy)
+      const truthPoint = (q) => {
+        const t = seen?.truth?.[q.truth];
+        const p = t?.point || (t?.box ? [(t.box[0] + t.box[2]) / 2, (t.box[1] + t.box[3]) / 2] : null);
+        return p ? [p[0] + (q.dy || 0), p[1] + (q.dx || 0)] : null;
+      };
+      if (args.at?.truth) args.at = truthPoint(args.at) || [500, 500];
+      for (const sh of args.shapes || []) sh.points = (sh.points || []).map((q) => (q?.truth ? truthPoint(q) || [500, 500] : q));
       if (ev.withFrame && seen) args.frame = seen.id;
       if (ev.name === "point_at") (this.pointed ||= {})[args.step] = ev;
       this.emit("tool", { id: `mock-${this.nextId++}`, name: ev.name, args });

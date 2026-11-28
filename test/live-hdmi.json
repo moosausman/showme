@@ -3,8 +3,8 @@
   "events": [
     { "at": 600, "type": "user-text", "text": "How do I connect this to the TV?" },
     { "at": 1500, "type": "tool", "name": "set_steps", "args": { "steps": [
-      { "text": "Plug the HDMI cable into this port", "done_when": "the plug is fully inside the HDMI port" },
-      { "text": "Press Input on the TV remote", "done_when": "the TV's input menu is open" }
+      { "text": "Plug the HDMI cable into this port", "done_when": "the plug is fully inside the HDMI port", "action": "plug" },
+      { "text": "Press Input on the TV remote", "done_when": "the TV's input menu is open", "action": "press" }
     ] } },
     { "at": 1600, "type": "model-text", "text": "Easy. First, plug the HDMI cable into this port." },
     { "at": 2600, "type": "tool", "name": "point_at", "seenAgo": 700, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI port", "point": { "truth": "hdmi" } }] } },
