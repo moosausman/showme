@@ -784,6 +784,19 @@ await test("doodles: the model doodles on things in colour (they stick); you dra
     return { kinds: m.spec.shapes.map((s) => s.name || s.kind), strokes: m.bodyPaths.filter((p) => p.ink.getAttribute("d")).length, colours: [...new Set(colours)] };
   });
   check(drawn.kinds.join() === "crown,sparkles,heart,route", `doodles: ${JSON.stringify(drawn.kinds)}`);
+  // and its own freehand drawing (a plug), an ellipse, and a plain label (words on the spot, no arrow)
+  await page.waitForFunction(() => window.__showme.marks.marks.filter((m) => m.kind === "sketch" && m.drawn && !m.spec.finger).length >= 2 && window.__showme.marks.marks.some((m) => m.kind === "note" && m.spec.plain && m.drawn), null, { timeout: 8000 });
+  const own = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.kind === "sketch" && x.spec.shapes?.[0]?.kind === "drawing");
+    const label = window.__showme.marks.marks.find((x) => x.kind === "note" && x.spec.plain);
+    const d = label.pill.getBoundingClientRect(), o = document.getElementById("overlay").getBoundingClientRect();
+    return {
+      kinds: m.spec.shapes.map((s) => s.kind), strokes: m.bodyPaths.filter((p) => p.ink.getAttribute("d")).length,
+      label: { text: label.pill.textContent, arrow: label.bodyPaths.length, off: Math.hypot(d.left + d.width / 2 - o.left - label.shown[0], d.top + d.height / 2 - o.top - label.shown[1]) },
+    };
+  });
+  check(own.kinds.join() === "drawing,ellipse" && own.strokes >= 5, `the freehand drawing: ${JSON.stringify(own)}`);
+  check(own.label.text.includes("Input") && own.label.arrow === 0 && own.label.off < 30, `the plain label: ${JSON.stringify(own.label)}`);
   check(drawn.strokes >= 20, `the doodles weren't all inked: ${drawn.strokes} strokes`);
   check(["#b28dff", "#ff6fb5", "#4db8ff", "#ffd23f"].every((c) => drawn.colours.includes(c)), `the doodles' colours: ${JSON.stringify(drawn.colours)}`);
   // they stick to the port as the camera moves (their offset from it holds)
@@ -868,7 +881,7 @@ await test("doodles: the model doodles on things in colour (they stick); you dra
   await page.waitForFunction(() => window.__showme.client.texts.some((t) => t.startsWith("[phone] tapped")), null, { timeout: 3000 });
   const tapped = await page.evaluate(() => window.__showme.client.texts.find((t) => t.startsWith("[phone] tapped")));
   check(lit, "the tapped drawing didn't light up");
-  check(/your drawing \(crown/.test(tapped), `the model wasn't told what was tapped: ${tapped}`);
+  check(/your crown \(a doodle\)/.test(tapped), `the model wasn't told what was tapped: ${tapped}`);
   await page.waitForFunction(() => /a crown for the HDMI port/i.test(document.getElementById("cap-model").textContent), null, { timeout: 5000 });
   check(!errors.length, `page errors: ${errors.join("; ")}`);
   await context.close();

@@ -315,6 +315,13 @@ export class MarkLayer {
       m.angle = m.shape.angle;
       m.tail = m.shape.tail;
       m.built = { w: fit.size, h: fit.size };
+    } else if (m.kind === "note" && m.spec.plain) {
+      // (a label: the words right on the spot, no arrow)
+      m.noteOff = [0, 0];
+      m.angle = -Math.PI / 2;
+      m.tail = [0, 0];
+      m.shape = { kind: "note", strokes: [], pens: [], times: [], ms: 0, dot: false, tail: [0, 0], angle: m.angle };
+      m.built = { w: 0, h: 0 };
     } else if (m.kind === "note") {
       // the words where there's room near it, an arrow from them to it
       m.noteOff ||= this.noteSpot(m, map);

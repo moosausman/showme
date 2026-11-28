@@ -2154,35 +2154,47 @@ grabber.overlay = (ctx, w, h) => {
   ctx.restore();
 };
 
-/** The mark a tap at (x, y) on the screen is on (its drawing, or its label), or null */
+/** What a tap at (x, y) on the screen is on: { m, part } (a mark, by its drawing or its label; for a sketch, which of
+ *  its shapes), or null */
 function markAt(x, y) {
   const o = $("overlay").getBoundingClientRect();
   const boxes = [];
   for (const m of marks.marks) {
     if (!m.shown || m.state === "off" || m.spec.finger || m.step < 0 || m.g.classList.contains("leaving")) continue;
+    if (m.kind === "sketch" && m.shape?.parts?.length) {
+      // (each of a sketch's shapes on its own: a sketch can be spread all over the screen)
+      const k = (m.scale || 1) / (m.sketchScale || 1);
+      for (const part of m.shape.parts) {
+        const pts = m.shape.strokes.slice(part.from, part.to).flat();
+        const xs = pts.map((p) => m.shown[0] + p[0] * k), ys = pts.map((p) => m.shown[1] + p[1] * k);
+        boxes.push({ m, part, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
+      }
+      continue;
+    }
     const e = m.extent || { x0: -20, y0: -20, x1: 20, y1: 20 };
-    const k = m.kind === "sketch" ? (m.scale || 1) / (m.sketchScale || 1) : 1;
-    boxes.push({ m, x0: m.shown[0] + e.x0 * k, y0: m.shown[1] + e.y0 * k, x1: m.shown[0] + e.x1 * k, y1: m.shown[1] + e.y1 * k });
+    boxes.push({ m, x0: m.shown[0] + e.x0, y0: m.shown[1] + e.y0, x1: m.shown[0] + e.x1, y1: m.shown[1] + e.y1 });
     if (m.pill?.isConnected && !m.pill.classList.contains("leaving")) {
       const r = m.pill.getBoundingClientRect();
       if (r.width) boxes.push({ m, x0: r.left - o.left, y0: r.top - o.top, x1: r.right - o.left, y1: r.bottom - o.top });
     }
   }
-  return hitTest(boxes, x, y)?.m || null;
+  const hit = hitTest(boxes, x, y);
+  return hit ? { m: hit.m, part: hit.part || null } : null;
 }
 
-/** A mark in words, for the model: "your arrow on "HDMI port" (step 1)", "your note "push till it clicks"" */
-function markWords(m) {
+/** A mark in words, for the model: "your arrow on "HDMI port" (step 1)", "your note "push till it clicks"", "your
+ *  crown (a doodle)", "your drawing" */
+function markWords(m, part = null) {
   if (m.kind === "note") return `your note "${m.label}"`;
   if (m.kind === "sketch") {
-    const what = [...new Set((m.spec.shapes || []).map((s) => (s.kind === "doodle" ? s.name : s.kind)))].join(", ");
-    return `your drawing (${what})${m.step > 0 ? ` on step ${m.step}` : ""}`;
+    const what = part ? (part.kind === "doodle" ? `${part.name} (a doodle)` : part.kind === "drawing" ? "drawing" : part.kind) : "sketch";
+    return `your ${what}${m.step > 0 ? ` on step ${m.step}` : ""}`;
   }
   return `your ${m.kind} on "${m.label}"${m.step > 0 ? ` (step ${m.step})` : ""}`;
 }
 
 /** You tapped a mark: it lights up, and the model's asked to say what it is */
-function tapMark(m) {
+function tapMark({ m, part }) {
   for (const n of [m.g, m.pill]) {
     if (!n) continue;
     n.classList.remove("tapped");
@@ -2195,7 +2207,7 @@ function tapMark(m) {
   S.tappedAt = now;
   S.taps = (S.taps || 0) + 1;
   navigator.vibrate?.(10);
-  client?.sendText(`[phone] tapped: the user tapped ${markWords(m)}. Tell them about it in a sentence or two: what it is and what to do with it.`);
+  client?.sendText(`[phone] tapped: the user tapped ${markWords(m, part)}. Tell them about it in a sentence or two: what it is and what to do with it.`);
 }
 
 // the draw loop: marks follow the tracker, the buddy follows the marks

@@ -6,7 +6,14 @@ import { SKETCH_KINDS } from "../public/lib/norm.js";
 // How to draw for fun, and how much (the same for every engine)
 const DOODLE_HELP = `  Doodles, each {"kind": "doodle", "name": one of ${DOODLES.join(", ")}}, drawn in your hand where you put them:
   a crown on top of a lamp, glasses on a poster, sparkles round the right button, a heart on a photo, a question mark
-  by something odd. Any shape can have a "color": ${Object.keys(COLORS).join(", ")} (yellow if none).
+  by something odd. Their points: the middle, or two corners of the box it fills.
+  Anything else, draw it yourself: {"kind": "drawing", "points": two corners of the box it goes in on the frame,
+  "path": an SVG path in a 0-100 box (M, L, H, V, C, S, Q, T, A, Z; each M starts a new stroke; lines only, no fill)}.
+  E.g. a cat, a little TV, a plug the right way up, the outline of the part to press, how a cable runs. Keep it a
+  simple line drawing, a dozen strokes or so: it's drawn in your hand, a stroke at a time. Also {"kind": "polygon",
+  "points": its corners} and {"kind": "ellipse", "points": two corners of its box}.
+  Any shape can have a "color": ${Object.keys(COLORS).join(", ")} (yellow if none). A note can be just words on the
+  spot, with no arrow (a label on the thing).
 Keep it sparse while helping with a task: at most one note and one sketch for a step, and only when they help. But
 when they ask you to draw, doodle, decorate or show them something ("draw a crown on it", "make my desk fun", "draw
 how it goes"), go for it: up to 8 shapes, on the things themselves and sized to them, in colour, with a short line
@@ -143,13 +150,14 @@ export const LIVE_TOOLS = [
         frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
         at: S("ARRAY", { items: S("NUMBER"), description: "[y, x] of the thing it's about, 0-1000." }),
         text: S("STRING", { description: "At most a few words, e.g. 'HDMI 1' or 'push till it clicks'." }),
+        arrow: S("BOOLEAN", { description: "false: the words right on the spot, as a label, with no arrow. Default true." }),
       },
       required: ["at", "text"],
     }),
   },
   {
     name: "draw",
-    description: "Sketch on the camera view round something: arrows, lines and curves through points, a loop or a box round points, a tick, a cross, an underline, a highlight, a dashed route, or doodles (a star, sparkles, a crown...). It stays on the thing as the camera moves.",
+    description: "Sketch on the camera view round something: arrows, lines and curves through points, a loop or a box round points, a tick, a cross, an underline, a highlight, a dashed route, a polygon, an ellipse, doodles (a star, sparkles, a crown...), or a drawing of your own (an SVG path). It stays on the thing as the camera moves.",
     parameters: S("OBJECT", {
       properties: {
         step: S("INTEGER", { description: "The step it's for (0 = not part of a procedure)." }),
@@ -161,6 +169,7 @@ export const LIVE_TOOLS = [
               kind: S("STRING", { enum: SKETCH_KINDS }),
               points: S("ARRAY", { items: S("ARRAY", { items: S("NUMBER") }), description: "Points [y, x], 0-1000: from and to for an arrow or a line (more for a curve or a route), the corners for a box or a loop, the spot for a tick or a cross, the ends of an underline or a highlight; a doodle's middle, or two corners of the box it fills." }),
               name: S("STRING", { enum: DOODLES, description: "For a doodle: which one." }),
+              path: S("STRING", { description: "For a drawing: an SVG path in a 0-100 box (M L H V C S Q T A Z; each M a new stroke; lines only), fitted into the box its two points make." }),
               color: S("STRING", { enum: Object.keys(COLORS), description: "Its colour (yellow if not given)." }),
             },
             required: ["kind", "points"],
@@ -376,12 +385,14 @@ the app), the steps on their card and which one they're on. Answer with one JSON
   heights, chemicals, hot surfaces, blades), else "". Then make the safe action the first step.
 - "clear_marks": true when the marks on screen no longer apply.
 - "notes": handwritten notes on the camera view, by things, each {"text": a few words ("HDMI 1", "push till it
-  clicks"), "at": [x, y] of the thing it's about}. You write them in your own hand, with an arrow to the thing.
+  clicks"), "at": [x, y] of the thing it's about, "arrow": true}. You write them in your own hand, with an arrow to
+  the thing; with "arrow": false, the words go right on the spot (a label).
 - "sketch": a quick sketch round something, shapes each {"kind": "arrow" | "line" | "curve" | "circle" | "box" |
-  "tick" | "cross" | "underline" | "highlight" | "route" | "doodle", "points": [[x, y], ...], "name": "", "color": ""}:
-  from and to for an arrow or line (more points for a curve or a route), corners for a loop or box, the spot for a
-  tick or cross, the ends of an underline or highlight; for a doodle, its "name" and its middle, or two corners of
-  the box it fills. Else [].
+  "tick" | "cross" | "underline" | "highlight" | "route" | "doodle" | "drawing" | "polygon" | "ellipse", "points":
+  [[x, y], ...], "name": "", "color": "", "path": ""}: from and to for an arrow or line (more points for a curve or
+  a route), corners for a loop, box, polygon or ellipse, the spot for a tick or cross, the ends of an underline or
+  highlight; for a doodle, its "name" and its middle, or two corners of the box it fills; for a drawing, two corners
+  of its box and its "path". Else [].
 ${DOODLE_HELP}
 
 Rules:
@@ -434,19 +445,20 @@ export const CLAUDE_TURN_SCHEMA = {
     clear_marks: { type: "boolean" },
     notes: {
       type: "array",
-      items: { type: "object", additionalProperties: false, required: ["text", "at"], properties: { text: { type: "string" }, at: { type: "array", items: { type: "number" } } } },
+      items: { type: "object", additionalProperties: false, required: ["text", "at", "arrow"], properties: { text: { type: "string" }, at: { type: "array", items: { type: "number" } }, arrow: { type: "boolean" } } },
     },
     sketch: {
       type: "array",
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["kind", "points", "name", "color"],
+        required: ["kind", "points", "name", "color", "path"],
         properties: {
           kind: { type: "string", enum: SKETCH_KINDS },
           points: { type: "array", items: { type: "array", items: { type: "number" } } },
           name: { type: "string", enum: ["", ...DOODLES] },
           color: { type: "string", enum: ["", ...Object.keys(COLORS)] },
+          path: { type: "string" },
         },
       },
     },
@@ -514,8 +526,9 @@ The JSON's shape, exactly:
 {"steps": [{"text": "...", "done_when": "...", "common_mistakes": ["..."], "action": "plug"}],
  "point": {"step": 1, "marks": [{"kind": "arrow", "label": "...", "point": [x, y], "box": [x0, y0, x1, y1]}]},
  "step_done": 0, "need_view": "", "caution": "", "clear_marks": false,
- "notes": [{"text": "HDMI 1", "at": [x, y]}],
- "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}, {"kind": "doodle", "name": "sparkles", "points": [[x, y]], "color": "yellow"}]}`;
+ "notes": [{"text": "HDMI 1", "at": [x, y], "arrow": true}],
+ "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}, {"kind": "doodle", "name": "sparkles", "points": [[x, y]], "color": "yellow"},
+            {"kind": "drawing", "points": [[x0, y0], [x1, y1]], "path": "M20 80 L50 20 L80 80 Z", "color": "pink"}]}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
 export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera. You get a small picture of the whole frame and

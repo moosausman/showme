@@ -377,7 +377,17 @@ showme draws like Max does: the cursor buddy is the pen.
 The pen, the hand and the buddy's flight are ported from Max ([`moosausman/max`](https://github.com/moosausman/max):
 `lib/hand.ts`, `components/max/ink.ts`, `lib/pen.ts`, `lib/cursor.ts`, `lib/maxBoard.ts`).
 
-### Doodles, and drawing together ([`public/lib/doodles.js`](public/lib/doodles.js), [`public/fingerpad.js`](public/fingerpad.js))
+### Doodles, drawings, and drawing together ([`public/lib/doodles.js`](public/lib/doodles.js), [`public/lib/svgpath.js`](public/lib/svgpath.js), [`public/fingerpad.js`](public/fingerpad.js))
+
+As in Max, the model draws on the spot from what it describes, out of building blocks, and has a set of doodles for
+the cute things that look best done by hand:
+- **Its own drawings.** For anything that isn't a doodle (a cat, a little TV, a plug the right way up, the outline of
+  the part to press), the model writes an SVG path in a 0–100 box and says which box on the frame it goes in. Every
+  command is followed (M L H V C S Q T A Z, relative too); curves and arcs are flattened; each M is a pen lift. The
+  strokes are fitted into the box and drawn in Max's hand, a stroke at a time, short ones tapering less. A big
+  drawing is drawn in 4.5 s at most. Paths are bounded (2,400 characters, 40 strokes, 2,400 points).
+- **Max's building blocks:** lines, arrows, curves, loops, boxes, ticks, crosses, underlines, highlights, dashed
+  routes, polygons and ellipses; and words, as a note with an arrow to the thing or as a plain label on it.
 
 - **Doodles.** The model can doodle on real things, in Max's hand and pen: 30 hand-drawn doodles (star, sparkle,
   sparkles, heart, burst, lines, swirl, smiley, sun, cloud, bolt, crown, flower, exclaim, question, music, squiggle,
@@ -394,7 +404,7 @@ The pen, the hand and the buddy's flight are ported from Max ([`moosausman/max`]
   what you drew ("a loop round something near the middle left") and answers. Your ink fades after 25 s, or when you
   start a new drawing.
 - **Tap to ask.** Tap any of the model's marks, notes or drawings: it lights up, and the model says what it is and
-  what to do with it.
+  what to do with it. A sketch's shapes are told apart, so a tap on the crown asks about the crown.
 - **A step done** gets a green burst round its target along with the tick.
 
 Try it with no keys: `?mock=live&script=mock/doodle-script.json` (the model doodles; then draw round something, or
@@ -427,7 +437,8 @@ public/tracker.js    optical-flow tracking, latency compensation, per-mark patch
 public/marks.js      the SVG marks: spotlight, springs, action glyph motion, labels and leader lines, edge arrows
 public/lib/markshape.js  each mark's strokes, its action glyph, sketches; drawn the same on SVG and canvas
 public/lib/hand.js   Max's hand: pace, loops, boxes, lines, arrows, arcs, ticks, crosses
-public/lib/doodles.js  the 30 doodles and the dashed route, in Max's hand; the colours
+public/lib/doodles.js  the 30 doodles, the dashed route, freehand drawings, polygons and ellipses in Max's hand; the colours
+public/lib/svgpath.js  reading a model's SVG path (every command) into strokes, bounded; fitting them into a box
 public/fingerpad.js  drawing with your finger on the camera view, and tapping what's drawn
 public/lib/finger.js  your strokes tidied and put in words for the model; which mark a tap is on
 public/lib/pen.js    Max's pen: marker ink (perfect-freehand), stroke and letter timing
@@ -499,9 +510,10 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   nudging, the press ring pulsing, the rotate arc; orange on a mistake, green when done; labels clear of the card;
   reduced motion.
 - **Doodles:** the model's crown, sparkles, heart and route are drawn in their colours and stay on the port as the
-  camera moves; a loop you draw round the port with the mouse (following it as it moves) is your cyan ink, stays
+  camera moves; its freehand drawing (a plug, from an SVG path), an ellipse round the Input button and a plain
+  "Input" label are drawn; a loop you draw round the port with the mouse (following it as it moves) is your cyan ink, stays
   round the port, is on the next frame the model sees, and the model is told "a loop round something" and answers;
-  tapping the crown lights it up and the model is asked about "your drawing (crown…)".
+  tapping the crown lights it up and the model is asked about "your crown (a doodle)".
 - **First launch** (the three cards, the camera explained, then started; not shown again) and **the screen** (every
   control 48 px or more, the card and the mic in thumb reach, portrait and landscape).
 - **Battery and limits:** frames and tracking rest when nothing's happening and wake on talk; the camera stops in the
@@ -512,7 +524,7 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **Push to talk** (tap mode), **History, the share card, a recorded clip and settings**, **AR mode** (a mark pinned
   in 3D from a frame seen 1.2 s earlier stays on the button, with a stand-in WebXR device), **the access code**.
 
-Latest full run: 20/20 and 95/95. Marks on the moving camera: the port's arrow median 1.6%, p90 2.4%; the Input
+Latest full run: 20/20 and 102/102. Marks on the moving camera: the port's arrow median 1.6%, p90 2.4%; the Input
 button's circle median 1.6%, p90 2.3% of the screen's width; in AR, median 1.0%. "Live, scripted" passed 12 runs out
 of 12 (arrow p90 2.3–2.4% each time); it used to fail its p90 limit (7%) about one run in five, after a re-point from
 a frame seen 1.4 s earlier, until the tracker refitted each frame's motion on all its inliers and dropped the points

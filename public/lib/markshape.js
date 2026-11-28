@@ -10,8 +10,8 @@
 // underlines and highlights, doodles (lib/doodles.js: a star, a crown, sparkles…) and dashed routes, in pixels round an
 // anchor, each in the marker's colour or one of its own. And what you draw with your finger ("finger": your strokes as
 // you drew them, in your own colour).
-import { COLORS, doodle, route } from "./doodles.js";
-import { endAngle, handArc, handArrowBody, handBox, handCross, handCurve, handHead, handLine, handOval, handTick, pace } from "./hand.js";
+import { COLORS, doodle, drawing, ellipse, polygon, route } from "./doodles.js";
+import { endAngle, handArc, handArrowBody, handBox, handCross, handCurve, handHead, handLine, handOval, handTick, pace, strokeLength } from "./hand.js";
 import { FINE, HIGHLIGHTER, inkPath, MARKER, progressAt, strokeTimes } from "./pen.js";
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
@@ -21,7 +21,8 @@ export const GOOD = "#3ddc84";
 export const WRONG = "#ff9d4d";
 export const HALO = "rgba(0,0,0,0.6)";
 export const ACTIONS = ["press", "plug", "unplug", "rotate_cw", "rotate_ccw", "slide_left", "slide_right", "slide_up", "slide_down", "pull", "flip", "read"];
-export const SKETCH = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight", "doodle", "route"];
+export const SKETCH = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight", "doodle", "route", "drawing", "polygon", "ellipse"];
+const SKETCH_MS = 4500; // a sketch is drawn in this long at most, however much is in it
 export const FINGER = "#4df0ff"; // your own ink (what you draw with your finger), so it's never taken for the model's
 
 /** How long an arrow is on a screen W × H (before it's fitted to its target) */
@@ -124,9 +125,11 @@ function actionGlyph(name, shape, seed) {
 }
 
 /** A sketch the model drew (the draw tool): shapes in pixels round an anchor at (0, 0) →
- *  { strokes, pens, times, ms, extent } */
+ *  { strokes, pens, times, ms, extent, parts }; parts: each shape's strokes ({kind, name, from, to}: strokes from..to-1),
+ *  so a tap can tell which of them it was on */
 export function sketchShape(shapes, seed = "") {
   const list = [];
+  const parts = [];
   shapes.forEach((sh, i) => {
     const s = `${seed}:${i}`;
     const P = sh.points;
@@ -162,13 +165,31 @@ export function sketchShape(shapes, seed = "") {
       for (const st of doodle(sh.name, P.length >= 2 ? c : P[0], size, s)) list.push({ pts: st.pts, fast: st.fast, pen: st.fine || size < 22 ? FINE : MARKER, color });
     } else if (sh.kind === "route" && P.length >= 2) {
       for (const st of route(P, s)) list.push({ pts: st.pts, fast: st.fast, pen: st.fine ? FINE : MARKER, color });
+    } else if (sh.kind === "drawing" && sh.path) {
+      // (a freehand drawing: in the box given, or this big round the one point)
+      const bx = P.length >= 2 && box.w > 4 && box.h > 4 ? box : { x: P[0][0] - 45, y: P[0][1] - 45, w: 90, h: 90 };
+      const nib = Math.min(bx.w, bx.h) < 70 ? FINE : MARKER;
+      // (a short stroke, an antenna or a whisker, tapers less, or it'd be all taper)
+      for (const st of drawing(sh.path, bx, s)) list.push({ pts: st.pts, fast: st.fast, pen: { ...nib, taper: clamp(strokeLength(st.pts) * 0.15, 3, nib.taper) }, color });
+    } else if (sh.kind === "polygon" && P.length >= 3) {
+      list.push({ pts: polygon(P, s) });
+    } else if (sh.kind === "ellipse") {
+      list.push({ pts: ellipse(box.w > 4 && box.h > 4 ? box : small, s) });
     } else if (sh.kind === "finger" && P.length >= 2) {
       // (your own strokes, as you drew them: not redrawn by Max's hand)
       list.push({ pts: P, asDrawn: true, pen: FINE, color: color || FINGER });
     }
     if (color && list.length) for (let k = from; k < list.length; k++) list[k].color ||= color;
+    if (list.length > from) parts.push({ kind: sh.kind, name: sh.name || "", from, to: list.length });
   });
   const shape = timed(list);
+  shape.parts = parts;
+  if (shape.ms > SKETCH_MS) {
+    // (a big drawing is drawn quicker, so it's all there in a few seconds)
+    const k = SKETCH_MS / shape.ms;
+    shape.times = shape.times.map((t) => ({ t0: t.t0 * k, t1: t.t1 * k }));
+    shape.ms = SKETCH_MS;
+  }
   const pts = shape.strokes.flat();
   shape.extent = pts.length
     ? { x0: Math.min(...pts.map((p) => p[0])), y0: Math.min(...pts.map((p) => p[1])), x1: Math.max(...pts.map((p) => p[0])), y1: Math.max(...pts.map((p) => p[1])) }

@@ -11,6 +11,7 @@
 //   "gemini": point [y, x], box [ymin, xmin, ymax, xmax], normalised 0–1000 (Gemini's own convention)
 //   "pixels": point [x, y], box [x0, y0, x1, y1], in pixels of an image `size.width` × `size.height` (Claude)
 import { COLORS, doodleName } from "./doodles.js";
+import { cleanPath, parsePath } from "./svgpath.js";
 
 export const LIMITS = {
   steps: 6, // snapshot answers
@@ -136,10 +137,12 @@ export function normNote(n, conv = "gemini", size = null) {
   const at = readPoint(n.at ?? n.point, conv, size);
   const text = cleanText(typeof n.text === "string" ? n.text : "", LIMITS.note);
   if (!at || !text) return null;
-  return { kind: "note", x: at[0], y: at[1], text };
+  // (with no arrow: the words right at the spot, a label on the thing)
+  return { kind: "note", x: at[0], y: at[1], text, ...(n.arrow === false ? { plain: true } : {}) };
 }
 
-export const SKETCH_KINDS = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight", "doodle", "route"];
+export const SKETCH_KINDS = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight", "doodle", "route", "drawing", "polygon", "ellipse"];
+const ONE_POINT = ["tick", "cross", "circle", "box", "doodle", "drawing", "ellipse"]; // (the rest need two, a polygon three)
 
 /** A sketch: shapes ({kind, points}, a doodle with its `name`, any with a `color`) with their points 0–1, anchored at
  *  the first point; or null */
@@ -152,12 +155,14 @@ export function normSketch(list, conv = "gemini", size = null) {
       const points = (Array.isArray(sh.points) ? sh.points : []).slice(0, LIMITS.sketchPoints).map((p) => readPoint(p, conv, size)).filter(Boolean);
       const out = { kind, points };
       if (kind === "doodle") out.name = doodleName(sh.name ?? sh.doodle);
+      if (kind === "drawing") out.path = cleanPath(sh.path ?? sh.d);
       const color = typeof sh.color === "string" ? sh.color.toLowerCase().trim() : "";
       if (COLORS[color]) out.color = color;
       return out;
     })
-    .filter((sh) => SKETCH_KINDS.includes(sh.kind) && sh.points.length >= (["tick", "cross", "circle", "box", "doodle"].includes(sh.kind) ? 1 : 2))
+    .filter((sh) => SKETCH_KINDS.includes(sh.kind) && sh.points.length >= (ONE_POINT.includes(sh.kind) ? 1 : sh.kind === "polygon" ? 3 : 2))
     .filter((sh) => sh.kind !== "doodle" || sh.name)
+    .filter((sh) => sh.kind !== "drawing" || parsePath(sh.path).length)
     .slice(0, LIMITS.sketch);
   if (!shapes.length) return null;
   const [x, y] = shapes[0].points[0];

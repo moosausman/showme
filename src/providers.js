@@ -185,7 +185,7 @@ export function turnActions(raw, req) {
   const g2 = (u, v) => [Math.round(v * 1000), Math.round(u * 1000)];
   for (const n of (Array.isArray(raw.notes) ? raw.notes : []).slice(0, 2)) {
     const note = normNote(n, "pixels", { width: req.width, height: req.height });
-    if (note) actions.push({ name: "write", args: { step, at: g2(note.x, note.y), text: note.text } });
+    if (note) actions.push({ name: "write", args: { step, at: g2(note.x, note.y), text: note.text, ...(note.plain ? { arrow: false } : {}) } });
   }
   const sketch = normSketch(raw.sketch, "pixels", { width: req.width, height: req.height });
   if (sketch) actions.push({ name: "draw", args: { step, shapes: sketch.shapes.map((sh) => ({ ...sh, points: sh.points.map(([u, v]) => g2(u, v)) })) } });

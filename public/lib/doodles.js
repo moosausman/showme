@@ -6,8 +6,12 @@
 //
 // A route (`route`) is a dashed line through points with an arrowhead at its end and a dot where it starts: "the
 // cable goes this way".
+//
+// And what a model draws freehand (`drawing`): an SVG path (lib/svgpath.js), fitted into the box it goes in, each
+// stroke in Max's hand; and a polygon through its corners.
 import { endAngle, handCurve, handHead, shake } from "./hand.js";
 import { seeded } from "./ink.js";
+import { fitStrokes, parsePath } from "./svgpath.js";
 
 const TAU = Math.PI * 2;
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
@@ -139,14 +143,44 @@ function place(stroke, at, size, tilt, seed, jitter) {
     return [at[0] + rx * size, at[1] + ry * size];
   });
   if (stroke.smooth && pts.length >= 3) return handCurve(pts, seed);
-  // (straight between corners: filled in, so the shake has points to move)
+  return shake(densify(pts), seed, 0.5);
+}
+
+/** Points every `step` px or so along straight stretches (so a hand's shake has points to move) */
+function densify(pts, step = 3) {
   const out = [pts[0]];
   for (let i = 1; i < pts.length; i++) {
     const [a, b] = [pts[i - 1], pts[i]];
-    const n = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 3));
+    const n = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
     for (let k = 1; k <= n; k++) out.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]);
   }
-  return shake(out, seed, 0.5);
+  return out;
+}
+
+const length = (pts) => pts.slice(1).reduce((n, p, i) => n + Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]), 0);
+
+/** A model's freehand drawing (an SVG path, in its own units) fitted into `box` {x, y, w, h} (px), in Max's hand:
+ *  its strokes, each { pts, fast } (a short one is a quick flick) */
+export function drawing(path, box, seed = "") {
+  return fitStrokes(parsePath(path), box).map((pts, i) => {
+    const hand = shake(densify(pts), `${seed}:${i}`, 0.55);
+    return { pts: hand, fast: length(hand) < 18 };
+  });
+}
+
+/** An ellipse filling a box {x, y, w, h} (px), as a hand draws one: from the top left, round, a little past where it
+ *  began */
+export function ellipse(b, seed = "") {
+  const pts = loop(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, b.h / 2).map(([x, y]) => [x, y]);
+  return handCurve(pts, seed);
+}
+
+/** A polygon through its corners (px), closed, in one stroke, in Max's hand */
+export function polygon(corners, seed = "") {
+  if (corners.length < 3) return [];
+  const [a, b] = corners;
+  const over = [a[0] + (b[0] - a[0]) * 0.1, a[1] + (b[1] - a[1]) * 0.1];
+  return shake(densify([...corners, a, over]), seed, 0.5);
 }
 
 /** A doodle, `size` px from its middle to its edge, at `at` (px): its strokes, each { pts, fast, fine }. Each is a
