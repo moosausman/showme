@@ -1,0 +1,179 @@
+{
+ "tasks": {
+  "batteries": {
+   "target": "battery compartment",
+   "step": {
+    "text": "Put the two AA batteries into the remote",
+    "done_when": "both batteries are in the compartment, each with its + end matching the + mark",
+    "common_mistakes": [
+     "a battery is in backwards: its flat − end is against a + mark",
+     "only one battery is in"
+    ]
+   }
+  },
+  "hdmi": {
+   "target": "HDMI 1 port",
+   "step": {
+    "text": "Plug the HDMI cable into HDMI 1 on the TV",
+    "done_when": "the HDMI plug is pushed all the way into the port labelled HDMI 1",
+    "common_mistakes": [
+     "the plug is in HDMI 2 or another port",
+     "the plug is only half in, or at an angle"
+    ]
+   }
+  },
+  "switch": {
+   "target": "right-hand switch",
+   "step": {
+    "text": "Turn on the right-hand switch",
+    "done_when": "the right-hand switch is in the on position (its light is lit, if it has one)",
+    "common_mistakes": [
+     "the left-hand switch was turned on instead",
+     "the switch is only half-way"
+    ]
+   }
+  }
+ },
+ "items": [
+  {
+   "file": "batteries/done-1.jpg",
+   "task": "batteries",
+   "expect": "done"
+  },
+  {
+   "file": "batteries/done-2.jpg",
+   "task": "batteries",
+   "expect": "done"
+  },
+  {
+   "file": "batteries/wrong-1.jpg",
+   "task": "batteries",
+   "expect": "wrong"
+  },
+  {
+   "file": "batteries/wrong-2.jpg",
+   "task": "batteries",
+   "expect": "wrong"
+  },
+  {
+   "file": "batteries/not_yet-1.jpg",
+   "task": "batteries",
+   "expect": "not_yet"
+  },
+  {
+   "file": "batteries/not_yet-2.jpg",
+   "task": "batteries",
+   "expect": "not_yet"
+  },
+  {
+   "file": "batteries/cant_see-1.jpg",
+   "task": "batteries",
+   "expect": "cant_see"
+  },
+  {
+   "file": "batteries/cant_see-2.jpg",
+   "task": "batteries",
+   "expect": "cant_see"
+  },
+  {
+   "file": "hdmi/done-1.jpg",
+   "task": "hdmi",
+   "expect": "done"
+  },
+  {
+   "file": "hdmi/done-2.jpg",
+   "task": "hdmi",
+   "expect": "done"
+  },
+  {
+   "file": "hdmi/wrong-1.jpg",
+   "task": "hdmi",
+   "expect": "wrong"
+  },
+  {
+   "file": "hdmi/wrong-2.jpg",
+   "task": "hdmi",
+   "expect": "wrong"
+  },
+  {
+   "file": "hdmi/not_yet-1.jpg",
+   "task": "hdmi",
+   "expect": "not_yet"
+  },
+  {
+   "file": "hdmi/not_yet-2.jpg",
+   "task": "hdmi",
+   "expect": "not_yet"
+  },
+  {
+   "file": "hdmi/cant_see-1.jpg",
+   "task": "hdmi",
+   "expect": "cant_see"
+  },
+  {
+   "file": "hdmi/cant_see-2.jpg",
+   "task": "hdmi",
+   "expect": "cant_see"
+  },
+  {
+   "file": "switch/done-1.jpg",
+   "task": "switch",
+   "expect": "done"
+  },
+  {
+   "file": "switch/done-2.jpg",
+   "task": "switch",
+   "expect": "done"
+  },
+  {
+   "file": "switch/wrong-1.jpg",
+   "task": "switch",
+   "expect": "wrong"
+  },
+  {
+   "file": "switch/wrong-2.jpg",
+   "task": "switch",
+   "expect": "wrong"
+  },
+  {
+   "file": "switch/not_yet-1.jpg",
+   "task": "switch",
+   "expect": "not_yet"
+  },
+  {
+   "file": "switch/not_yet-2.jpg",
+   "task": "switch",
+   "expect": "not_yet"
+  },
+  {
+   "file": "switch/cant_see-1.jpg",
+   "task": "switch",
+   "expect": "cant_see"
+  },
+  {
+   "file": "switch/cant_see-2.jpg",
+   "task": "switch",
+   "expect": "cant_see"
+  },
+  {
+   "frames": "hdmi/clip-wrong-then-right",
+   "task": "hdmi",
+   "expect": "wrong",
+   "changes_at": 3,
+   "fps": 2
+  },
+  {
+   "frames": "hdmi/clip-right",
+   "task": "hdmi",
+   "expect": "done",
+   "changes_at": 4,
+   "fps": 2
+  },
+  {
+   "frames": "hdmi/clip-near-not-in",
+   "task": "hdmi",
+   "expect": "not_yet",
+   "fps": 2
+  }
+ ]
+}

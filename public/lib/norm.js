@@ -129,7 +129,11 @@ export function normLiveSteps(list) {
   return list
     .map((s) => (typeof s === "string" ? { text: s } : s))
     .filter((s) => s && typeof s === "object")
-    .map((s) => ({ text: cleanText(s.text, LIMITS.text), done_when: cleanText(s.done_when ?? s.doneWhen, LIMITS.doneWhen) }))
+    .map((s) => ({
+      text: cleanText(s.text, LIMITS.text),
+      done_when: cleanText(s.done_when ?? s.doneWhen, LIMITS.doneWhen),
+      common_mistakes: (Array.isArray(s.common_mistakes) ? s.common_mistakes : []).map((m) => cleanText(m, LIMITS.doneWhen)).filter(Boolean).slice(0, 4),
+    }))
     .filter((s) => s.text)
     .slice(0, LIMITS.liveSteps);
 }

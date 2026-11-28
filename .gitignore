@@ -8,3 +8,5 @@ test/photos/*
 !test/photos/.gitkeep
 !test/photos/labels.example.json
 .DS_Store
+test/checks/*/
+test/checks/labels.json

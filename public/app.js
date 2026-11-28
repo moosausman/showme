@@ -17,6 +17,7 @@ import { ago, clearTasks, deleteTask, getTask, listTasks, newTaskId, saveTask } 
 import { renderCard as renderShareCard, shareFile, toBlob } from "./sharecard.js";
 import { canRecord, clipName, Recorder } from "./recorder.js";
 import { ARView, arSupported } from "./xr.js";
+import { cleanVerdict, judge, newJudge, recap } from "./lib/verdict.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -59,6 +60,10 @@ const S = {
   sessionTimer: 0,
   busy: false,
   task: null, // the task being done, as kept in history
+  judge: null, // how the open step's checks are going (lib/verdict.js)
+  wrong: null, // what's off, when the last check found a mistake (the card turns orange)
+  fixes: 0, // mistakes caught and fixed in this task
+  recap: "",
   lastUser: "", // what the user said last (a task's question)
   settings: loadSettings(),
 };
@@ -182,6 +187,9 @@ function renderCard() {
   }
   card.hidden = false;
   card.classList.toggle("all-done", S.done);
+  card.classList.toggle("wrong", !!S.wrong && !S.done);
+  $("step-note").textContent = S.wrong && !S.done ? S.wrong : "";
+  $("step-note").hidden = !(S.wrong && !S.done);
   card.classList.toggle("pending", !!S.pendingDone && S.pendingDone.step === S.current + 1);
   const dots = $("dots");
   dots.innerHTML = "";
@@ -193,7 +201,7 @@ function renderCard() {
   }
   if (S.done) {
     $("step-count").textContent = "All done";
-    $("step-text").textContent = n === 1 ? S.steps[0].text : "That's everything. Ask about something else any time.";
+    $("step-text").textContent = S.recap || (n === 1 ? S.steps[0].text : "That's everything. Ask about something else any time.");
     $("step-when").hidden = true;
   } else {
     const s = S.steps[S.current];
@@ -231,6 +239,8 @@ function goToStep(i, { tellModel = false, why = "" } = {}) {
   if (!n) return;
   const was = S.current;
   S.pendingDone = null;
+  S.judge = newJudge(performance.now());
+  S.wrong = null;
   if (i >= n) {
     S.done = true;
     S.current = n - 1;
@@ -275,6 +285,10 @@ function runTool(name, args) {
       S.current = 0;
       S.done = false;
       S.pendingDone = null;
+      S.judge = newJudge(performance.now());
+      S.wrong = null;
+      S.fixes = 0;
+      S.recap = "";
       marks.clear();
       renderCard();
       startTask({ mode: "live", question: S.lastUser, steps });
@@ -321,6 +335,11 @@ function runTool(name, args) {
       goToStep(step);
       return S.done ? { ok: true, done: true } : { ok: true, next_step: S.current + 1, next_text: S.steps[S.current].text };
     }
+    case "step_check": {
+      // (Gemini Live's verdicts go through the same rules as Claude's checks)
+      const d = onCheck({ ...args, frame: Number.isFinite(Number(args.frame)) ? grabber.pick(Number(args.frame), LAG_MS)?.id : grabber.pick(undefined, LAG_MS)?.id });
+      return { ok: true, decision: d.action, ...(d.action === "wait" ? { note: d.why } : {}) };
+    }
     case "need_view": {
       banner("need_view", String(args.instruction || "Show me more of it.").slice(0, 140));
       marks.setDim(true);
@@ -340,6 +359,92 @@ function runTool(name, args) {
     default:
       return { ok: false, error: `unknown tool ${name}` };
   }
+}
+
+// ------------------------------------------------------------------ checking the user's work
+
+/** The open step's first target, as its mark */
+const currentMark = () => marks.marks.find((m) => m.step === S.current + 1) || null;
+
+/** Whether the open step's target was covered or off screen in a frame (by the tracker, or AR) */
+function targetHidden(frameId) {
+  const m = currentMark();
+  if (!m) return false;
+  if (m.state === "off") return true;
+  if (m.pin) return m.conf < LOST_CONF;
+  const sent = grabber.sent.find((f) => f.id === frameId);
+  if (m.anchor && sent?.ref) return (tracker.confAt(m.anchor, sent.ref) ?? 1) < LOST_CONF;
+  return m.state === "lost";
+}
+
+/** Say something to the user: Gemini says it in its own voice (asked to); otherwise showme's voice, with a caption */
+function tell(text, note = "say") {
+  if (!text) return;
+  if (S.engine === "gemini") {
+    client?.sendText(`[phone] ${note}: Say this to the user in one short sentence: "${text}"`);
+    return;
+  }
+  caption("model", text, false);
+  if (!(MOCK && params.get("speak") === "0")) speakText(text);
+}
+
+/** A step check's verdict ({status, what_is_off, confidence, step, frame}): what to do about it (lib/verdict.js) */
+function onCheck(v) {
+  if (!S.steps.length || S.done) return { action: "none" };
+  if (v.step && Number(v.step) !== S.current + 1) return { action: "none", why: "another step" };
+  const now = performance.now();
+  S.judge ||= newJudge(now);
+  const hidden = targetHidden(v.frame);
+  const fixesBefore = S.judge.fixes;
+  const d = judge(S.judge, v, { now, frame: v.frame ?? null, hidden });
+  S.lastVerdict = { ...cleanVerdict(v), action: d.action, hidden, ms: v.ms, at: now };
+  if (S.judge.fixes > fixesBefore) S.fixes++;
+  if (DEBUG) console.log("check", S.lastVerdict);
+  const n = S.current + 1;
+  if (d.action === "advance") {
+    celebrate();
+    goToStep(S.current + 1);
+    if (S.done) finishTask();
+    else client?.sendText(`[phone] next: Step ${n} is done. Say a quick "nice" and step ${n + 1} in one short sentence, and call point_at for it.`);
+  } else if (d.action === "wrong") {
+    S.wrong = d.text;
+    renderCard();
+    const card = $("card");
+    card.classList.remove("shake");
+    void card.offsetWidth;
+    card.classList.add("shake");
+    navigator.vibrate?.([60, 40, 60]);
+    if (S.task) {
+      S.task.fixes = S.fixes;
+      keepTask();
+    }
+    if (S.engine === "gemini") client?.sendText(`[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Tell them exactly that in one short sentence and call point_at for the right target again.`);
+    else {
+      tell(d.text);
+      client?.sendText(`[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Call point_at for the right target again. Say nothing.`);
+    }
+  } else if (d.action === "hint") {
+    client?.sendText(`[phone] hint: The user has been on step ${n} for a while without progress. Give one short, useful hint, no new steps.`);
+  } else if (d.action === "show_me") {
+    const label = currentMark()?.label;
+    const text = d.text || (label ? `Show me the ${label}.` : "I can't see it. Show me where you're working.");
+    banner("need_view", text, 6000);
+    tell(text, "show");
+  }
+  return d;
+}
+
+/** The last step's done: the recap */
+function finishTask() {
+  S.recap = recap(S.steps.length, S.fixes);
+  if (S.task) {
+    S.task.fixes = S.fixes;
+    S.task.recap = S.recap;
+    keepTask();
+  }
+  renderCard();
+  if (S.engine === "gemini") client?.sendText(`[phone] done: That was the last step. Say a short "well done" and nothing else.`);
+  else tell(`All done: ${S.recap}.`);
 }
 
 /** The tracker lost a mark: ask the model to point again */
@@ -408,12 +513,13 @@ async function startLive() {
   if (!engine) return fallBack("Live mode needs a Claude or Gemini key on the server. Switched to snapshot mode.");
   const ears = S.server?.elevenlabs ? "elevenlabs" : "browser";
   client = engine === "mock"
-    ? new MockLive({ scriptUrl: safePath(params.get("script")) || "mock/live-script.json", speak: params.get("speak") !== "0" })
+    ? new MockLive({ scriptUrl: safePath(params.get("script")) || (/^[a-z_]+$/.test(params.get("scenario") || "") ? `mock/scenario-${params.get("scenario")}.json` : "mock/live-script.json"), speak: params.get("speak") !== "0" })
     : engine === "claude"
-      ? new ClaudeLive({ api, apiRaw: api, speak: speakText, hush: stopSpeaking, state: () => ({ steps: S.steps, current: S.current, done: S.done }), lang: () => ({ ...effectiveLang(S.settings), ...claudeChoice(S.settings) }), ears })
+      ? new ClaudeLive({ api, apiRaw: api, speak: speakText, hush: stopSpeaking, state: () => ({ steps: S.steps, current: S.current, done: S.done, target: currentMark()?.label || "" }), lang: () => ({ ...effectiveLang(S.settings), ...claudeChoice(S.settings) }), ears })
       : new LiveClient({ getToken });
   const c = client;
   c.addEventListener("busy", (e) => client === c && (S.thinking = e.detail.on));
+  c.addEventListener("check", (e) => client === c && onCheck(e.detail));
   c.addEventListener("open", (e) => {
     if (client !== c) return;
     setPhase("live");

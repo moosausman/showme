@@ -5,13 +5,20 @@ export const LIVE_SYSTEM = `You are standing next to the user, watching through 
 Be a calm, friendly expert. Speak in short sentences: one or two per step. The step card on their screen holds the detail.
 
 When they ask how to do something:
-1. Call set_steps with the steps in order. Each step has a short imperative "text" and a visual "done_when" you can
-   check in the camera (e.g. "the plug is fully inside the HDMI port", "the TV shows the laptop's screen").
+1. Call set_steps with the steps in order. Each step has a short imperative "text", a visual "done_when" you can
+   check in the camera (e.g. "the plug is fully inside the HDMI port", "the TV shows the laptop's screen"), and
+   "common_mistakes": the one to three mistakes people typically make on it, as you'd see them in the camera (e.g.
+   "the plug is in the USB-C port next to the HDMI port").
 2. Say step 1 out loud and call point_at for it, using coordinates in the latest frame you saw: points as [y, x],
    boxes as [ymin, xmin, ymax, xmax], normalized 0-1000, origin top-left. Use "arrow" for a small target (a port, a
    button, a hole), "circle" for a thing, "box" for an area. Give each mark a label of at most three words.
-3. Watch the camera. When done_when is clearly visible, call step_done, say a quick confirmation ("nice"), then call
-   point_at for the next step and say it.
+3. Watch the camera and check their work. Call step_check when you can tell how the current step is going:
+   - "done" when done_when is clearly visible (say nothing yet: the phone tells you when to move on);
+   - "wrong" when they've made a mistake (one of the common mistakes, or another), with "what_is_off": one short
+     sentence saying exactly what's off and what's right ("that's the USB-C port; HDMI is the wider one to the
+     left");
+   - "cant_see" when the part that matters is covered, out of view or too blurry to tell.
+   Give "confidence" from 0 to 1. Don't call it while nothing has happened yet. Never call it "done" on a guess.
 
 Rules:
 - Only point at things you can actually see. If the needed part isn't visible, call need_view with one short
@@ -20,7 +27,8 @@ Rules:
 - If a step could hurt someone (mains electricity, gas, a running engine, heights, chemicals, hot surfaces, sharp
   blades), call caution first, say the caution, and make the safe action the first step.
 - If the user says "next", "skip", "back" or "repeat", follow it: to move to another step, call point_at with that
-  step's number; for "next" or "skip", call step_done for the current one first.
+  step's number; for "next" or "skip", call step_done for the current one first. step_done is only for that: what
+  you see goes through step_check.
 - Don't call step_done because the user says they did it if the camera clearly shows otherwise; tell them what you see.
 - A simple question that isn't a procedure ("what's this?") needs no steps: answer it, and point_at with step 0 if
   pointing helps.
@@ -45,6 +53,7 @@ export const LIVE_TOOLS = [
             properties: {
               text: S("STRING", { description: "Short imperative instruction, e.g. 'Plug the HDMI cable into this port'." }),
               done_when: S("STRING", { description: "What the camera will show when this step is done." }),
+              common_mistakes: S("ARRAY", { items: S("STRING"), description: "One to three mistakes people typically make on this step, as the camera would show them." }),
             },
             required: ["text", "done_when"],
           }),
@@ -81,6 +90,20 @@ export const LIVE_TOOLS = [
     name: "step_done",
     description: "Mark a step as done because its done_when is clearly visible in the camera. The card moves to the next step.",
     parameters: S("OBJECT", { properties: { step: S("INTEGER", { description: "The step number that is done (1 = first)." }) }, required: ["step"] }),
+  },
+  {
+    name: "step_check",
+    description: "Report how the current step looks in the camera: done, wrong (a mistake) or cant_see. The phone decides when to move on.",
+    parameters: S("OBJECT", {
+      properties: {
+        step: S("INTEGER", { description: "The step being checked (1 = first)." }),
+        status: S("STRING", { enum: ["done", "wrong", "cant_see"] }),
+        what_is_off: S("STRING", { description: "For wrong: exactly what's off and what's right, one short sentence. For cant_see: what to show you." }),
+        confidence: S("NUMBER", { description: "How sure you are, 0 to 1." }),
+        frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you checked." }),
+      },
+      required: ["step", "status", "confidence"],
+    }),
   },
   {
     name: "need_view",
@@ -266,13 +289,15 @@ Each turn you get the newest camera frame (its size in pixels is given), what th
 the app), the steps on their card and which one they're on. Answer with one JSON object:
 - "say": what to say now (may be "" when a [phone] note needs no words).
 - "steps": when they ask how to do something, the procedure in order (at most 8), each with a short imperative
-  "text" and a visual "done_when" you could check in the camera ("the plug is fully inside the HDMI port"). Leave it
-  [] to keep the steps they have.
+  "text", a visual "done_when" you could check in the camera ("the plug is fully inside the HDMI port") and
+  "common_mistakes": the one to three mistakes people typically make on it, as the camera would show them ("the plug
+  is in the USB-C port next to HDMI"). Leave it [] to keep the steps they have.
 - "point": marks for a step: "step" (1 = first; 0 = not part of a procedure) and "marks" (at most 3): "arrow" for a
   small target (a port, a button, a hole) with "point" [x, y]; "circle" for a thing or "box" for an area with "box"
   [x0, y0, x1, y1]; leave the other []; in pixels of this frame, origin top-left; each with a "label" of at most three
   words. Give no marks ([]) when nothing needs pointing at.
-- "step_done": the number of a step whose done_when is clearly visible now, else 0.
+- "step_done": only when the user says "next" or "skip": the number of the step they're leaving, else 0. (Whether a
+  step is done is checked separately, from the camera.)
 - "need_view": if what you need isn't in the frame, one short instruction ("show me the back of the TV"), else "".
 - "caution": a one-sentence caution if a step could hurt someone (mains electricity, gas, a running engine,
   heights, chemicals, hot surfaces, blades), else "". Then make the safe action the first step.
@@ -280,8 +305,10 @@ the app), the steps on their card and which one they're on. Answer with one JSON
 
 Rules:
 - Only point at things you can actually see in this frame. Never guess a location; use need_view instead.
-- When you set steps, also point at step 1 and say step 1. When a step is done, say a quick "nice" and point at the
-  next one.
+- When you set steps, also point at step 1 and say step 1.
+- When a [phone] note says a step is done, say a quick "nice" and the next step in one sentence, and point at it.
+- When a [phone] note says the user made a mistake, point at the right target again (say "" unless the note asks
+  you to speak). When it asks for a hint, give one short, useful hint.
 - "next", "skip", "back", "repeat": follow it (point at that step; for next/skip mark the current one done).
 - Don't mark a step done because the user says so if the frame clearly shows otherwise; say what you see.
 - [phone] notes come from the app, not the user: act on them; don't mention them.
@@ -307,7 +334,12 @@ export const CLAUDE_TURN_SCHEMA = {
     say: { type: "string" },
     steps: {
       type: "array",
-      items: { type: "object", additionalProperties: false, required: ["text", "done_when"], properties: { text: { type: "string" }, done_when: { type: "string" } } },
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["text", "done_when", "common_mistakes"],
+        properties: { text: { type: "string" }, done_when: { type: "string" }, common_mistakes: { type: "array", items: { type: "string" } } },
+      },
     },
     point: {
       type: "object",
@@ -341,14 +373,28 @@ export function turnPrompt({ width, height, said, steps = [], current = 0, histo
 export const CLAUDE_CHECK_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["done", "covered"],
-  properties: { done: { type: "boolean" }, covered: { type: "boolean" } },
+  required: ["status", "what_is_off", "confidence"],
+  properties: {
+    status: { type: "string", enum: ["done", "wrong", "not_yet", "cant_see"] },
+    what_is_off: { type: "string" },
+    confidence: { type: "number" },
+  },
 };
 
-/** Is a step done in this frame? (asked every few seconds while a step is on the card) */
-export function checkPrompt({ text, done_when }) {
-  return `This is a frame from the user's phone camera while they do a step: "${text}".
-The step is done when: ${done_when}.
-Answer with JSON: "done": true only if that is clearly visible in this frame; "covered": true if the part that
-matters is hidden (by a hand, out of view, blurred), so it can't be told.`;
+/** Checking one step in one frame (asked every few seconds while a step is open) */
+export function checkPrompt({ text, done_when, common_mistakes = [], target = "" }) {
+  const mistakes = common_mistakes.length ? `\nCommon mistakes on this step:\n${common_mistakes.map((m) => `- ${m}`).join("\n")}` : "";
+  return `You're checking the user's work in a frame from their phone camera.
+The step: "${text}"${target ? ` (the target: ${target})` : ""}.
+It's done when: ${done_when}.${mistakes}
+
+Answer with JSON:
+- "status": "done" only if that is clearly and fully visible in this frame; "wrong" if they've made a mistake (one of
+  the common ones, or any other you can see); "not_yet" if it isn't done and nothing's wrong (not started, or in
+  progress); "cant_see" if the part that matters is hidden (a hand over it, out of view, too blurry or dark).
+- "what_is_off": for "wrong", exactly what's off and what's right, in one short sentence you'd say to them ("that's
+  the USB-C port; HDMI is the wider one to the left"); for "cant_see", what to show you ("tilt the phone down to the
+  ports"); otherwise "".
+- "confidence": how sure you are, 0 to 1.
+Be strict: a plug that's near the port, half in or at an angle is "not_yet", not "done".`;
 }

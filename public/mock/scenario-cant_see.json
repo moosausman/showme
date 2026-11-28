@@ -1,0 +1,122 @@
+{
+ "name": "Covered: a hand is over the port, so showme asks to see it; then it's done",
+ "events": [
+  {
+   "at": 700,
+   "type": "user-text",
+   "text": "How do I connect this to the TV?"
+  },
+  {
+   "at": 1500,
+   "type": "tool",
+   "name": "set_steps",
+   "args": {
+    "steps": [
+     {
+      "text": "Plug the HDMI cable into this port",
+      "done_when": "the HDMI plug is fully inside the laptop's HDMI port",
+      "common_mistakes": [
+       "the plug is in the USB-C port next to HDMI",
+       "the plug is only half in"
+      ]
+     },
+     {
+      "text": "Press Input on the TV remote",
+      "done_when": "the TV's input menu is on screen",
+      "common_mistakes": [
+       "the power button was pressed instead"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "at": 1600,
+   "type": "model-text",
+   "text": "Two steps. First, plug the HDMI cable into this port."
+  },
+  {
+   "at": 1900,
+   "type": "tool",
+   "name": "point_at",
+   "seenAgo": 700,
+   "args": {
+    "step": 1,
+    "marks": [
+     {
+      "kind": "arrow",
+      "label": "HDMI port",
+      "point": [
+       560,
+       430
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "at": 3000,
+   "type": "turn"
+  },
+  {
+   "at": 4500,
+   "type": "check",
+   "status": "cant_see",
+   "confidence": 0.9,
+   "what_is_off": "Your hand is covering the port. Move it so I can see.",
+   "step": 1
+  },
+  {
+   "at": 7000,
+   "type": "check",
+   "status": "cant_see",
+   "confidence": 0.9,
+   "what_is_off": "Your hand is covering the port. Move it so I can see.",
+   "step": 1
+  },
+  {
+   "at": 10000,
+   "type": "check",
+   "status": "done",
+   "confidence": 0.95,
+   "step": 1
+  }
+ ],
+ "replies": {
+  "next": [
+   {
+    "at": 300,
+    "type": "model-text",
+    "text": "Nice! Now press Input on the remote."
+   },
+   {
+    "at": 400,
+    "type": "tool",
+    "name": "point_at",
+    "seenAgo": 500,
+    "args": {
+     "step": 2,
+     "marks": [
+      {
+       "kind": "circle",
+       "label": "Input",
+       "box": [
+        330,
+        600,
+        400,
+        720
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "at": 3000,
+    "type": "check",
+    "status": "done",
+    "confidence": 0.95,
+    "step": 2
+   }
+  ]
+ }
+}

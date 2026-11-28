@@ -6,6 +6,8 @@
 //   { "at": ms, "type": "user-text" | "model-text", "text": "…" }
 //   { "at": ms, "type": "tool", "name": "point_at", "args": {…}, "seenAgo": ms, "withFrame": true }
 //   { "at": ms, "type": "turn" } · { "at": ms, "type": "interrupted" }
+//   { "at": ms, "type": "check", "status": "done" | "wrong" | "not_yet" | "cant_see", "what_is_off": "…", "confidence": 0.9 }
+//   and "replies": { "next" | "wrong" | "hint" | "show": [events] }, played when the app sends that [phone] note
 // A point_at answers as if the model saw the frame sent `seenAgo` ms earlier (the latency a real model has). In a
 // test, a mark's "point" or "box" can be { "truth": "name" }: looked up, for the frame it "saw", by
 // window.__showmeMockVision(canvas) (the test harness's stand-in for a model's eyes).
@@ -59,6 +61,11 @@ export class MockLive extends EventTarget {
       return;
     }
     if (ev.type === "turn" || ev.type === "interrupted") return this.emit(ev.type);
+    if (ev.type === "check") {
+      // a step check's verdict, about the newest frame sent
+      const f = this.frames[this.frames.length - 1];
+      return this.emit("check", { status: ev.status, what_is_off: ev.what_is_off || "", confidence: ev.confidence ?? 0.9, step: ev.step, frame: f?.id ?? null });
+    }
     if (ev.type === "tool") {
       const args = structuredClone(ev.args || {});
       const now = performance.now();
@@ -96,8 +103,15 @@ export class MockLive extends EventTarget {
     return true;
   }
 
+  /** The app's [phone] notes: a script can answer them ("replies": {"next": [events], "wrong": [...], "hint": [...]},
+   *  matched by the word after [phone]) */
   sendText(text) {
     this.texts.push(text);
+    const key = /^\[phone\] (\w+)/.exec(text)?.[1];
+    const reply = key && this.script?.replies?.[key];
+    if (Array.isArray(reply) && this.ready) {
+      for (const ev of reply) this.timers.push(setTimeout(() => this.play(ev), Math.max(0, ev.at || 0)));
+    }
     return true;
   }
 

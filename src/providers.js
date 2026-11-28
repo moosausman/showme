@@ -2,6 +2,7 @@
 // own 0–1000 [y, x] convention; Claude in pixels of the photo. Both are normalised to the same shape.
 import Anthropic from "@anthropic-ai/sdk";
 import { normAnswer, normLiveSteps, normMarks, parseLooseJson } from "../public/lib/norm.js";
+import { cleanVerdict } from "../public/lib/verdict.js";
 import { CLAUDE_CHECK_SCHEMA, CLAUDE_LIVE_SYSTEM, CLAUDE_SCHEMA, CLAUDE_TURN_SCHEMA, checkPrompt, GEMINI_SCHEMA, snapshotPrompt, turnPrompt } from "./prompts.js";
 
 export class ProviderError extends Error {
@@ -165,7 +166,7 @@ export async function claudeTurn(env, req, clientImpl = null) {
   return { say: typeof raw.say === "string" ? raw.say.trim().slice(0, 600) : "", actions };
 }
 
-/** Is the current step done in this frame? { done, covered } */
+/** How does the open step look in this frame? { status: done | wrong | not_yet | cant_see, what_is_off, confidence } */
 export async function claudeCheck(env, req, clientImpl = null) {
   const raw = await claudeJson(env, clientImpl, {
     // (the quick "is it done?" check: a model set for it on the server, else the chosen one; always low effort)
@@ -176,5 +177,5 @@ export async function claudeCheck(env, req, clientImpl = null) {
     effort: "low",
     maxTokens: 2000,
   });
-  return { done: raw.done === true, covered: raw.covered === true };
+  return cleanVerdict(raw);
 }

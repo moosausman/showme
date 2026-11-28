@@ -79,6 +79,27 @@ optional; without it, snapshot mode uses Gemini only.
 
 For `wrangler dev`, copy `.dev.vars.example` to `.dev.vars` and fill it in.
 
+## It checks your work
+
+Every step has a `done_when` and a few `common_mistakes`, written by the model when it plans. While a step is open,
+each check of the camera ([`/api/check`](src/worker.js)) says one of four things, as
+`{status, what_is_off, confidence}`. What the phone does about it is decided by [`public/lib/verdict.js`](public/lib/verdict.js):
+
+| verdict | what happens |
+|---|---|
+| **done** | a short "nice", the next step, and a mark on it. It needs high confidence (≥ 0.85) or two "done" checks in a row on different frames, and **never** happens while the target is covered by a hand or off screen (the tracker knows). |
+| **wrong** | it says exactly what's off ("that's the USB-C port; HDMI is the wider one to the left"), the step card turns orange and shakes, and it points at the right target again. The same mistake isn't repeated within 6 s. |
+| **not_yet** | it keeps watching quietly; after ~20 s with no change it offers one hint. |
+| **cant_see** | it asks you to show it the target, at most every 8 s. |
+
+At the end, a one-line recap: "3 steps, 1 fix". With Gemini Live, the model reports what it sees through a
+`step_check` tool, and the same rules apply.
+
+- **Try each case without keys:** `?mock=live&scenario=done`, `wrong`, `not_yet` or `cant_see`.
+- **The check eval** ([`test/eval-checks.mjs`](test/eval-checks.mjs)) measures verdict accuracy, false "done" and
+  time to verdict on real photos and clips. It gates the speed work: at least 90% correct and zero false "done".
+  [`test/checks/README.md`](test/checks/README.md) lists exactly what to record.
+
 ## Running it with Claude (and ElevenLabs)
 
 Put your keys in `.dev.vars` (copy `.dev.vars.example`). For a deployed copy, use `wrangler secret put` instead.

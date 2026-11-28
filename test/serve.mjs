@@ -84,6 +84,9 @@ if (fake) {
   const mock = JSON.parse(await readFile(join(publicDir, "mock/mock-response.json"), "utf8"));
   deps.providers = { gemini: async () => normAnswer(mock, "gemini"), claude: async () => normAnswer(mock, "gemini") };
   deps.fetch = async () => new Response(JSON.stringify({ name: "auth_tokens/fake" }), { headers: { "content-type": "application/json" } });
+  // (Claude live stand-ins: a check that always says "not yet", a turn that says hello)
+  deps.claudeCheck = async () => ({ status: "not_yet", what_is_off: "", confidence: 0.5 });
+  deps.claudeTurn = async () => ({ say: "Hello from the stand-in.", actions: [] });
 }
 const worker = makeWorker(deps);
 

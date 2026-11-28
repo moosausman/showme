@@ -7,10 +7,11 @@
 //   brain  each time you say something: POST /api/turn with your words, that frame, the steps and the conversation
 //          → what to say and what to do on screen, as the same tool calls Gemini Live makes
 //   voice  the app's speak() (ElevenLabs, else the phone's voice); talking over it stops it
-//   watch  while a step is open, every few seconds: is it done in the newest frame? (POST /api/check) If so, a turn
-//          to say "nice" and point at the next one
+//   watch  while a step is open, every few seconds: how does it look in the newest frame? (POST /api/check: done,
+//          wrong, not_yet or cant_see) The app decides what to do about it (lib/verdict.js)
 //
-// Events: open {resumed} · user-text {text} · model-text {text} · turn · tool {id, name, args} · busy {on} · closed
+// Events: open {resumed} · user-text {text} · model-text {text} · turn · tool {id, name, args} · busy {on} ·
+//         check {status, what_is_off, confidence, step, frame} · closed
 
 const RMS_ON = 0.02;
 const START_CHUNKS = 3; // 120 ms of sound starts an utterance
@@ -226,10 +227,12 @@ export class ClaudeLive extends EventTarget {
     }
   }
 
-  // ---------------------------------------------------------------- watch: is the open step done yet?
+  // ---------------------------------------------------------------- watch: how is the open step going?
 
+  /** Check the open step in the newest frame; the verdict goes to the app as a "check" event (it decides what to do:
+   *  lib/verdict.js) */
   async checkStep() {
-    if (!this.ready || this.busy || this.checking || this.speaking) return;
+    if (!this.ready || this.busy || this.checking) return;
     const st = this.state();
     if (!st.steps.length || st.done) return;
     const step = st.steps[st.current];
@@ -237,12 +240,15 @@ export class ClaudeLive extends EventTarget {
     if (!step?.done_when || !f || f.id === this.lastChecked) return;
     this.checking = true;
     this.lastChecked = f.id;
+    const t0 = performance.now();
     try {
-      const res = await this.api("/api/check", { method: "POST", body: JSON.stringify({ image: f.b64, width: f.w, height: f.h, step: { text: step.text, done_when: step.done_when } }) });
+      const res = await this.api("/api/check", {
+        method: "POST",
+        body: JSON.stringify({ image: f.b64, width: f.w, height: f.h, step: { text: step.text, done_when: step.done_when, common_mistakes: step.common_mistakes || [] }, target: st.target || "", ...this.lang() }),
+      });
       const now = this.state();
-      if (res.done && !res.covered && now.current === st.current && !now.done && !this.busy) {
-        this.turn(`[phone] Step ${st.current + 1} looks done in this frame ("${step.done_when}"). If it is, set step_done to ${st.current + 1}, say a quick confirmation and point at the next step (or say it's all done).`);
-      }
+      // (only if it's still the same step)
+      if (now.current === st.current && !now.done) this.emit("check", { ...res, step: st.current + 1, frame: f.id, ms: performance.now() - t0 });
     } catch (err) {
       if (err.status === 401) this.close();
     } finally {

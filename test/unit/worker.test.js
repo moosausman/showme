@@ -195,7 +195,7 @@ test("/api/live-token without a Gemini key, or when Gemini refuses", async () =>
   assert.equal((await res.json()).error, "token_failed");
 });
 
-test("the live setup: audio out, transcripts, resumption, compression, the six tools", () => {
+test("the live setup: audio out, transcripts, resumption, compression, the seven tools", () => {
   const s = liveSetup({ model: "m", voice: "Kore" });
   assert.equal(s.model, "models/m");
   assert.deepEqual(s.generationConfig.responseModalities, ["AUDIO"]);
@@ -204,7 +204,7 @@ test("the live setup: audio out, transcripts, resumption, compression, the six t
   assert.deepEqual(s.outputAudioTranscription, {});
   assert.ok(s.contextWindowCompression.slidingWindow);
   assert.deepEqual(s.sessionResumption, {});
-  assert.deepEqual(s.tools[0].functionDeclarations.map((f) => f.name), ["set_steps", "point_at", "step_done", "need_view", "caution", "clear_marks"]);
+  assert.deepEqual(s.tools[0].functionDeclarations.map((f) => f.name), ["set_steps", "point_at", "step_done", "step_check", "need_view", "caution", "clear_marks"]);
   assert.equal(liveSetup({ model: "models/x" }).model, "models/x");
   const point = LIVE_TOOLS.find((t) => t.name === "point_at");
   assert.deepEqual(point.parameters.properties.marks.items.properties.kind.enum, ["arrow", "circle", "box"]);
@@ -297,17 +297,18 @@ test("/api/turn and /api/check go to Claude with a cleaned request", async () =>
   let got;
   const w = makeWorker({
     claudeTurn: async (env, r) => ((got = r), { say: "hi", actions: [] }),
-    claudeCheck: async (env, r) => ((got = r), { done: true, covered: false }),
+    claudeCheck: async (env, r) => ((got = r), { status: "wrong", what_is_off: "That's USB-C.", confidence: 0.9 }),
   });
   const t = await w.fetch(req("/api/turn", { body: { image: IMG, width: 320, height: 640, said: "x".repeat(900), steps: [{ text: "s1", done_when: "d1" }, { bad: 1 }], current: 7, history: [{ who: "user", text: "q" }], lang: "fr-FR", strict: true } }), ENV);
   assert.equal(t.status, 200);
   assert.equal((await t.json()).say, "hi");
   assert.equal(got.said.length, 500);
-  assert.deepEqual(got.steps, [{ text: "s1", done_when: "d1" }]);
+  assert.deepEqual(got.steps, [{ text: "s1", done_when: "d1", common_mistakes: [] }]);
   assert.equal(got.current, 0);
   assert.equal(got.strict, true);
-  const c = await w.fetch(req("/api/check", { body: { image: IMG, width: 320, height: 640, step: { text: "s1", done_when: "d1" } } }), ENV);
-  assert.deepEqual(await c.json(), { done: true, covered: false });
+  const c = await w.fetch(req("/api/check", { body: { image: IMG, width: 320, height: 640, step: { text: "s1", done_when: "d1", common_mistakes: ["m1", 4] }, target: "HDMI port" } }), ENV);
+  assert.deepEqual(await c.json(), { status: "wrong", what_is_off: "That's USB-C.", confidence: 0.9 });
+  assert.deepEqual(got.step, { text: "s1", done_when: "d1", common_mistakes: ["m1"], target: "HDMI port" });
   assert.equal((await w.fetch(req("/api/check", { body: { image: IMG, width: 320, height: 640, step: { text: "s1" } } }), ENV)).status, 400);
   assert.equal((await w.fetch(req("/api/turn", { body: { image: IMG, width: 0, height: 1 } }), ENV)).status, 400);
   assert.equal((await makeWorker().fetch(req("/api/turn", { body: { image: IMG, width: 1, height: 1 } }), { ...ENV, ANTHROPIC_API_KEY: "" })).status, 503);
@@ -354,7 +355,7 @@ test("a chosen Claude model and effort reach Claude; anything else is ignored", 
   assert.equal(c.calls[1].model, "claude-sonnet-5-5");
   assert.equal(c.calls[1].output_config.effort, "medium");
   // the check uses the chosen model, always at low effort
-  const cc = fakeClaude({ done: true, covered: false });
+  const cc = fakeClaude({ status: "done", what_is_off: "", confidence: 0.9 });
   await makeWorker({ claude: cc }).fetch(req("/api/check", { body: { image: IMG, width: 10, height: 10, step: { text: "a", done_when: "b" }, model: "claude-haiku-5-5", effort: "max" } }), ENV);
   assert.equal(cc.calls[0].model, "claude-haiku-5-5");
   assert.equal(cc.calls[0].output_config.effort, "low");
@@ -366,4 +367,15 @@ test("a chosen Claude model and effort reach Claude; anything else is ignored", 
   assert.equal(cs.calls[0].model, "claude-opus-5-5");
   assert.equal(cs.calls[0].output_config.effort, "xhigh");
   assert.equal(got.model, "claude-opus-5-5");
+});
+
+test("claudeCheck: the step, its mistakes and target go in the prompt; the verdict comes back cleaned", async () => {
+  const { claudeCheck } = await import("../../src/providers.js");
+  const c = fakeClaude({ status: "wrong", what_is_off: "  That's the USB-C port.  ", confidence: 92 });
+  const v = await claudeCheck({}, { image: IMG, width: 10, height: 10, step: { text: "Plug in HDMI", done_when: "the plug is in", common_mistakes: ["in the USB-C port"], target: "HDMI port" } }, c);
+  assert.deepEqual(v, { status: "wrong", what_is_off: "That's the USB-C port.", confidence: 0.92 });
+  const text = c.calls[0].messages[0].content[1].text;
+  assert.match(text, /Plug in HDMI.*the target: HDMI port/);
+  assert.match(text, /- in the USB-C port/);
+  assert.deepEqual(c.calls[0].output_config.format.schema.properties.status.enum, ["done", "wrong", "not_yet", "cant_see"]);
 });

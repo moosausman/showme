@@ -11,6 +11,7 @@
 //   6. AR mode, with a stand-in WebXR device (test/fake-xr.js)
 //   7. history, the share card, a recorded clip, settings
 //   8. Claude live, with ElevenLabs (the server's answers stood in for)
+//   9. checking the user's work: a mock scenario for each verdict (done, wrong, not yet, can't see)
 //
 // Screenshots and a report go to test/out/.   node test/e2e.mjs [--headed] [--only <part of a test's name>]
 import { spawn } from "node:child_process";
@@ -247,7 +248,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   report.protocol = conns.map((c) => ({ url: c.url.replace(/access_token=[^&]+/, "access_token=…"), frames: c.frames, audio: c.audio, responses: c.responses, texts: c.texts, handle: c.setup?.sessionResumption?.handle ?? null }));
   const [a, b] = conns;
   check(a && a.url.includes("BidiGenerateContentConstrained?access_token=auth_tokens%2Ffake"), `first connection URL: ${a?.url}`);
-  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 6, "setup missing model or tools");
+  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 7, "setup missing model or tools");
   check(a.frames >= 3 && a.frames <= 6, `expected ~1 frame a second, got ${a.frames} in ~4 s`);
   check(a.audio >= 40, `expected mic audio chunks, got ${a.audio}`);
   check(a.responses.some((r) => r.id === "c1" && r.name === "set_steps" && r.response.ok), "set_steps not answered");
@@ -340,9 +341,9 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
     const n = calls.turn.length;
     const reply = n === 1
       ? { say: "Plug the HDMI cable into this port.", actions: [
-          { name: "set_steps", args: { steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in the port" }, { text: "Press Input on the remote", done_when: "the input menu shows" }] } },
+          { name: "set_steps", args: { steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in the port", common_mistakes: ["the plug is in the USB-C port"] }, { text: "Press Input on the remote", done_when: "the input menu shows" }] } },
           { name: "point_at", args: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: [600, 420] }] } }] }
-      : body.said.startsWith("[phone] Step 1 looks done")
+      : body.said.startsWith("[phone] next: Step 1 is done")
         ? { say: "Nice. Now press Input.", actions: [{ name: "step_done", args: { step: 1 } }, { name: "point_at", args: { step: 2, marks: [{ kind: "circle", label: "Input", box: [300, 500, 380, 640] }] } }] }
         : { say: "It's the port on the side.", actions: [] };
     await new Promise((res) => setTimeout(res, 400)); // (Claude thinking)
@@ -350,7 +351,9 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
   });
   await page.route("**/api/check", (r) => {
     calls.check++;
-    r.fulfill({ json: { done: calls.check >= 2, covered: false } });
+    const body = JSON.parse(r.request().postData());
+    calls.checkBodies = [...(calls.checkBodies || []), { mistakes: body.step.common_mistakes, target: body.target }];
+    r.fulfill({ json: calls.check >= 2 ? { status: "done", what_is_off: "", confidence: 0.95 } : { status: "not_yet", what_is_off: "", confidence: 0.9 } });
   });
   await page.route("**/api/say", (r) => {
     calls.say.push(JSON.parse(r.request().postData()));
@@ -390,9 +393,84 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
   check(calls.listen.length === 1 && calls.listen[0].type === "audio/wav" && calls.listen[0].bytes > 16000, `listen: ${JSON.stringify(calls.listen)}`);
   check(calls.turn.some((t) => t.said === "Which one is it?" && t.steps === 2), "the spoken question didn't reach Claude with the steps");
   check(calls.check >= 2, `checks: ${calls.check}`);
-  check(calls.turn.some((t) => t.said.startsWith("[phone] Step 1 looks done") && t.current === 0), "no turn after the step looked done");
+  check(calls.turn.some((t) => t.said.startsWith("[phone] next: Step 1 is done") && t.current === 1), "no turn after the step was done");
+  check(calls.checkBodies?.[0]?.mistakes?.[0] === "the plug is in the USB-C port" && calls.checkBodies[0].target === "HDMI port", `the check didn't get the step's mistakes and target: ${JSON.stringify(calls.checkBodies?.[0])}`);
   check(calls.say.some((x) => x.text === "Plug the HDMI cable into this port." && x.voice === "21m00Tcm4TlvDq8ikWAM"), `say: ${JSON.stringify(calls.say)}`);
   check(responses.some((r) => r.name === "point_at" && r.response.ok && r.response.frame_id > 0), "point_at wasn't placed on a frame");
+  await context.close();
+});
+
+// ---------------------------------------------------------------- 9. checking the user's work: done, wrong, not yet, can't see
+
+async function scenario(name, until, ms) {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&scenario=${name}`);
+  await page.click("#btn-start");
+  const t0 = Date.now();
+  const seen = [];
+  while (Date.now() - t0 < ms) {
+    seen.push(await page.evaluate(() => ({
+      t: performance.now(),
+      count: document.getElementById("step-count").textContent,
+      text: document.getElementById("step-text").textContent,
+      wrong: document.getElementById("card").classList.contains("wrong"),
+      note: document.getElementById("step-note").textContent,
+      banner: document.getElementById("banner").hidden ? "" : document.getElementById("banner-text").textContent,
+      caption: document.getElementById("cap-model").textContent,
+      texts: window.__showme.client?.texts?.length ?? 0,
+    })));
+    if (until && until(seen[seen.length - 1])) break;
+    await page.waitForTimeout(250);
+  }
+  const texts = await page.evaluate(() => window.__showme.client?.texts ?? []);
+  return { context, page, seen, last: seen[seen.length - 1], texts };
+}
+
+await test("checks: 'done' waits for a second unsure done, then moves on and recaps", async () => {
+  const { context, page, seen, last, texts } = await scenario("done", (x) => x.count === "All done", 20000);
+  const firstStep2 = seen.findIndex((x) => x.count === "Step 2 of 2");
+  check(firstStep2 > 0, "never moved to step 2");
+  // one unsure "done" (at 6.5 s) must not have moved it on; the second (9 s) does
+  const at7 = seen.find((x) => x.t - seen[0].t > 6800 && x.t - seen[0].t < 8500);
+  check(!at7 || at7.count === "Step 1 of 2", "moved on after one unsure 'done'");
+  check(last.count === "All done" && last.text === "2 steps, no fixes", `recap: ${last.count} · ${last.text}`);
+  check(texts.some((t) => t.startsWith("[phone] next: Step 1 is done")), "the model wasn't told to point at the next step");
+  await shot(page, "check-done");
+  await context.close();
+});
+
+await test("checks: 'wrong' says what's off, turns the card orange, points again; fixing it moves on; the recap counts the fix", async () => {
+  const { context, page, seen, last, texts } = await scenario("wrong", (x) => x.count === "All done", 22000);
+  const w = seen.find((x) => x.wrong);
+  check(w, "the card never turned orange");
+  check(w.note.includes("HDMI is the wider one"), `what's off isn't on the card: ${w.note}`);
+  check(seen.some((x) => x.caption.includes("That's the USB-C port")), "what's off wasn't said");
+  check(texts.some((t) => t.startsWith("[phone] wrong:") && t.includes("Call point_at for the right target again")), "no re-point after the mistake");
+  check(last.text === "2 steps, 1 fix", `recap: ${last.text}`);
+  await context.close();
+  // (a screenshot of the orange card)
+  const again = await scenario("wrong", (x) => x.wrong, 12000);
+  await again.page.waitForTimeout(700);
+  await shot(again.page, "check-wrong");
+  await again.context.close();
+});
+
+await test("checks: 'not yet' stays quiet, then one hint after ~20 s", async () => {
+  const { context, seen, texts } = await scenario("not_yet", null, 27000);
+  const hints = texts.filter((t) => t.startsWith("[phone] hint:"));
+  check(hints.length === 1, `expected one hint, got ${hints.length}`);
+  const during = seen.filter((x) => x.count);
+  check(during.length > 20 && during.every((x) => x.count === "Step 1 of 2" && !x.wrong), "something other than waiting happened");
+  check(seen.some((x) => x.caption.startsWith("Tip:")), "the hint wasn't shown");
+  await context.close();
+});
+
+await test("checks: 'can't see' asks to be shown the target, then carries on", async () => {
+  const { context, page, seen, last } = await scenario("cant_see", (x) => x.count === "Step 2 of 2", 20000);
+  const asked = seen.filter((x) => x.banner.includes("Your hand is covering the port"));
+  check(asked.length > 0, "didn't ask to see the target");
+  check(last.count === "Step 2 of 2", `didn't carry on: ${last.count}`);
+  void page;
   await context.close();
 });
 
@@ -525,7 +603,9 @@ await test("the access code: asked for, a wrong one refused, the right one remem
   await shot(page, "start");
   await page.click("#btn-start");
   await page.waitForSelector("#code-row:not([hidden])");
-  check(/access code/i.test(await page.textContent("#start-error")), "no prompt for the code");
+  await page.waitForSelector("#start-error:not([hidden])");
+  const prompt = await page.textContent("#start-error");
+  check(/access code/i.test(prompt), `no prompt for the code: "${prompt}"`);
   await page.fill("#code-input", "wrong");
   await page.click("#btn-start");
   await page.waitForTimeout(800);

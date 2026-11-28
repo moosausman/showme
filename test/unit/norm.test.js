@@ -77,10 +77,10 @@ test("answers: empty caution and need_view become null; text is trimmed and capp
 });
 
 test("live steps", () => {
-  const s = normLiveSteps([{ text: "Plug it in", done_when: "the plug is in" }, "Press Input", { text: "" }, null]);
+  const s = normLiveSteps([{ text: "Plug it in", done_when: "the plug is in", common_mistakes: ["in the USB-C port", "", 3, "half in", "a", "b"] }, "Press Input", { text: "" }, null]);
   assert.deepEqual(s, [
-    { text: "Plug it in", done_when: "the plug is in" },
-    { text: "Press Input", done_when: "" },
+    { text: "Plug it in", done_when: "the plug is in", common_mistakes: ["in the USB-C port", "half in", "a", "b"] },
+    { text: "Press Input", done_when: "", common_mistakes: [] },
   ]);
   assert.equal(normLiveSteps(Array.from({ length: 20 }, (_, i) => `s${i}`)).length, LIMITS.liveSteps);
   assert.deepEqual(normLiveSteps("nope"), []);

@@ -212,11 +212,15 @@ function frameOf(body) {
 }
 
 const cleanSteps = (list) => (Array.isArray(list) ? list : []).slice(0, 8).filter((x) => x && typeof x.text === "string")
-  .map((x) => ({ text: x.text.slice(0, 160), done_when: typeof x.done_when === "string" ? x.done_when.slice(0, 160) : "" }));
+  .map((x) => ({
+    text: x.text.slice(0, 160),
+    done_when: typeof x.done_when === "string" ? x.done_when.slice(0, 160) : "",
+    common_mistakes: (Array.isArray(x.common_mistakes) ? x.common_mistakes : []).filter((m) => typeof m === "string").slice(0, 4).map((m) => m.slice(0, 160)),
+  }));
 
 /** POST /api/turn: Claude live, one turn */
 async function turn(request, env, deps) {
-  if (!env.ANTHROPIC_API_KEY && !deps.claude) return fail(503, "no_claude", { message: "ANTHROPIC_API_KEY is not set on the server." });
+  if (!env.ANTHROPIC_API_KEY && !deps.claude && !deps.claudeTurn) return fail(503, "no_claude", { message: "ANTHROPIC_API_KEY is not set on the server." });
   const { body, error } = await readJson(request, Math.ceil(MAX_IMAGE_BYTES * 1.4) + 32 * 1024);
   if (error) return fail(error === "too_large" ? 413 : 400, error);
   const f = frameOf(body);
@@ -237,7 +241,7 @@ async function turn(request, env, deps) {
 
 /** POST /api/check: is the open step done in this frame? */
 async function check(request, env, deps) {
-  if (!env.ANTHROPIC_API_KEY && !deps.claude) return fail(503, "no_claude");
+  if (!env.ANTHROPIC_API_KEY && !deps.claude && !deps.claudeCheck) return fail(503, "no_claude");
   const { body, error } = await readJson(request, Math.ceil(MAX_IMAGE_BYTES * 1.4) + 8 * 1024);
   if (error) return fail(error === "too_large" ? 413 : 400, error);
   const f = frameOf(body);
@@ -245,7 +249,8 @@ async function check(request, env, deps) {
   const [step] = cleanSteps([body.step]);
   if (!step?.done_when) return fail(400, "no_step");
   try {
-    return json(await (deps.claudeCheck || claudeCheck)(env, { ...f, step, model: claudeChoice(body).model }, deps.claude));
+    const target = typeof body.target === "string" ? body.target.slice(0, 40) : "";
+    return json(await (deps.claudeCheck || claudeCheck)(env, { ...f, step: { ...step, target }, model: claudeChoice(body).model }, deps.claude));
   } catch (err) {
     return fail(err.status === 429 ? 429 : 502, "check_failed", { message: String(err?.message || err).slice(0, 300) });
   }
