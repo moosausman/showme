@@ -24,6 +24,8 @@ const HISTORY = 240; // ticks (~8 s at 30 fps)
 const WIN = 17;
 const RANSAC_TOL = 2.5; // px: a point within this of the model is an inlier
 const REFIT_TOL = 1.2; // px: the points the first refit explains this well are fitted again
+const DRIFT_TOL = 1.5; // px: a scene point whose recent residuals add up to more than this is dropped
+const DRIFT_KEEP = 0.9; // (how much of a point's residual so far is kept each frame)
 
 export class Tracker {
   constructor() {
@@ -55,6 +57,7 @@ export class Tracker {
     this.currXY = new Float32Array(MAX_POINTS * 2);
     this.status = new Uint8Array(MAX_POINTS);
     this.owner = new Int32Array(MAX_POINTS); // -1 the scene's, else an anchor's id
+    this.drift = new Float32Array(MAX_POINTS * 2); // a scene point's recent residuals, added up (leakily)
     this.count = 0;
     this.corners = [];
     for (let i = 0; i < tw * th; i++) this.corners.push(new jf.keypoint_t(0, 0, 0, 0));
@@ -125,6 +128,7 @@ export class Tracker {
           }
         }
       }
+      if (quality > 0) this._pruneScene(H);
       // marks: the scene's motion, or their own patch's when it agrees
       this._moveAnchors(H, quality);
       this._patches();
@@ -135,6 +139,8 @@ export class Tracker {
         this.prevXY[n * 2] = this.currXY[i * 2];
         this.prevXY[n * 2 + 1] = this.currXY[i * 2 + 1];
         this.owner[n] = this.owner[i];
+        this.drift[n * 2] = this.drift[i * 2];
+        this.drift[n * 2 + 1] = this.drift[i * 2 + 1];
         n++;
       }
       this.count = n;
@@ -185,6 +191,23 @@ export class Tracker {
       };
     }
     return m;
+  }
+
+  /** Drops the scene's points that don't move as the scene does: one far off this frame (on a hand, or lost), or one
+   *  off by a little, the same way, frame after frame (sliding along an edge, or across something plain). Kept, those
+   *  stay inliers, and a few of them together bend each frame's fit the same way: near a mark, that adds up to its
+   *  being a few percent off within a second. New points replace them (_seed). A mark's own patch points have their
+   *  own checks (_forwardBackward, _moveAnchors). */
+  _pruneScene(H) {
+    for (let i = 0; i < this.count; i++) {
+      if (!this.status[i] || this.owner[i] !== -1) continue;
+      const q = apply(H, this.prevXY[i * 2], this.prevXY[i * 2 + 1]);
+      if (!q) continue;
+      const rx = this.currXY[i * 2] - q[0], ry = this.currXY[i * 2 + 1] - q[1];
+      const dx = (this.drift[i * 2] = this.drift[i * 2] * DRIFT_KEEP + rx);
+      const dy = (this.drift[i * 2 + 1] = this.drift[i * 2 + 1] * DRIFT_KEEP + ry);
+      if (Math.hypot(rx, ry) > RANSAC_TOL || Math.hypot(dx, dy) > DRIFT_TOL) this.status[i] = 0;
+    }
   }
 
   /** Where the current frame is, for mapping things seen in it later (taken when a frame is sent to the model) */
@@ -427,6 +450,8 @@ export class Tracker {
     this.prevXY[this.count * 2] = x;
     this.prevXY[this.count * 2 + 1] = y;
     this.owner[this.count] = owner;
+    this.drift[this.count * 2] = 0;
+    this.drift[this.count * 2 + 1] = 0;
     this.count++;
     return true;
   }
