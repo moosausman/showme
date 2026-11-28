@@ -133,28 +133,54 @@ GEMINI_API_KEY=                  # optional: Gemini Live as the other engine
 ```
 
 Claude has no real-time voice-and-video API, so Claude live mode ([`public/claude-live.js`](public/claude-live.js))
-is built from turns:
-- **Ears:** what you say while holding the talk button goes to ElevenLabs speech-to-text (`/api/listen`,
-  `scribe_v2`). Without ElevenLabs, the browser's own speech recognition does it.
-- **Brain:** each thing you say goes to Claude with the newest camera frame, the steps and the conversation
-  (`/api/turn`, structured output). Claude answers with what to say and the same actions Gemini Live takes (steps,
-  marks, step done, need a view, caution). Claude saw exactly the frame it points in, so marks land without guessing
-  which frame it meant.
-- **Voice:** ElevenLabs text-to-speech (`/api/say`, `eleven_flash_v2_5`), or the phone's own voice. Pressing the
-  talk button stops it.
-- **Watching:** while a step is open, every 2.5 s Claude is asked whether the step's `done_when` shows in the newest
-  frame (`/api/check`). When it does, Claude says "nice" and points at the next step.
+is built from turns, each stage arranged so the first word comes as soon as it can:
+- **Ears:** while you hold the talk button, the mic streams to ElevenLabs realtime speech-to-text
+  (`scribe_v2_realtime`, over a WebSocket opened with a single-use token from `/api/stt-token`; the key stays on the
+  server). Your words appear as you say them, and are ready the moment you let go. If realtime isn't available, the
+  clip goes to batch speech-to-text (`/api/listen`, `scribe_v2`) after you let go. Without ElevenLabs, the browser's
+  own speech recognition does it.
+- **Brain:** what you said goes to Claude with the newest camera frame (768 px), the steps and the conversation
+  (`/api/turn`, streamed). Claude writes the spoken words first (`<say>…</say>`) and then the steps and marks as JSON
+  (the same actions Gemini Live takes). The fixed part of the prompt is cached. Claude saw exactly the frame it points
+  in, so marks land without guessing which frame it meant.
+- **Voice:** the server turns each sentence into speech (ElevenLabs `eleven_flash_v2_5`, raw 24 kHz PCM) while Claude
+  is still writing, and sends the audio in the same stream; the phone plays it through its AudioContext as it
+  arrives. Or the phone's own voice. Pressing the talk button stops it. Short clips ("Nice!", "Not quite.", "Next
+  step.") are made once per session and play the instant a step's checked, while the next sentence is on its way.
+- **Watching:** the tracker watches the patch round the open step's target. When something changes there and then
+  holds still for 0.6 s, the phone sends a close-up round the target (384 px) and a small picture of the whole frame
+  to `/api/check`. Also every 6 s anyway, in case the tracker missed it, and again 1.2 s after an unsure "done". The
+  verdict goes through the rules in "It checks your work".
+- **Warm:** pressing the button pings the server, so the connection's open by the time you let go.
 
-Expect a few seconds from the end of your question to the answer (hearing, Claude, then the voice); it's slower than
-Gemini Live's instant replies.
+**A model for each job** (Settings → Claude, or on the server: `CLAUDE_PLAN_MODEL`, `CLAUDE_CHECK_MODEL`,
+`CLAUDE_POINT_MODEL`, `CLAUDE_SNAPSHOT_MODEL`, `CLAUDE_DEEP_MODEL`; see [`src/models.js`](src/models.js)):
 
-**Settings → Claude model / Claude effort:**
-- **Model:** the server's default (`CLAUDE_MODEL` in `wrangler.toml`), Opus 5.5, Sonnet 5.5, Haiku 5.5, or any
-  `claude-…` name you type.
-- **Effort:** from low (quickest) to max.
+| job | default | why |
+|---|---|---|
+| planning and talking | Sonnet 5.5, low effort | quick, and good at steps |
+| checking each step | Haiku 5.5, no extended thinking, a tiny prompt, a verdict only | it runs often and has to be fast |
+| pointing again (after a mistake or a lost mark) | Haiku 5.5 | just a mark, no words |
+| snapshot answers | Opus 5.5, high effort | there's no hurry, so the best answer |
+| deep mode (Settings → Deep mode) | Opus 5.5, high effort, for planning | for hard tasks, slower |
 
-Both apply to live turns and snapshot answers. The "is it done?" check uses the same model at low effort, unless
-`CLAUDE_CHECK_MODEL` is set on the server.
+Each can be set to any model (or a `claude-…` name you type). Planning's effort is a setting too. If Haiku turns
+out worse at the checks in the eval (`node test/eval-checks.mjs --models claude-haiku-5-5,claude-sonnet-5-5`), set
+the check model to Sonnet 5.5; the latency bench below shows what that costs in speed.
+
+## Speed
+
+The targets: under 2 s from letting go of the button to the first word heard, and under 2 s from doing a step to the
+verdict.
+
+- **See it on the phone:** open with `?debug=1`. The overlay shows the last turn's stages in ms from letting go
+  (heard, sent, first byte, first word written, the whole sentence, first audio, playback start, marks, end) and the
+  server's own (Claude's first token, the spoken part done, the first audio from ElevenLabs, Claude done). It also
+  shows the last check: why it ran, the model, and capture → verdict.
+- **Measure it:** `node test/bench-latency.mjs` runs the old path against the new through your running server (with
+  real keys) and prints a before/after table (it's saved to `test/out/latency.json`). It uses Playwright to make the
+  JPEGs and Node 22+ for the realtime WebSocket. Try it with stand-ins first:
+  `node test/serve.mjs --fake-providers --fake-voice`, then `node test/bench-latency.mjs --code test`.
 
 ## How it works
 
@@ -264,12 +290,15 @@ other marks. The shapes and Clicky's flight arc for the cursor buddy are ported 
 
 ```
 src/worker.js        routes, access code, rate limits, /api/session, /api/live-token, /api/ask
-src/providers.js     snapshot: gemini(), claude() (Anthropic SDK, structured output, server-side refusal fallback)
+src/providers.js     snapshot: gemini(), claude() (Anthropic SDK, structured output, server-side refusal fallback);
+                     Claude live: the streamed turn (words, then speech, then actions), the quick check
+src/models.js        which Claude model and effort each job uses
+src/saystream.js     picks the spoken part out of Claude's streamed answer, sentence by sentence
 src/prompts.js       the live system instruction and tool declarations; the snapshot prompt and schemas
 public/app.js        the state machine: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; error;
                      and the menu, sheets, history, share card and recording wiring
-public/claude-live.js  Claude live: voice detector, ElevenLabs or browser ears, turns, the "is it done?" watch
-src/voice.js         ElevenLabs text-to-speech and speech-to-text
+public/claude-live.js  Claude live: realtime / batch / browser ears, streamed turns, the step check, timings
+src/voice.js         ElevenLabs text-to-speech, speech-to-text, realtime tokens
 public/live.js       Gemini Live over WebSocket: setup, audio and frames out, audio, transcripts and tool calls in, resume
 public/mock-live.js  ?mock=live: the same interface, playing a script
 public/camera.js     camera and mic, every-frame callback, frames for the model (with their number and tracker reference)
@@ -296,7 +325,8 @@ public/lib/          pure code shared with the tests (and norm.js with the Worke
 | `?mock=live` / `?mock=1` | the scripted live demo / snapshot with a canned answer (no server calls) |
 | `?mode=snapshot` | start in snapshot mode |
 | `?provider=claude` | snapshot mode asks Claude first |
-| `?debug` | tracker numbers on screen |
+| `?debug` | tracker numbers and the last turn's and check's timings on screen |
+| `?checkms=6000` | Claude live: the backup check timer, in ms (the tests make it quicker) |
 | `?stamp=0` | don't number the frames sent to the model |
 | `?lag=300` | how long after sending a frame the model can first have seen it, in ms (default 300) |
 
@@ -331,9 +361,12 @@ These are the end-to-end tests in Chromium at iPhone size, with a fake camera:
 - **History, share card, clip and settings:** the task is kept, with its picture; the 1080 × 1350 card is saved; a
   clip is recorded, loads in a video element and saves; a task is deleted; the settings are kept. A chosen voice and
   language reach the live session's setup, and that's checked in the protocol test.
-- **Claude live:** the server's answers are stood in for. A typed question and a spoken one go through the voice
-  detector, become a WAV and go to `/api/listen`. The steps and marks appear, the ElevenLabs voice is asked for, the
-  "is it done?" check fires, and the card moves on to step 2. The chosen model and effort go with every turn.
+- **Claude live:** the server's streamed answers are stood in for. A typed question, a spoken one streamed to a
+  stand-in realtime speech-to-text socket, and a spoken one sent as a WAV to `/api/listen` (realtime refused). The
+  steps and marks appear; the first answer's audio comes in the stream and isn't asked for again; the others are
+  spoken through `/api/say` as PCM; the quick clips are made. The check sends a 384 px close-up and a thumbnail with
+  its own model, and the card moves on to step 2. The planning model and effort go with every turn, the button
+  warms the connection, and the `?debug=1` overlay shows the timings.
 - **The rest:** live failing twice falls back to snapshot mode; snapshot mode (freeze, marks, Next/Back, back to live
   with the marks following); the access code.
 

@@ -360,40 +360,86 @@ function silentWav(ms = 300, rate = 16000) {
   return b;
 }
 
+/** A streamed turn as the server sends it: the words piece by piece, then (optionally) audio, the actions, the end */
+function ndjsonTurn(reply, { audio = false, model = "claude-sonnet-5-5" } = {}) {
+  const lines = [];
+  for (const w of reply.say.split(" ")) lines.push({ t: "sayd", text: `${w} ` });
+  lines.push({ t: "time", stage: "ttft", ms: 310 });
+  lines.push({ t: "say", text: reply.say });
+  if (audio) lines.push({ t: "audio", data: Buffer.alloc(14400).toString("base64"), rate: 24000 }); // 0.3 s
+  lines.push({ t: "actions", actions: reply.actions });
+  lines.push({ t: "end", say: reply.say, model });
+  return lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
+}
+
 await test("Claude live: you ask, Claude points and talks (ElevenLabs), and moves on when the step is done", async () => {
   const { context, page } = await phone();
-  await context.addInitScript(() => localStorage.setItem("showme:settings", JSON.stringify({ claudeModel: "claude-opus-5-5", claudeEffort: "medium" })));
-  const calls = { turn: [], check: 0, say: [], listen: [] };
-  await page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: true, providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [{ id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel" }] } }));
+  // (the older settings, which become the planning model and effort; and a model of its own for checks)
+  await context.addInitScript(() => localStorage.setItem("showme:settings", JSON.stringify({ claudeModel: "claude-opus-5-5", claudeEffort: "medium", checkModel: "claude-sonnet-5-5" })));
+  const calls = { turn: [], check: 0, say: [], listen: [], stt: 0, rt: [], ping: 0 };
+  await page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: true, providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [{ id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel" }], jobs: { plan: { model: "claude-sonnet-5-5", effort: "low" } } } }));
+  await page.route("**/api/ping", (r) => {
+    calls.ping++;
+    r.fulfill({ json: { ok: true } });
+  });
   await page.route("**/api/turn", async (r) => {
     const body = JSON.parse(r.request().postData());
-    calls.turn.push({ model: body.model, effort: body.effort, said: body.said, steps: body.steps.length, current: body.current, image: body.image.length, w: body.width, h: body.height, history: body.history.length });
+    calls.turn.push({ model: body.model, effort: body.effort, job: body.job, said: body.said, steps: body.steps.length, current: body.current, image: body.image.length, w: body.width, h: body.height, history: body.history.length, tts: body.tts?.voice });
     const n = calls.turn.length;
     const reply = n === 1
       ? { say: "Plug the HDMI cable into this port.", actions: [
           { name: "set_steps", args: { steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in the port", common_mistakes: ["the plug is in the USB-C port"] }, { text: "Press Input on the remote", done_when: "the input menu shows" }] } },
           { name: "point_at", args: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: [600, 420] }] } }] }
       : body.said.startsWith("[phone] next: Step 1 is done")
-        ? { say: "Nice. Now press Input.", actions: [{ name: "step_done", args: { step: 1 } }, { name: "point_at", args: { step: 2, marks: [{ kind: "circle", label: "Input", box: [300, 500, 380, 640] }] } }] }
+        ? { say: "Now press Input.", actions: [{ name: "step_done", args: { step: 1 } }, { name: "point_at", args: { step: 2, marks: [{ kind: "circle", label: "Input", box: [300, 500, 380, 640] }] } }] }
         : { say: "It's the port on the side.", actions: [] };
-    await new Promise((res) => setTimeout(res, 400)); // (Claude thinking)
-    r.fulfill({ json: { ...reply, ms: 400 } });
+    await new Promise((res) => setTimeout(res, 300)); // (Claude thinking)
+    // (the first turn comes with its audio, as the server sends it with ElevenLabs; the others without, so the phone
+    // asks for the words to be spoken)
+    r.fulfill({ body: ndjsonTurn(reply, { audio: n === 1, model: body.model }), headers: { "content-type": "application/x-ndjson" } });
   });
   await page.route("**/api/check", (r) => {
     calls.check++;
     const body = JSON.parse(r.request().postData());
-    calls.checkBodies = [...(calls.checkBodies || []), { mistakes: body.step.common_mistakes, target: body.target }];
-    r.fulfill({ json: calls.check >= 2 ? { status: "done", what_is_off: "", confidence: 0.95 } : { status: "not_yet", what_is_off: "", confidence: 0.9 } });
+    calls.checkBodies = [...(calls.checkBodies || []), { mistakes: body.step.common_mistakes, target: body.target, model: body.model, w: body.width, h: body.height, thumb: body.thumb?.length || 0 }];
+    r.fulfill({ json: calls.check >= 2 ? { status: "done", what_is_off: "", confidence: 0.95, model: body.model } : { status: "not_yet", what_is_off: "", confidence: 0.9, model: body.model } });
   });
   await page.route("**/api/say", (r) => {
     calls.say.push(JSON.parse(r.request().postData()));
-    r.fulfill({ body: silentWav(), headers: { "content-type": "audio/mpeg" } });
+    r.fulfill({ body: Buffer.alloc(9600), headers: { "content-type": "audio/pcm;rate=24000" } });
   });
   await page.route("**/api/listen**", (r) => {
     calls.listen.push({ type: r.request().headers()["content-type"], bytes: r.request().postDataBuffer().length });
-    r.fulfill({ json: { text: "Which one is it?", language: "eng" } });
+    r.fulfill({ json: { text: "What now?", language: "eng" } });
   });
-  await page.goto(`${BASE}/?code=test`);
+  // realtime speech-to-text: the first press streams to it; the second gets "too many" (so batch, after letting go)
+  await page.route("**/api/stt-token", (r) => {
+    calls.stt++;
+    if (calls.stt === 1) r.fulfill({ json: { token: "single-use", url: "wss://api.elevenlabs.io/v1/speech-to-text/realtime", model: "scribe_v2_realtime" } });
+    else r.fulfill({ status: 429, json: { error: "rate_limited" } });
+  });
+  await page.routeWebSocket(/api\.elevenlabs\.io/, (ws) => {
+    const c = { url: ws.url(), chunks: 0, commits: 0 };
+    calls.rt.push(c);
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.commit) {
+        c.commits++;
+        setTimeout(() => ws.send(JSON.stringify({ message_type: "committed_transcript", text: "Which one is it?" })), 80);
+      } else if (msg.message_type === "input_audio_chunk") {
+        if (++c.chunks === 5) ws.send(JSON.stringify({ message_type: "partial_transcript", text: "Which one" }));
+      }
+    });
+  });
+  const hold = async (ms) => {
+    await page.waitForFunction(() => document.getElementById("btn-talk").dataset.state === "idle", null, { timeout: 8000 });
+    const tb = await page.locator("#btn-talk").boundingBox();
+    await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(ms);
+    await page.mouse.up();
+  };
+  await page.goto(`${BASE}/?code=test&checkms=1500&debug=1`);
   await page.click("#btn-start");
   await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
   check((await page.evaluate(() => window.__showme.S.engine)) === "claude", "not on the Claude engine");
@@ -403,28 +449,42 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
   await page.waitForSelector("#overlay .mark-arrow", { timeout: 3000 });
   await page.waitForTimeout(600);
   await shot(page, "claude-1-pointing");
-  // a spoken question: hold the button for 1.2 s (the fake mic), let go → a WAV to ElevenLabs → a turn
-  await page.waitForFunction(() => document.getElementById("btn-talk").dataset.state === "idle", null, { timeout: 8000 });
-  const tb = await page.locator("#btn-talk").boundingBox();
-  await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
-  await page.mouse.down();
-  await page.waitForTimeout(1200);
-  await page.mouse.up();
-  await page.waitForFunction(() => document.getElementById("step-count").textContent === "Step 2 of 2", null, { timeout: 12000 });
+  // a spoken question: hold the button for 1.2 s (the fake mic): streamed to realtime speech-to-text, the words
+  // ready on letting go → a turn
+  await hold(1200);
+  await page.waitForFunction(() => window.__showme.S.timings.turn?.how === "realtime", null, { timeout: 6000 });
+  // the checks (a close-up round the target) find it done → step 2
+  await page.waitForFunction(() => document.getElementById("step-count").textContent === "Step 2 of 2", null, { timeout: 15000 });
   await page.waitForSelector("#overlay .mark-circle", { timeout: 3000 });
   await page.waitForTimeout(500);
   await shot(page, "claude-2-next-step");
+  // a second question, with realtime unavailable: the clip goes to batch speech-to-text after letting go
+  await hold(1000);
+  await page.waitForFunction(() => window.__showme.S.timings.turn?.how === "batch" && window.__showme.S.timings.turn?.end, null, { timeout: 8000 });
   const responses = await page.evaluate(() => window.__showme.client.responses);
-  report.claude = { calls, responses };
+  const timings = await page.evaluate(() => window.__showme.S.timings);
+  const overlayText = await page.textContent("#debug");
+  report.claude = { calls, responses, timings };
   check(calls.turn[0].said === "How do I connect this to the TV?" && calls.turn[0].image > 1000 && calls.turn[0].w > 0, `first turn: ${JSON.stringify(calls.turn[0])}`);
-  check(calls.turn.every((t) => t.model === "claude-opus-5-5" && t.effort === "medium"), "the chosen model and effort weren't sent");
+  check(calls.turn.every((t) => t.model === "claude-opus-5-5" && t.effort === "medium"), `the chosen model and effort weren't sent: ${JSON.stringify(calls.turn.map((t) => [t.job, t.model, t.effort]))}`);
+  check(calls.turn.every((t) => t.tts === "21m00Tcm4TlvDq8ikWAM"), "the turns didn't ask for the ElevenLabs voice");
+  check(calls.rt.length === 1 && calls.rt[0].chunks > 10 && calls.rt[0].commits === 1 && /token=single-use/.test(calls.rt[0].url) && /commit_strategy=manual/.test(calls.rt[0].url), `realtime: ${JSON.stringify(calls.rt)}`);
+  check(calls.turn.some((t) => t.said === "Which one is it?" && t.steps === 2), "the realtime words didn't reach Claude with the steps");
   check(calls.listen.length === 1 && calls.listen[0].type === "audio/wav" && calls.listen[0].bytes > 16000, `listen: ${JSON.stringify(calls.listen)}`);
-  check(calls.turn.some((t) => t.said === "Which one is it?" && t.steps === 2), "the spoken question didn't reach Claude with the steps");
+  check(calls.turn.some((t) => t.said === "What now?"), "the batch words didn't reach Claude");
+  check(calls.ping >= 2, `the connection wasn't warmed on press: ${calls.ping}`);
   check(calls.check >= 2, `checks: ${calls.check}`);
   check(calls.turn.some((t) => t.said.startsWith("[phone] next: Step 1 is done") && t.current === 1), "no turn after the step was done");
-  check(calls.checkBodies?.[0]?.mistakes?.[0] === "the plug is in the USB-C port" && calls.checkBodies[0].target === "HDMI port", `the check didn't get the step's mistakes and target: ${JSON.stringify(calls.checkBodies?.[0])}`);
-  check(calls.say.some((x) => x.text === "Plug the HDMI cable into this port." && x.voice === "21m00Tcm4TlvDq8ikWAM"), `say: ${JSON.stringify(calls.say)}`);
+  const cb = calls.checkBodies?.[0];
+  check(cb?.mistakes?.[0] === "the plug is in the USB-C port" && cb.target === "HDMI port", `the check didn't get the step's mistakes and target: ${JSON.stringify(cb)}`);
+  check(cb?.model === "claude-sonnet-5-5" && cb.w === 384 && cb.h === 384 && cb.thumb > 500, `the check wasn't a close-up with a thumbnail on its own model: ${JSON.stringify(cb)}`);
+  check(calls.say.every((x) => x.format === "pcm"), "speech wasn't asked for as PCM");
+  check(["Nice!", "Not quite.", "Next step."].every((t) => calls.say.some((x) => x.text === t)), `the quick clips weren't made: ${JSON.stringify(calls.say.map((x) => x.text))}`);
+  check(!calls.say.some((x) => x.text === "Plug the HDMI cable into this port."), "words that came with their audio were spoken again");
+  check(calls.say.some((x) => x.text === "It's the port on the side." && x.voice === "21m00Tcm4TlvDq8ikWAM"), `say: ${JSON.stringify(calls.say)}`);
   check(responses.some((r) => r.name === "point_at" && r.response.ok && r.response.frame_id > 0), "point_at wasn't placed on a frame");
+  check(timings.turn.release > 0 && timings.turn.firstWord >= timings.turn.sent && timings.check?.cropped, `timings: ${JSON.stringify(timings)}`);
+  check(/1st word/.test(overlayText) && /capture→verdict/.test(overlayText), `the debug overlay doesn't show the timings: ${overlayText}`);
   await context.close();
 });
 

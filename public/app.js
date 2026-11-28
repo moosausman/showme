@@ -3,7 +3,7 @@
 //
 // Phases: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; ended; error.
 import { Buddy } from "./buddy.js";
-import { FrameGrabber, onEveryFrame, openCamera, openMic } from "./camera.js";
+import { checkShot, FrameGrabber, onEveryFrame, openCamera, openMic } from "./camera.js";
 import { Sound } from "./audio.js";
 import { normAnswer, normLiveSteps, normMarks } from "./lib/norm.js";
 import { LiveClient } from "./live.js";
@@ -12,7 +12,7 @@ import { MockLive } from "./mock-live.js";
 import { canListen, hush, Listener, say, sayAndWait } from "./speech.js";
 import { ClaudeLive } from "./claude-live.js";
 import { Tracker } from "./tracker.js";
-import { CLAUDE_MODELS, claudeChoice, EFFORTS, effectiveLang, isModelName, LANGUAGES, loadSettings, saveSettings, VOICES } from "./settings.js";
+import { CLAUDE_MODELS, claudeChoice, EFFORTS, effectiveLang, isModelName, JOBS, LANGUAGES, loadSettings, saveSettings, VOICES } from "./settings.js";
 import { ago, clearTasks, deleteTask, getTask, listTasks, newTaskId, saveTask } from "./history.js";
 import { renderCard as renderShareCard, shareFile, toBlob } from "./sharecard.js";
 import { canRecord, clipName, Recorder } from "./recorder.js";
@@ -29,6 +29,9 @@ const FRAME_MS = 1000; // one frame a second to the model (its limit)
 const IDLE_PAUSE_MS = 20000; // no task and nobody talking: stop sending frames
 const CODE_KEY = "showme:code";
 const LOST_CONF = 0.42;
+// when to check the open step (Claude): something changed round the target, then it's held still this long; again
+// soon after an unsure "done"; and now and then anyway (in case the tracker missed it)
+const CHECK = { change: 14, moving: 12, still: 5, settleMs: 600, confirmMs: 1200, backupMs: Number(params.get("checkms")) || 6000, backupNoMarkMs: 3000, gapMs: 900 };
 
 const app = $("app");
 const video = $("video");
@@ -64,6 +67,7 @@ const S = {
   fixes: 0, // mistakes caught and fixed in this task
   recap: "",
   lastUser: "", // what the user said last (a task's question)
+  timings: {}, // the last turn's and the last check's, for ?debug=1
   settings: loadSettings(),
 };
 
@@ -387,6 +391,15 @@ function targetHidden(frameId) {
   return m.state === "lost";
 }
 
+/** The same, for a frame by the tracker's ref (a check's close-up) */
+function targetHiddenAt(ref) {
+  const m = currentMark();
+  if (!m) return false;
+  if (m.state === "off") return true;
+  if (m.anchor) return (tracker.confAt(m.anchor, ref) ?? 1) < LOST_CONF;
+  return m.state === "lost";
+}
+
 /** Say something to the user: Gemini says it in its own voice (asked to); otherwise showme's voice, with a caption */
 function tell(text, note = "say") {
   if (!text) return;
@@ -404,17 +417,21 @@ function onCheck(v) {
   if (v.step && Number(v.step) !== S.current + 1) return { action: "none", why: "another step" };
   const now = performance.now();
   S.judge ||= newJudge(now);
-  const hidden = targetHidden(v.frame);
+  const hidden = v.ref ? targetHiddenAt(v.ref) : targetHidden(v.frame);
   const fixesBefore = S.judge.fixes;
   const d = judge(S.judge, v, { now, frame: v.frame ?? null, hidden });
   S.lastVerdict = { ...cleanVerdict(v), action: d.action, hidden, ms: v.ms, at: now };
   if (S.judge.fixes > fixesBefore) S.fixes++;
   if (DEBUG) console.log("check", S.lastVerdict);
+  // (a "done" it wasn't sure of: look again soon)
+  if (d.action === "wait" && v.status === "done" && S.watch) S.watch.confirmAt = now + CHECK.confirmMs;
   const n = S.current + 1;
   if (d.action === "advance") {
     celebrate();
     goToStep(S.current + 1);
+    if (S.engine === "claude") playClip("nice");
     if (S.done) finishTask();
+    else if (S.engine === "claude") client?.sendText(`[phone] next: Step ${n} is done (the phone already said "nice"). Say step ${n + 1} in one short sentence and call point_at for it.`);
     else client?.sendText(`[phone] next: Step ${n} is done. Say a quick "nice" and step ${n + 1} in one short sentence, and call point_at for it.`);
   } else if (d.action === "wrong") {
     S.wrong = d.text;
@@ -430,6 +447,7 @@ function onCheck(v) {
     }
     if (S.engine === "gemini") client?.sendText(`[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Tell them exactly that in one short sentence and call point_at for the right target again.`);
     else {
+      if (S.engine === "claude") playClip("wrong");
       tell(d.text);
       client?.sendText(`[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Call point_at for the right target again. Say nothing.`);
     }
@@ -488,16 +506,47 @@ function liveEngine() {
 
 /** Say something: with ElevenLabs where the server has it (and it's chosen), else with the phone's own voice.
  *  Resolves when it's been said. */
+/** Whether showme speaks with ElevenLabs (the server has a key, and it's chosen) */
+const usesEleven = () => !!S.server?.elevenlabs && S.settings.voiceOut !== "device" && !MOCK;
+
+/** ElevenLabs speech as raw PCM, each piece played as it arrives; resolves with the bytes once all have arrived */
+async function streamSpeech(text) {
+  const res = await fetch("/api/say", { method: "POST", headers: { "content-type": "application/json", "x-access-code": code() || S.code || "" }, body: JSON.stringify({ text, voice: S.settings.elVoice, format: "pcm" }) });
+  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+  const reader = res.body.getReader();
+  const all = [];
+  let carry = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    let bytes = value;
+    if (carry) {
+      bytes = new Uint8Array([...carry, ...value]);
+      carry = null;
+    }
+    if (bytes.length % 2) {
+      carry = bytes.slice(-1);
+      bytes = bytes.slice(0, -1);
+    }
+    if (!bytes.length) continue;
+    all.push(bytes);
+    if (!stopSpeaking.at || stopSpeaking.at < S.sayingSince) sound.playPcm(bytes, 24000);
+  }
+  return all;
+}
+
+/** Say something: with ElevenLabs where the server has it (and it's chosen), else with the phone's own voice.
+ *  Resolves when it's been said. */
 async function speakText(text) {
   if (!text) return;
   const { lang } = effectiveLang(S.settings);
   S.saying = true;
+  S.sayingSince = performance.now();
   try {
-    if (S.server?.elevenlabs && S.settings.voiceOut !== "device" && !MOCK) {
+    if (usesEleven()) {
       try {
-        const res = await fetch("/api/say", { method: "POST", headers: { "content-type": "application/json", "x-access-code": code() || S.code || "" }, body: JSON.stringify({ text, voice: S.settings.elVoice }) });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        await sound.playEncoded(await res.arrayBuffer());
+        await streamSpeech(text);
+        while (sound.playing) await new Promise((r) => setTimeout(r, 80));
         return;
       } catch (err) {
         console.warn("ElevenLabs voice failed, using the phone's:", err.message);
@@ -508,7 +557,30 @@ async function speakText(text) {
     S.saying = false;
   }
 }
+
+// Short clips made once a session ("nice!", "not quite", "next step"), played the moment they're needed while the
+// full sentence is still on its way
+const CLIPS = { nice: "Nice!", wrong: "Not quite.", next: "Next step." };
+async function prepareClips() {
+  S.clips = {};
+  if (!usesEleven()) return;
+  for (const [k, text] of Object.entries(CLIPS)) {
+    try {
+      const res = await fetch("/api/say", { method: "POST", headers: { "content-type": "application/json", "x-access-code": code() || S.code || "" }, body: JSON.stringify({ text, voice: S.settings.elVoice, format: "pcm" }) });
+      if (res.ok) S.clips[k] = new Uint8Array(await res.arrayBuffer());
+    } catch {
+      /* the phone's voice, then */
+    }
+  }
+}
+function playClip(k) {
+  if (MOCK && params.get("speak") === "0") return;
+  const clip = S.clips?.[k];
+  if (clip && clip.length > 1) sound.playPcm(clip.length % 2 ? clip.slice(0, -1) : clip, 24000);
+  else say(CLIPS[k], effectiveLang(S.settings).lang);
+}
 const stopSpeaking = () => {
+  stopSpeaking.at = performance.now();
   sound.flush();
   hush();
   S.saying = false;
@@ -525,10 +597,18 @@ async function startLive() {
   client = engine === "mock"
     ? new MockLive({ scriptUrl: safePath(params.get("script")) || (/^[a-z_]+$/.test(params.get("scenario") || "") ? `mock/scenario-${params.get("scenario")}.json` : "mock/live-script.json"), speak: params.get("speak") !== "0" })
     : engine === "claude"
-      ? new ClaudeLive({ api, apiRaw: api, speak: speakText, hush: stopSpeaking, state: () => ({ steps: S.steps, current: S.current, done: S.done, target: currentMark()?.label || "" }), lang: () => ({ ...effectiveLang(S.settings), ...claudeChoice(S.settings) }), ears })
+      ? new ClaudeLive({
+          api, apiRaw: api, stream: apiStream, speak: speakText, hush: stopSpeaking, playing: () => sound.playing,
+          state: () => ({ steps: S.steps, current: S.current, done: S.done, target: currentMark()?.label || "" }),
+          lang: () => effectiveLang(S.settings),
+          choice: (job) => claudeChoice(S.settings, job),
+          tts: () => (usesEleven() ? S.settings.elVoice : null),
+          ears,
+        })
       : new LiveClient({ getToken });
   const c = client;
   c.addEventListener("busy", (e) => client === c && (S.thinking = e.detail.on));
+  c.addEventListener("timing", (e) => client === c && (S.timings[e.detail.kind] = e.detail));
   c.addEventListener("check", (e) => client === c && onCheck(e.detail));
   c.addEventListener("open", (e) => {
     if (client !== c) return;
@@ -542,6 +622,7 @@ async function startLive() {
       const list = S.steps.map((s, i) => `${i + 1}. ${s.text} (done when: ${s.done_when})`).join(" ");
       c.sendText(`[phone] Continuing a task from a previous session. Steps: ${list} We're on step ${S.current + 1}. Call point_at for it when you can see it. Don't call set_steps again unless the user asks for something new.`);
     }
+    if (!e.detail.resumed && engine === "claude") prepareClips();
     // the session's time limit runs from its start (a resumed connection doesn't restart it)
     if (!e.detail.resumed) {
       clearTimeout(S.sessionTimer);
@@ -550,9 +631,13 @@ async function startLive() {
   });
   c.addEventListener("audio", (e) => {
     if (client !== c) return;
-    sound.play(e.detail.data, e.detail.rate);
+    const startsIn = sound.play(e.detail.data, e.detail.rate);
+    // (when the first of a turn's audio will actually be heard, for the timings)
+    if (c.timeline && !c.timeline.playStart) c.timeline.playStart = performance.now() + startsIn * 1000;
     if (S.awaitingReply && S.speechEndAt) {
       const ms = performance.now() - S.speechEndAt;
+      // (Gemini Live: release → its first audio, for ?debug=1)
+      if (S.engine === "gemini") S.timings.turn = { job: "live", model: "gemini live", how: "gemini", release: S.speechEndAt, firstAudio: performance.now(), playStart: performance.now() + startsIn * 1000 };
       S.awaitingReply = false;
       S.slowReplies = ms > 3000 ? S.slowReplies + 1 : 0;
       if (S.slowReplies >= 3 && !MOCK) fallBack("Live replies are slow here, so it switched to snapshot mode.");
@@ -689,6 +774,7 @@ function pressTalk(e) {
   $("btn-talk").classList.add("down");
   if (e?.pointerId != null) $("btn-talk").setPointerCapture?.(e.pointerId);
   S.forceFrame = true;
+  if (S.engine === "claude" && !MOCK) fetch("/api/ping", { method: "POST", headers: { "x-access-code": code() || S.code || "" } }).catch(() => {});
   talk.press();
 }
 function releaseTalk(e) {
@@ -739,6 +825,7 @@ function onFrame() {
   if (S.trackMs < 24 || S.frameNo % 2 === 0) tracker.process(video, vw, vh);
   if (S.mode !== "live" || S.phase !== "live" || !client?.ready) return;
   const now = performance.now();
+  if (S.engine === "claude") maybeCheck(vw, vh, now);
   if (framesPaused() && !S.forceFrame) return;
   if (now - S.lastFrameAt < FRAME_MS && !S.forceFrame) return;
   S.forceFrame = false;
@@ -746,6 +833,49 @@ function onFrame() {
   const frame = grabber.grab(video, vw, vh, tracker.ref());
   const c = client;
   grabber.jpeg().then((b64) => c === client && c.sendFrame(b64, frame));
+}
+
+/** Claude live: whether to check the open step now, and if so a close-up round its target and a thumbnail of the
+ *  frame. Watches the tracker's patch round the target: a change there (or a hand moving there), then still for
+ *  CHECK.settleMs → "settled". A slower backup timer catches what the tracker missed. */
+function maybeCheck(vw, vh, now) {
+  if (!S.steps.length || S.done || client.checking || client.busy || talk.active) return;
+  const w = (S.watch ||= { since: now, changed: false, stillSince: 0, last: now, confirmAt: 0 });
+  if (w.step !== S.current) Object.assign(w, { step: S.current, since: now, changed: false, stillSince: 0, last: now, confirmAt: 0 });
+  if (now - w.last < CHECK.gapMs) return;
+  const m = currentMark();
+  const act = m?.anchor ? tracker.activity(m.anchor) : null;
+  let reason = "";
+  if (act) {
+    if (act.change > CHECK.change || act.motion > CHECK.moving || act.suspect) w.changed = true;
+    if (act.motion > CHECK.still) w.stillSince = 0;
+    else w.stillSince ||= now;
+    if (w.changed && w.stillSince && now - w.stillSince >= CHECK.settleMs) reason = "settled";
+  }
+  if (!reason && w.confirmAt && now >= w.confirmAt) reason = "confirm";
+  if (!reason && now - w.last >= (act ? CHECK.backupMs : CHECK.backupNoMarkMs)) reason = "timer";
+  if (!reason) return;
+  w.last = now;
+  w.changed = false;
+  w.confirmAt = 0;
+  const shot = targetShot(m, vw, vh);
+  const ref = tracker.ref();
+  const c = client;
+  const capturedAt = performance.now();
+  Promise.all([shot.image, shot.thumb]).then(([image, thumb]) => {
+    if (c !== client) return;
+    c.checkStep({ b64: image, thumb, w: shot.w, h: shot.h, ref, id: `c${capturedAt.toFixed(0)}`, capturedAt }, reason).then((ok) => ok && m?.anchor && tracker.markRef(m.anchor));
+  });
+}
+
+/** A close-up round the open step's target (about three times its size, a quarter to 60% of the frame's short
+ *  side), or the middle of the frame when there's no mark; with a thumbnail of the whole frame */
+function targetShot(m, vw, vh) {
+  const short = Math.min(vw, vh);
+  const a = m?.anchor ? tracker.get(m.anchor) : null;
+  if (!a || !a.visible) return checkShot(video, vw, vh, vw / 2, vh / 2, short * 0.6);
+  const size = Math.max(m.spec.w || 0.07, m.spec.h || 0.07) * Math.max(vw, vh) * (a.scale || 1);
+  return checkShot(video, vw, vh, a.u * vw, a.v * vh, Math.min(short * 0.6, Math.max(short * 0.25, size * 3)));
 }
 
 function endLive(message) {
@@ -816,7 +946,7 @@ async function ask(question) {
     } else {
       answer = await api("/api/ask", {
         method: "POST",
-        body: JSON.stringify({ image, width: shot.w, height: shot.h, question, history: S.history, ...effectiveLang(S.settings), ...claudeChoice(S.settings), provider: params.get("provider") || undefined }),
+        body: JSON.stringify({ image, width: shot.w, height: shot.h, question, history: S.history, ...effectiveLang(S.settings), ...claudeChoice(S.settings, "snapshot"), provider: params.get("provider") || undefined }),
       });
     }
     showAnswer(answer, question);
@@ -931,6 +1061,21 @@ async function api(path, opts = {}) {
     throw Object.assign(new Error(data?.message || data?.error || `HTTP ${res.status}`), { status: res.status, code: data?.error, retryAfter: data?.retryAfter });
   }
   return data;
+}
+
+/** A streamed request (newline-delimited JSON): the Response, once its headers are in */
+async function apiStream(path, body) {
+  let res;
+  try {
+    res = await fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-access-code": code() || S.code || "" }, body: JSON.stringify(body) });
+  } catch {
+    throw Object.assign(new Error(navigator.onLine ? "Couldn't reach the server." : "You're offline."), { status: 0 });
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw Object.assign(new Error(data?.message || data?.error || `HTTP ${res.status}`), { status: res.status });
+  }
+  return res;
 }
 
 function codeRejected() {
@@ -1217,31 +1362,38 @@ const h = (tag, props = {}, ...kids) => {
   return n;
 };
 
-/** Settings: which Claude model, and how hard it thinks */
+/** Settings: a Claude model for each job, how hard planning thinks, and "deep" */
 function claudeFields(st, select, changed) {
-  const known = CLAUDE_MODELS.some(([v]) => v && v !== "custom" && v === st.claudeModel);
-  const current = !st.claudeModel ? "" : known ? st.claudeModel : "custom";
-  const custom = h("input", {
-    id: "set-model-custom", type: "text", placeholder: "claude-…", value: known ? "" : st.claudeModel, autocapitalize: "off", spellcheck: "false",
-    on: { change: (e) => {
-      const v = e.target.value.trim();
-      if (!v || isModelName(v)) changed({ claudeModel: v }, "The model changes with the next thing you ask.");
-      else toast("That doesn't look like a Claude model name (claude-…).");
-    } },
-  });
-  const customRow = h("span", { class: "custom-model", ...(current === "custom" ? {} : { hidden: true }) }, custom);
-  const def = S.server?.claudeModel ? ` (${S.server.claudeModel}, effort ${S.server.claudeEffort})` : "";
-  return h("div", {},
-    h("label", { class: "field" }, "Claude model",
-      select("set-model", CLAUDE_MODELS.map(([v, l]) => [v, v === "" ? l + def : l]), current, (v) => {
+  const jobs = S.server?.jobs || {};
+  const modelRow = ([key, label, fallback]) => {
+    const job = { planModel: "plan", checkModel: "check", pointModel: "point", snapshotModel: "snapshot" }[key];
+    const known = CLAUDE_MODELS.some(([v]) => v && v !== "custom" && v === st[key]);
+    const current = !st[key] ? "" : known ? st[key] : "custom";
+    const custom = h("input", {
+      type: "text", placeholder: "claude-…", value: known ? "" : st[key], autocapitalize: "off", spellcheck: "false",
+      on: { change: (e) => {
+        const v = e.target.value.trim();
+        if (!v || isModelName(v)) changed({ [key]: v });
+        else toast("That doesn't look like a Claude model name (claude-…).");
+      } },
+    });
+    const customRow = h("span", { class: "custom-model", ...(current === "custom" ? {} : { hidden: true }) }, custom);
+    const def = jobs[job]?.model || fallback;
+    return h("label", { class: "field" }, label,
+      select(`set-${key}`, CLAUDE_MODELS.map(([v, l]) => [v, v === "" ? `${l}: ${def}` : l]), current, (v) => {
         customRow.hidden = v !== "custom";
         if (v === "custom") return custom.focus();
-        changed({ claudeModel: v }, "The model changes with the next thing you ask.");
+        changed({ [key]: v });
       }),
-      customRow),
-    h("label", { class: "field" }, "Claude effort",
-      select("set-effort", EFFORTS, st.claudeEffort, (v) => changed({ claudeEffort: v })),
-      h("small", {}, "How hard Claude thinks before it answers. Higher is more careful but slower; live mode feels best on low. The \u201cis it done?\u201d check always runs on low.")));
+      customRow);
+  };
+  return h("div", {},
+    ...JOBS.map(modelRow),
+    h("label", { class: "field" }, "Planning effort",
+      select("set-effort", EFFORTS, st.planEffort, (v) => changed({ planEffort: v })),
+      h("small", {}, "How hard Claude thinks before it answers. Low feels best live; checks always run without extended thinking.")),
+    h("label", { class: "field" }, "Deep mode",
+      select("set-deep", [["off", "Off: quick answers"], ["on", "On: plans with Opus at high effort (slower)"]], st.deep ? "on" : "off", (v) => changed({ deep: v === "on" }))));
 }
 
 async function settingsSheet() {
@@ -1262,7 +1414,7 @@ async function settingsSheet() {
         select("set-talk", [["hold", "Hold the button while you talk"], ["tap", "Tap to start (stops when you pause)"]], st.talk, (v) => changed({ talk: v })),
         h("small", {}, "The mic is only on while you talk; the phone's mic light shows it.")),
       h("label", { class: "field" }, "Live mode runs on", select("set-engine", [["claude", "Claude"], ["gemini", "Gemini Live"]], st.engine, (v) => changed({ engine: v }, "This starts with the next session.")),
-        h("small", {}, "Claude answers each thing you say, and checks every few seconds whether you've done the step. Gemini Live talks back instantly, but needs a Gemini key on the server.")),
+        h("small", {}, "Claude answers each thing you say, and checks the step when it sees you do something. Gemini Live talks back instantly, but needs a Gemini key on the server.")),
       claudeFields(st, select, changed),
       h("label", { class: "field" }, "Voice (Claude and snapshot answers)",
         select("set-voiceout", [...(S.server?.elevenlabs ? (S.server.elevenVoices || []).map((v) => [`el:${v.id}`, `ElevenLabs · ${v.name}`]) : []), ["device", "This phone's own voice"]],
@@ -1545,6 +1697,28 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && stream) keepAwake(true);
 });
 
+/** The last turn's and check's timings, for ?debug=1: each stage in ms from letting go of the button (or, for a
+ *  note from the phone, from sending it), and the server's own (from receiving the request) */
+function timingText() {
+  const t = S.timings.turn, c = S.timings.check;
+  const out = [];
+  if (t) {
+    const zero = t.release ?? t.sent;
+    const ms = (v) => (v == null ? "–" : Math.round(v - zero));
+    out.push(`turn (${t.job || "plan"}, ${t.model || "?"}, heard ${t.how || "-"})`);
+    if (t.press != null && t.release != null) out.push(`  held ${Math.round(t.release - t.press)}`);
+    out.push(`  heard ${ms(t.heard)} sent ${ms(t.sent)} 1st byte ${ms(t.firstByte)} 1st word ${ms(t.firstWord)}`);
+    out.push(`  say ${ms(t.say)} 1st audio ${ms(t.firstAudio)} PLAY ${ms(t.playStart ?? t.firstAudio)} actions ${ms(t.actions)} end ${ms(t.end)}`);
+    if (t.server) out.push(`  server: ${Object.entries(t.server).map(([k, v]) => `${k} ${Math.round(v)}`).join(" ")}`);
+    if (t.frameAge != null) out.push(`  frame age ${Math.round(t.frameAge)}`);
+  }
+  if (c) {
+    out.push(`check (${c.reason || "-"}, ${c.model || "?"}${c.cropped ? ", close-up" : ""}): ${c.status}`);
+    out.push(`  capture→verdict ${c.capture != null ? Math.round(c.verdict - c.capture) : "–"}  request ${Math.round(c.verdict - c.sent)}`);
+  }
+  return out.length ? `\n${out.join("\n")}` : "";
+}
+
 // the draw loop: marks follow the tracker, the buddy follows the marks
 // (in AR the page's own animation frames can stop while the AR session runs, so its frames draw too)
 let lastDraw = 0;
@@ -1558,7 +1732,7 @@ function drawOnce(now) {
   if (DEBUG) {
     const t = tracker.stats;
     const head = S.ar ? `AR ${S.ar.tracking ? "tracking" : "lost"} · pins ${S.ar.pins.size} · ${JSON.stringify(S.ar.features)}` : `pts ${t.points} good ${t.good} in ${t.inliers} q ${(t.quality || 0).toFixed(2)} ${(t.ms || 0).toFixed(1)}ms fails ${t.fails}`;
-    $("debug").textContent = `${head}\n` + marks.marks.map((m) => `#${m.id} ${m.kind} ${m.state} c${m.conf.toFixed(2)} ${m.pin ? m.pinState : `loc${tracker.anchors.get(m.anchor)?.local ?? "-"}`}`).join("\n");
+    $("debug").textContent = `${head}\n` + marks.marks.map((m) => `#${m.id} ${m.kind} ${m.state} c${m.conf.toFixed(2)} ${m.pin ? m.pinState : `loc${tracker.anchors.get(m.anchor)?.local ?? "-"}`}`).join("\n") + timingText();
   }
 }
 function draw(now) {

@@ -125,6 +125,7 @@ export class Tracker {
       }
       // marks: the scene's motion, or their own patch's when it agrees
       this._moveAnchors(H, quality);
+      this._patches();
       // keep the points that survived
       let n = 0;
       for (let i = 0; i < this.count; i++) {
@@ -307,6 +308,51 @@ export class Tracker {
       a.history.push({ tick: this.tick + 1, conf: inFrame ? a.conf : Math.min(a.conf, 0.3) });
       if (a.history.length > HISTORY) a.history.shift();
     }
+  }
+
+  /** A 12 × 12 sample of the picture round each mark (its size following the mark's): `motion` is how much it differs
+   *  from the last frame's (a hand moving there), `change` how much from the one kept at the last check (something
+   *  there is different now). Both are mean differences in grey levels (0–255), smoothed a little. */
+  _patches() {
+    const g = this.latest?.data;
+    if (!g) return;
+    const N = 12;
+    for (const a of this.anchors.values()) {
+      if (a.lost) continue;
+      const R = Math.max(10, Math.min(this.tw * 0.12, this.tw * 0.05 * (a.scale || 1)));
+      const cur = new Uint8Array(N * N);
+      let k = 0;
+      for (let j = 0; j < N; j++) {
+        const y = Math.round(a.y + ((j + 0.5) / N - 0.5) * 2 * R);
+        for (let i = 0; i < N; i++, k++) {
+          const x = Math.round(a.x + ((i + 0.5) / N - 0.5) * 2 * R);
+          cur[k] = x >= 0 && y >= 0 && x < this.tw && y < this.th ? g[y * this.tw + x] : 0;
+        }
+      }
+      const diff = (p) => {
+        if (!p) return 0;
+        let d = 0;
+        for (let i = 0; i < cur.length; i++) d += Math.abs(cur[i] - p[i]);
+        return d / cur.length;
+      };
+      a.motion = (a.motion ?? 0) * 0.5 + diff(a.patch) * 0.5;
+      if (!a.refPatch) a.refPatch = cur;
+      a.change = diff(a.refPatch);
+      a.patch = cur;
+    }
+  }
+
+  /** How a mark's patch is doing: { motion, change, suspect, conf } (see _patches) */
+  activity(id) {
+    const a = this.anchors.get(id);
+    if (!a || a.lost) return null;
+    return { motion: a.motion ?? 0, change: a.change ?? 0, suspect: a.suspect > 0, conf: a.conf };
+  }
+
+  /** Keep a mark's patch as it is now, to compare later ones with (called when its step is checked) */
+  markRef(id) {
+    const a = this.anchors.get(id);
+    if (a?.patch) a.refPatch = a.patch;
   }
 
   _dropLocal(a) {

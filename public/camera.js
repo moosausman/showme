@@ -156,3 +156,22 @@ export function base64ToBytes(b64) {
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
   return out;
 }
+
+/** For a step check: a close-up round the target (side `side` px of the video, centred on (cx, cy) in video pixels,
+ *  kept inside the frame) drawn at `out` px, and a small picture of the whole frame (`thumbSide` px on its long side) */
+const cropCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+const thumbCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+export function checkShot(video, vw, vh, cx, cy, side, out = 384, thumbSide = 256) {
+  side = Math.round(Math.min(side, vw, vh));
+  const x0 = Math.round(Math.min(Math.max(0, cx - side / 2), vw - side));
+  const y0 = Math.round(Math.min(Math.max(0, cy - side / 2), vh - side));
+  cropCanvas.width = out;
+  cropCanvas.height = out;
+  cropCanvas.getContext("2d").drawImage(video, x0, y0, side, side, 0, 0, out, out);
+  const k = thumbSide / Math.max(vw, vh);
+  thumbCanvas.width = Math.round(vw * k);
+  thumbCanvas.height = Math.round(vh * k);
+  thumbCanvas.getContext("2d").drawImage(video, 0, 0, thumbCanvas.width, thumbCanvas.height);
+  const jpeg = (c, q) => new Promise((r) => c.toBlob(r, "image/jpeg", q)).then((b) => (b ? blobToBase64(b) : c.toDataURL("image/jpeg", q).split(",")[1]));
+  return { w: out, h: out, crop: { x0, y0, side }, image: jpeg(cropCanvas, 0.8), thumb: jpeg(thumbCanvas, 0.7) };
+}

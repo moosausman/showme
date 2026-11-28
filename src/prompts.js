@@ -400,3 +400,35 @@ Answer with JSON:
 - "confidence": how sure you are, 0 to 1.
 Be strict: a plug that's near the port, half in or at an angle is "not_yet", not "done".`;
 }
+
+// ------------------------------------------------------------------ Claude live, streamed: speak first
+
+/** The same job as CLAUDE_LIVE_SYSTEM, answered in an order that lets the phone start talking at once: the spoken
+ *  words first, between <say> tags, then everything else as JSON between <json> tags */
+export const CLAUDE_STREAM_SYSTEM = CLAUDE_LIVE_SYSTEM.replace(
+  /Answer with one JSON object:\n- "say": what to say now \(may be "" when a \[phone\] note needs no words\)\./,
+  `Answer in exactly this order, nothing else:
+<say>what to say now, spoken aloud (may be empty when a [phone] note needs no words)</say>
+<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false}</json>
+Write the <say> part first and quickly: it's spoken while you write the rest. The JSON has these fields:`,
+) + `
+
+The JSON's shape, exactly:
+{"steps": [{"text": "...", "done_when": "...", "common_mistakes": ["..."]}],
+ "point": {"step": 1, "marks": [{"kind": "arrow", "label": "...", "point": [x, y], "box": []}]},
+ "step_done": 0, "need_view": "", "caution": "", "clear_marks": false}`;
+
+/** The check, split so the fixed part can be cached and the per-step part is tiny */
+export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera. You get a small picture of the whole frame and
+a close-up around the target (or just the frame). Answer with JSON:
+- "status": "done" only if the done_when is clearly and fully visible; "wrong" if they've made a mistake (a listed one
+  or any other you can see); "not_yet" if it isn't done and nothing's wrong; "cant_see" if the part that matters is
+  hidden (a hand over it, out of view, too blurry or dark).
+- "what_is_off": for "wrong", exactly what's off and what's right, in one short sentence you'd say to them ("that's
+  the USB-C port; HDMI is the wider one to the left"); for "cant_see", what to show you; otherwise "".
+- "confidence": 0 to 1.
+Be strict: a plug near the port, half in or at an angle is "not_yet", not "done".`;
+
+export function checkUserText({ text, done_when, common_mistakes = [], target = "" }) {
+  return `Step: "${text}"${target ? ` (target: ${target})` : ""}. Done when: ${done_when}.${common_mistakes.length ? ` Common mistakes: ${common_mistakes.join("; ")}.` : ""}`;
+}

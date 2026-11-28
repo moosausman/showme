@@ -6,8 +6,9 @@
 //
 // The API keys never leave the Worker. Every /api route needs the access code (X-Access-Code) and is rate limited.
 import { LIVE_VOICES, liveSetup } from "./prompts.js";
-import { claudeCheck, claudeTurn, PROVIDERS, ProviderError } from "./providers.js";
-import { ELEVEN_VOICES, elevenListen, elevenSay, VoiceError } from "./voice.js";
+import { claudeCheck, claudeTurn, claudeTurnStream, PROVIDERS, ProviderError } from "./providers.js";
+import { ELEVEN_VOICES, elevenListen, elevenSay, elevenSttToken, VoiceError } from "./voice.js";
+import { JOB_DEFAULTS, modelFor } from "./models.js";
 
 const MAX_IMAGE_BYTES = 1.5 * 1024 * 1024;
 const LIMITS = {
@@ -19,6 +20,8 @@ const LIMITS = {
   check: { max: 400, windowMs: 10 * 60 * 1000 },
   say: { max: 300, windowMs: 10 * 60 * 1000 },
   listen: { max: 300, windowMs: 10 * 60 * 1000 },
+  stt: { max: 120, windowMs: 10 * 60 * 1000 },
+  ping: { max: 600, windowMs: 10 * 60 * 1000 },
 };
 
 const SECURITY_HEADERS = {
@@ -229,7 +232,19 @@ async function turn(request, env, deps) {
   const history = (Array.isArray(body.history) ? body.history : []).slice(-8)
     .filter((h) => h && typeof h.text === "string").map((h) => ({ who: h.who === "user" ? "user" : "you", text: h.text.slice(0, 400) }));
   const lang = typeof body.lang === "string" && LANG_RE.test(body.lang) ? body.lang : "";
-  const req = { ...f, ...claudeChoice(body), said: typeof body.said === "string" ? body.said.slice(0, 500) : "", steps, current: Math.max(0, Math.min(steps.length - 1, Math.round(Number(body.current)) || 0)), history, lang, strict: body.strict === true && !!lang };
+  const req = {
+    ...f,
+    ...claudeChoice(body),
+    job: body.job === "point" ? "point" : "plan",
+    deep: body.deep === true,
+    said: typeof body.said === "string" ? body.said.slice(0, 500) : "",
+    steps,
+    current: Math.max(0, Math.min(steps.length - 1, Math.round(Number(body.current)) || 0)),
+    history,
+    lang,
+    strict: body.strict === true && !!lang,
+  };
+  if (body.stream !== false) return turnStreamed(req, body, env, deps);
   const t0 = Date.now();
   try {
     const out = await (deps.claudeTurn || claudeTurn)(env, req, deps.claude);
@@ -237,6 +252,26 @@ async function turn(request, env, deps) {
   } catch (err) {
     return fail(err.status === 429 ? 429 : 502, "turn_failed", { message: String(err?.message || err).slice(0, 300) });
   }
+}
+
+/** The streamed turn: newline-delimited JSON events (claudeTurnStream), with ElevenLabs' audio in among them when
+ *  the phone asks for it (body.tts: {voice}) and the server has a key */
+function turnStreamed(req, body, env, deps) {
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const enc = new TextEncoder();
+  const write = (obj) => writer.write(enc.encode(`${JSON.stringify(obj)}\n`)).catch(() => {});
+  const tts = body.tts && env.ELEVENLABS_API_KEY ? { voice: typeof body.tts.voice === "string" ? body.tts.voice : "" } : null;
+  (async () => {
+    try {
+      await (deps.claudeTurnStream || claudeTurnStream)(env, req, { write, tts, fetchImpl: deps.fetch }, deps.claude);
+    } catch (err) {
+      await write({ t: "error", status: err.status === 429 ? 429 : err.status === 503 ? 503 : 502, message: String(err?.message || err).slice(0, 300) });
+    } finally {
+      writer.close().catch(() => {});
+    }
+  })();
+  return new Response(readable, { headers: { "content-type": "application/x-ndjson; charset=utf-8", ...SECURITY_HEADERS } });
 }
 
 /** POST /api/check: is the open step done in this frame? */
@@ -250,7 +285,8 @@ async function check(request, env, deps) {
   if (!step?.done_when) return fail(400, "no_step");
   try {
     const target = typeof body.target === "string" ? body.target.slice(0, 40) : "";
-    return json(await (deps.claudeCheck || claudeCheck)(env, { ...f, step: { ...step, target }, model: claudeChoice(body).model }, deps.claude));
+    const thumb = typeof body.thumb === "string" && /^[A-Za-z0-9+/=]+$/.test(body.thumb.slice(0, 2000)) && body.thumb.length < 400 * 1024 ? body.thumb : undefined;
+    return json(await (deps.claudeCheck || claudeCheck)(env, { ...f, thumb, step: { ...step, target }, model: claudeChoice(body).model }, deps.claude));
   } catch (err) {
     return fail(err.status === 429 ? 429 : 502, "check_failed", { message: String(err?.message || err).slice(0, 300) });
   }
@@ -263,10 +299,20 @@ async function say(request, env, deps) {
   const text = typeof body.text === "string" ? body.text.trim().slice(0, 600) : "";
   if (!text) return fail(400, "no_text");
   try {
-    const res = await elevenSay(env, { text, voice: body.voice }, deps.fetch);
-    return new Response(res.body, { headers: { "content-type": "audio/mpeg", ...SECURITY_HEADERS } });
+    const pcm = body.format === "pcm";
+    const res = await elevenSay(env, { text, voice: body.voice, format: pcm ? "pcm" : "mp3" }, deps.fetch);
+    return new Response(res.body, { headers: { "content-type": pcm ? "audio/pcm;rate=24000" : "audio/mpeg", ...SECURITY_HEADERS } });
   } catch (err) {
     return fail(err instanceof VoiceError ? err.status : 502, "say_failed", { message: String(err?.message || err).slice(0, 300) });
+  }
+}
+
+/** POST /api/stt-token: a single-use token for ElevenLabs' realtime speech-to-text (the phone streams to it directly) */
+async function sttToken(env, deps) {
+  try {
+    return json(await elevenSttToken(env, deps.fetch));
+  } catch (err) {
+    return fail(err instanceof VoiceError ? err.status : 502, "stt_token_failed", { message: String(err?.message || err).slice(0, 300) });
   }
 }
 
@@ -304,7 +350,7 @@ export function makeWorker(deps = {}) {
         if (env.ASSETS) return env.ASSETS.fetch(request);
         return new Response("Not found", { status: 404 });
       }
-      const route = { "/api/session": "session", "/api/live-token": "token", "/api/ask": "ask", "/api/turn": "turn", "/api/check": "check", "/api/say": "say", "/api/listen": "listen" }[url.pathname];
+      const route = { "/api/session": "session", "/api/live-token": "token", "/api/ask": "ask", "/api/turn": "turn", "/api/check": "check", "/api/say": "say", "/api/listen": "listen", "/api/stt-token": "stt", "/api/ping": "ping" }[url.pathname];
       if (!route) return fail(404, "not_found");
       const method = route === "session" ? "GET" : "POST";
       if (request.method !== method) return fail(405, "method_not_allowed", {}, { allow: method });
@@ -327,8 +373,9 @@ export function makeWorker(deps = {}) {
             sessionMs: sessionMinutes(env) * 60000,
             voices: LIVE_VOICES,
             elevenVoices: ELEVEN_VOICES.map(([id, name]) => ({ id, name })),
-            claudeModel: env.CLAUDE_MODEL || "claude-sonnet-5-5",
-            claudeEffort: env.CLAUDE_EFFORT || "low",
+            claudeModel: modelFor("plan", env).model,
+            claudeEffort: modelFor("plan", env).effort,
+            jobs: Object.fromEntries(Object.keys(JOB_DEFAULTS).map((job) => [job, modelFor(job, env)])),
           });
         }
         if (route === "token") return await liveToken(request, env, d.fetch);
@@ -336,6 +383,9 @@ export function makeWorker(deps = {}) {
         if (route === "check") return await check(request, env, d);
         if (route === "say") return await say(request, env, d);
         if (route === "listen") return await listen(request, env, d);
+        if (route === "stt") return await sttToken(env, d);
+        // (warms the connection the moment the talk button's pressed)
+        if (route === "ping") return json({ ok: true });
         return await ask(request, env, d);
       } catch (err) {
         return fail(500, "server_error", { message: String(err?.message || err).slice(0, 200) });

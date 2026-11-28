@@ -1,10 +1,11 @@
 // A local server without wrangler: the Worker (src/worker.js) on /api/*, public/ for everything else, and test/
 // under /__test/ (fake-camera truth, test scripts). Secrets come from .dev.vars or the environment.
 //
-//   node test/serve.mjs [--port 8787] [--fake-providers]
+//   node test/serve.mjs [--port 8787] [--fake-providers] [--fake-voice]
 //
 // --fake-providers answers /api/ask with public/mock/mock-response.json and /api/live-token with a fake token, so the
-// server routes, the access code and the rate limits can be tried with no API keys.
+// server routes, the access code and the rate limits can be tried with no API keys. --fake-voice (with it) adds
+// ElevenLabs stand-ins: silence for speech, fixed words for speech-to-text (to try the latency bench with no keys).
 import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
@@ -16,6 +17,7 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = process.argv.slice(2);
 const port = Number(args[args.indexOf("--port") + 1]) || Number(process.env.PORT) || 8787;
 const fake = args.includes("--fake-providers");
+const fakeVoice = fake && args.includes("--fake-voice");
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -87,6 +89,34 @@ if (fake) {
   // (Claude live stand-ins: a check that always says "not yet", a turn that says hello)
   deps.claudeCheck = async () => ({ status: "not_yet", what_is_off: "", confidence: 0.5 });
   deps.claudeTurn = async () => ({ say: "Hello from the stand-in.", actions: [] });
+  deps.claudeTurnStream = async (env, req, { write, tts }) => {
+    write({ t: "time", stage: "ttft", ms: 5 });
+    write({ t: "sayd", text: "Hello from the stand-in." });
+    write({ t: "say", text: "Hello from the stand-in." });
+    if (tts) write({ t: "audio", data: Buffer.alloc(4800).toString("base64"), rate: 24000 });
+    write({ t: "actions", actions: [] });
+    write({ t: "end", say: "Hello from the stand-in." });
+  };
+}
+if (fakeVoice) {
+  env.ELEVENLABS_API_KEY ||= "fake";
+  env.ANTHROPIC_API_KEY ||= "fake"; // (its calls are the stand-ins above)
+  const tokenFetch = deps.fetch;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  deps.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("/text-to-speech/")) {
+      await wait(60);
+      // (about a second of silence: PCM, or bytes standing in for an MP3)
+      return new Response(new Uint8Array(u.includes("pcm_") ? 48000 : 16000), { headers: { "content-type": u.includes("pcm_") ? "audio/pcm" : "audio/mpeg" } });
+    }
+    if (u.endsWith("/speech-to-text")) {
+      await wait(250);
+      return Response.json({ text: "How do I connect my laptop to this TV?", language_code: "eng" });
+    }
+    if (u.includes("/single-use-token/")) return Response.json({ token: "fake-single-use" });
+    return tokenFetch(url, opts);
+  };
 }
 const worker = makeWorker(deps);
 
@@ -106,6 +136,19 @@ const server = createServer(async (req, res) => {
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
       const request = new Request(url, { method: req.method, headers, body: req.method === "GET" || req.method === "HEAD" ? undefined : body });
       response = await worker.fetch(request, env);
+    }
+    const type = response.headers.get("content-type") || "";
+    if (response.ok && response.body && /ndjson|audio\/pcm|audio\/mpeg/.test(type)) {
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.flushHeaders?.();
+      const reader = response.body.getReader();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        res.write(Buffer.from(value));
+      }
+      res.end();
+      return;
     }
     const body = Buffer.from(await response.arrayBuffer());
     // API errors, in this window (with what the API said), so they can be seen and fixed

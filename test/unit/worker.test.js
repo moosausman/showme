@@ -238,7 +238,7 @@ test("claude(): structured output in pixels, normalised; a refusal or two bad an
     return { messages: { create }, beta: { messages: { create } } };
   };
   const good = { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ say: "ok", caution: "", need_view: "", steps: [{ text: "Press", done_when: "", marks: [{ kind: "circle", label: "Reset", point: [], box: [100, 100, 300, 200] }] }] }) }] };
-  const a = await claude({ CLAUDE_MODEL: "claude-sonnet-5-5" }, { image: IMG, width: 400, height: 400, question: "q" }, fake([good]));
+  const a = await claude({ CLAUDE_SNAPSHOT_MODEL: "claude-sonnet-5-5" }, { image: IMG, width: 400, height: 400, question: "q" }, fake([good]));
   assert.deepEqual(a.steps[0].marks[0], { kind: "circle", x: 0.5, y: 0.375, w: 0.5, h: 0.25, label: "Reset" });
   const p = calls[0];
   assert.equal(p.model, "claude-sonnet-5-5");
@@ -299,7 +299,7 @@ test("/api/turn and /api/check go to Claude with a cleaned request", async () =>
     claudeTurn: async (env, r) => ((got = r), { say: "hi", actions: [] }),
     claudeCheck: async (env, r) => ((got = r), { status: "wrong", what_is_off: "That's USB-C.", confidence: 0.9 }),
   });
-  const t = await w.fetch(req("/api/turn", { body: { image: IMG, width: 320, height: 640, said: "x".repeat(900), steps: [{ text: "s1", done_when: "d1" }, { bad: 1 }], current: 7, history: [{ who: "user", text: "q" }], lang: "fr-FR", strict: true } }), ENV);
+  const t = await w.fetch(req("/api/turn", { body: { stream: false, image: IMG, width: 320, height: 640, said: "x".repeat(900), steps: [{ text: "s1", done_when: "d1" }, { bad: 1 }], current: 7, history: [{ who: "user", text: "q" }], lang: "fr-FR", strict: true } }), ENV);
   assert.equal(t.status, 200);
   assert.equal((await t.json()).say, "hi");
   assert.equal(got.said.length, 500);
@@ -309,6 +309,7 @@ test("/api/turn and /api/check go to Claude with a cleaned request", async () =>
   const c = await w.fetch(req("/api/check", { body: { image: IMG, width: 320, height: 640, step: { text: "s1", done_when: "d1", common_mistakes: ["m1", 4] }, target: "HDMI port" } }), ENV);
   assert.deepEqual(await c.json(), { status: "wrong", what_is_off: "That's USB-C.", confidence: 0.9 });
   assert.deepEqual(got.step, { text: "s1", done_when: "d1", common_mistakes: ["m1"], target: "HDMI port" });
+  assert.equal(got.thumb, undefined);
   assert.equal((await w.fetch(req("/api/check", { body: { image: IMG, width: 320, height: 640, step: { text: "s1" } } }), ENV)).status, 400);
   assert.equal((await w.fetch(req("/api/turn", { body: { image: IMG, width: 0, height: 1 } }), ENV)).status, 400);
   assert.equal((await makeWorker().fetch(req("/api/turn", { body: { image: IMG, width: 1, height: 1 } }), { ...ENV, ANTHROPIC_API_KEY: "" })).status, 503);
@@ -373,9 +374,136 @@ test("claudeCheck: the step, its mistakes and target go in the prompt; the verdi
   const { claudeCheck } = await import("../../src/providers.js");
   const c = fakeClaude({ status: "wrong", what_is_off: "  That's the USB-C port.  ", confidence: 92 });
   const v = await claudeCheck({}, { image: IMG, width: 10, height: 10, step: { text: "Plug in HDMI", done_when: "the plug is in", common_mistakes: ["in the USB-C port"], target: "HDMI port" } }, c);
-  assert.deepEqual(v, { status: "wrong", what_is_off: "That's the USB-C port.", confidence: 0.92 });
+  assert.deepEqual({ ...v, usage: undefined }, { status: "wrong", what_is_off: "That's the USB-C port.", confidence: 0.92, model: "claude-haiku-5-5", usage: undefined });
   const text = c.calls[0].messages[0].content[1].text;
-  assert.match(text, /Plug in HDMI.*the target: HDMI port/);
-  assert.match(text, /- in the USB-C port/);
+  assert.match(text, /Plug in HDMI.*target: HDMI port/);
+  assert.match(text, /Common mistakes: in the USB-C port/);
+  // Haiku, no extended thinking, a short answer, the fixed part as a cached system prompt
+  assert.equal(c.calls[0].model, "claude-haiku-5-5");
+  assert.deepEqual(c.calls[0].thinking, { type: "disabled" });
+  assert.equal(c.calls[0].max_tokens, 300);
+  assert.equal(c.calls[0].system[0].cache_control.type, "ephemeral");
+  // a close-up and a thumbnail: the thumbnail first
+  const c2 = fakeClaude({ status: "done", what_is_off: "", confidence: 0.9 });
+  await claudeCheck({}, { image: "CROP", thumb: "THUMB", width: 10, height: 10, step: { text: "a", done_when: "b" } }, c2);
+  assert.deepEqual(c2.calls[0].messages[0].content.slice(0, 2).map((x) => x.source.data), ["THUMB", "CROP"]);
+  // Sonnet 5.5 turns thinking off its own way; Opus can't, so it's left out
+  const c3 = fakeClaude({ status: "done", what_is_off: "", confidence: 0.9 });
+  await claudeCheck({}, { image: IMG, width: 10, height: 10, step: { text: "a", done_when: "b" }, model: "claude-sonnet-5-5" }, c3);
+  assert.deepEqual(c3.calls[0].thinking, { type: "between_tools" });
+  const c4 = fakeClaude({ status: "done", what_is_off: "", confidence: 0.9 });
+  await claudeCheck({}, { image: IMG, width: 10, height: 10, step: { text: "a", done_when: "b" }, model: "claude-opus-5-5" }, c4);
+  assert.equal(c4.calls[0].thinking, undefined);
   assert.deepEqual(c.calls[0].output_config.format.schema.properties.status.enum, ["done", "wrong", "not_yet", "cant_see"]);
+});
+
+// ------------------------------------------------------------------ the streamed turn: speak first
+
+/** A stand-in Anthropic client whose create(stream: true) yields text in pieces, with a pause before the JSON */
+function streamingClaude(text, { pauseBeforeJson = 0 } = {}) {
+  const calls = [];
+  const create = async (params) => {
+    calls.push(params);
+    return (async function* () {
+      yield { type: "message_start", message: { usage: { input_tokens: 900, cache_read_input_tokens: 800 } } };
+      for (let i = 0; i < text.length; i += 9) {
+        if (pauseBeforeJson && text.slice(0, i).includes("</say>") && !text.slice(0, i - 9).includes("</say>")) await new Promise((r) => setTimeout(r, pauseBeforeJson));
+        yield { type: "content_block_delta", delta: { type: "text_delta", text: text.slice(i, i + 9) } };
+      }
+      yield { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 80 } };
+    })();
+  };
+  return { calls, messages: { create }, beta: { messages: { create } } };
+}
+
+async function readEvents(res) {
+  const text = await res.text();
+  return text.trim().split("\n").map((l) => JSON.parse(l));
+}
+
+test("/api/turn streams: the words first, ElevenLabs' audio while Claude's still writing, then the actions", async () => {
+  const answer = `<say>That's the HDMI port. Plug the cable in there.</say>\n<json>{"steps": [{"text": "Plug it in", "done_when": "it's in", "common_mistakes": ["USB-C"]}], "point": {"step": 1, "marks": [{"kind": "arrow", "label": "HDMI", "point": [200, 300], "box": []}]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false}</json>`;
+  const claudeStub = streamingClaude(answer, { pauseBeforeJson: 120 });
+  const ttsCalls = [];
+  const fetchStub = async (url, init) => {
+    ttsCalls.push({ url, text: JSON.parse(init.body).text });
+    // PCM in odd-sized pieces (a sample split across chunks)
+    const body = new ReadableStream({
+      start(c) {
+        c.enqueue(new Uint8Array([1, 2, 3]));
+        c.enqueue(new Uint8Array([4, 5, 6, 7]));
+        c.close();
+      },
+    });
+    return new Response(body, { headers: { "content-type": "audio/pcm" } });
+  };
+  const w = makeWorker({ claude: claudeStub, fetch: fetchStub });
+  const res = await w.fetch(req("/api/turn", { body: { image: IMG, width: 400, height: 400, said: "where?", tts: { voice: "21m00Tcm4TlvDq8ikWAM" } } }), { ...ENV, ELEVENLABS_API_KEY: "el" });
+  assert.equal(res.headers.get("content-type"), "application/x-ndjson; charset=utf-8");
+  const ev = await readEvents(res);
+  const kinds = ev.map((e) => e.t);
+  const idx = (k) => kinds.indexOf(k);
+  assert.ok(idx("sayd") < idx("say") && idx("say") < idx("actions"), kinds.join(","));
+  // the first sentence went to ElevenLabs on its own, before the say was finished; then the rest
+  assert.deepEqual(ttsCalls.map((c) => c.text), ["That's the HDMI port.", "Plug the cable in there."]);
+  assert.match(ttsCalls[0].url, /output_format=pcm_24000/);
+  // audio before the actions (Claude was still writing the JSON), in whole samples
+  assert.ok(idx("audio") > -1 && idx("audio") < idx("actions"), kinds.join(","));
+  const bytes = ev.filter((e) => e.t === "audio").map((e) => Buffer.from(e.data, "base64")).reduce((a, b) => Buffer.concat([a, b]));
+  assert.equal(bytes.length % 2, 0);
+  assert.ok(ev.filter((e) => e.t === "audio").every((e) => Buffer.from(e.data, "base64").length % 2 === 0));
+  assert.equal(ev.find((e) => e.t === "say").text, "That's the HDMI port. Plug the cable in there.");
+  const actions = ev.find((e) => e.t === "actions").actions;
+  assert.deepEqual(actions.map((a) => a.name), ["set_steps", "point_at"]);
+  const stages = ev.filter((e) => e.t === "time").map((e) => e.stage);
+  // (the first sentence's audio can start before the whole say is written: that's the point)
+  assert.equal(stages[0], "ttft");
+  assert.ok(stages.indexOf("say") < stages.indexOf("model_done"));
+  assert.ok(stages.indexOf("tts_first") > 0 && stages.indexOf("tts_first") < stages.indexOf("model_done"), stages.join(","));
+  assert.equal(stages.at(-1), "tts_done");
+  const end = ev.at(-1);
+  assert.equal(end.t, "end");
+  assert.equal(end.usage.cache_read_input_tokens, 800);
+  // the plan job: Sonnet, low effort, the streamed prompt (cached), no structured output
+  const p = claudeStub.calls[0];
+  assert.equal(p.model, "claude-sonnet-5-5");
+  assert.equal(p.stream, true);
+  assert.equal(p.output_config.effort, "low");
+  assert.equal(p.output_config.format, undefined);
+  assert.match(p.system[0].text, /<say>what to say now/);
+});
+
+test("/api/turn streamed without ElevenLabs: no audio; a re-point uses the point job's model; errors arrive as an event", async () => {
+  const claudeStub = streamingClaude(`<say></say><json>{"point": {"step": 1, "marks": [{"kind": "arrow", "label": "x", "point": [5, 5], "box": []}]}}</json>`);
+  const w = makeWorker({ claude: claudeStub });
+  const ev = await readEvents(await w.fetch(req("/api/turn", { body: { image: IMG, width: 10, height: 10, said: "[phone] wrong: …", job: "point", tts: { voice: "x" } } }), ENV));
+  assert.ok(!ev.some((e) => e.t === "audio"));
+  assert.equal(claudeStub.calls[0].model, "claude-haiku-5-5");
+  assert.equal(ev.find((e) => e.t === "actions").actions[0].name, "point_at");
+  const deep = streamingClaude(`<say>ok</say><json>{}</json>`);
+  await readEvents(await makeWorker({ claude: deep }).fetch(req("/api/turn", { body: { image: IMG, width: 10, height: 10, said: "hi", deep: true } }), ENV));
+  assert.equal(deep.calls[0].model, "claude-opus-5-5");
+  assert.equal(deep.calls[0].output_config.effort, "high");
+  const broken = { messages: { create: async () => { throw new Error("boom"); } }, beta: { messages: { create: async () => { throw new Error("boom"); } } } };
+  const ev2 = await readEvents(await makeWorker({ claude: broken }).fetch(req("/api/turn", { body: { image: IMG, width: 10, height: 10, said: "hi" } }), ENV));
+  assert.equal(ev2[0].t, "error");
+});
+
+test("/api/say as PCM, /api/stt-token, /api/ping", async () => {
+  const urls = [];
+  const fetchStub = async (url) => {
+    urls.push(url);
+    if (url.includes("single-use-token")) return new Response(JSON.stringify({ token: "sut_123" }));
+    return new Response(new Uint8Array([0, 0, 1, 0]));
+  };
+  const w = makeWorker({ fetch: fetchStub });
+  const env = { ...ENV, ELEVENLABS_API_KEY: "el" };
+  const s = await w.fetch(req("/api/say", { body: { text: "Nice!", format: "pcm" } }), env);
+  assert.equal(s.headers.get("content-type"), "audio/pcm;rate=24000");
+  assert.match(urls[0], /output_format=pcm_24000/);
+  const t = await (await w.fetch(req("/api/stt-token", { body: {} }), env)).json();
+  assert.deepEqual(t, { token: "sut_123", url: "wss://api.elevenlabs.io/v1/speech-to-text/realtime", model: "scribe_v2_realtime" });
+  assert.match(urls[1], /\/v1\/single-use-token\/realtime_scribe$/);
+  assert.equal((await w.fetch(req("/api/stt-token", { body: {} }), ENV)).status, 503);
+  assert.deepEqual(await (await w.fetch(req("/api/ping", { body: {} }), ENV)).json(), { ok: true });
 });

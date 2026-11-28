@@ -1,32 +1,33 @@
 // Claude live: live mode with Claude as the brain. Claude has no real-time voice-and-video API, so this builds one
 // from turns, with the same interface as LiveClient (the app can't tell them apart):
 //
-//   ears   only while the talk button's held (push to talk): that clip turned into words by ElevenLabs
-//          (POST /api/listen); or, without ElevenLabs, the browser's own speech recognition
+//   ears   only while the talk button's held (push to talk). With ElevenLabs: streamed to its realtime
+//          speech-to-text as you talk (the words are ready the moment you let go), or the clip sent after (batch)
+//          if realtime isn't available. Without: the browser's own speech recognition.
 //   eyes   the newest camera frame (the app sends one a second)
-//   brain  each time you say something: POST /api/turn with your words, that frame, the steps and the conversation
-//          → what to say and what to do on screen, as the same tool calls Gemini Live makes
-//   voice  the app's speak() (ElevenLabs, else the phone's voice); talking over it stops it
-//   watch  while a step is open, every few seconds: how does it look in the newest frame? (POST /api/check: done,
-//          wrong, not_yet or cant_see) The app decides what to do about it (lib/verdict.js)
+//   brain  each thing said: POST /api/turn, streamed. Claude writes the spoken words first, and the server turns each
+//          sentence into speech (ElevenLabs, raw PCM) while Claude is still writing the steps and marks, which
+//          arrive last as the same tool calls Gemini Live makes.
+//   voice  the streamed audio, played as it arrives; or the phone's own voice
+//   watch  checks of the open step, when the app asks (it watches the tracker for a change that's settled):
+//          done / wrong / not_yet / cant_see, decided on by the app (lib/verdict.js)
 //
-// Events: open {resumed} · user-text {text} · model-text {text} · turn · tool {id, name, args} · busy {on} ·
-//         check {status, what_is_off, confidence, step, frame} · closed
+// Every turn and check is timed (this.timeline, this.checkTimeline) for the ?debug=1 overlay and the latency bench.
+//
+// Events: open {resumed} · user-text {text} · user-partial {text} · model-text {text} (pieces) · audio {data, rate}
+//         · turn · tool {id, name, args} · busy {on} · check {status, what_is_off, confidence, step, frame, ref}
+//         · timing {kind, ...} · heard-nothing · closed
 
-const CHECK_EVERY_MS = 2500;
+import { bytesToBase64 } from "./camera.js";
 
 export class ClaudeLive extends EventTarget {
-  /** api(path, opts) → JSON; speak(text) → Promise (resolves when it's said); hush(): stop speaking;
-   *  state() → {steps, current, done}; lang() → {lang, strict}; ears: "elevenlabs" | "browser" */
-  constructor({ api, apiRaw, speak, hush, state, lang, ears }) {
+  /** api(path, opts) → JSON; stream(path, body) → Response (streamed); speak(text) → Promise (the phone's voice, or
+   *  ElevenLabs for words that didn't come with the turn); hush(); playing() → is showme's voice still playing;
+   *  state() → {steps, current, done, target}; lang() → {lang, strict}; choice(job) → {model?, effort?, deep?};
+   *  ears: "elevenlabs" | "browser"; tts: () => voice id to have the server speak with, or null */
+  constructor({ api, apiRaw, stream, speak, hush, playing, state, lang, choice, ears, tts }) {
     super();
-    this.api = api;
-    this.apiRaw = apiRaw;
-    this.speak = speak;
-    this.hush = hush;
-    this.state = state;
-    this.lang = lang;
-    this.ears = ears;
+    Object.assign(this, { api, apiRaw, stream, speak, hush, playing, state, lang, choice, ears, tts });
     this.ready = false;
     this.sessionMs = 10 * 60 * 1000;
     this.frame = null; // { b64, id, w, h, time }
@@ -38,6 +39,9 @@ export class ClaudeLive extends EventTarget {
     this.chunks = [];
     this.talking = false; // the user (the talk button held)
     this.speaking = false; // showme talking
+    this.realtimeOff = false;
+    this.timeline = null;
+    this.checkTimeline = null;
   }
 
   emit(type, detail = {}) {
@@ -47,18 +51,18 @@ export class ClaudeLive extends EventTarget {
   async connect() {
     this.ready = true;
     this.emit("open", { resumed: false });
-    this.watch = setInterval(() => this.checkStep(), CHECK_EVERY_MS);
   }
 
   close() {
     this.ready = false;
-    clearInterval(this.watch);
     try {
       this.rec?.abort();
     } catch {
       /* stopped */
     }
     this.rec = null;
+    this.rt?.close();
+    this.rt = null;
     this.hush?.();
   }
 
@@ -91,21 +95,26 @@ export class ClaudeLive extends EventTarget {
     this.talking = true;
     this.chunks = [];
     this.heard = "";
+    this.timeline = { press: performance.now() };
     if (this.ears === "browser") this.startRecognition();
+    else if (!this.realtimeOff) this.openRealtime();
     return true;
   }
 
-  /** 40 ms of 16 kHz mic audio while talking (ElevenLabs ears) */
+  /** 40 ms of 16 kHz mic audio while talking (ElevenLabs ears): streamed to realtime, and kept for a batch fallback */
   sendAudio(pcm) {
-    if (this.talking && this.ears === "elevenlabs") this.chunks.push(pcm);
+    if (!this.talking || this.ears !== "elevenlabs") return true;
+    this.chunks.push(pcm);
+    this.rt?.send(pcm);
     return true;
   }
 
   /** The user let go: what they said goes to Claude (unless it was cancelled: an accidental tap) */
-  talkEnd({ cancelled = false } = {}) {
+  async talkEnd({ cancelled = false } = {}) {
     if (!this.talking) return false;
     this.talking = false;
     this.talkEndedAt = performance.now();
+    if (this.timeline) this.timeline.release = this.talkEndedAt;
     if (this.ears === "browser") {
       this.cancelled = cancelled;
       try {
@@ -117,20 +126,52 @@ export class ClaudeLive extends EventTarget {
     }
     const clip = this.chunks;
     this.chunks = [];
-    // (at least ~300 ms of audio, or there's nothing to hear)
-    if (!cancelled && clip.length >= 8) this.hear(clip);
+    const rt = this.rt;
+    this.rt = null;
+    if (cancelled || clip.length < 8) {
+      // (an accidental tap, or under ~300 ms: nothing to hear)
+      rt?.close();
+      return true;
+    }
+    // realtime: the words are (nearly) ready; else the clip goes to batch speech-to-text
+    let text = null;
+    if (rt) {
+      text = await rt.commit().catch(() => null);
+      rt.close();
+      if (text != null && this.timeline) this.timeline.how = "realtime";
+    }
+    if (text == null) return this.hear(clip);
+    this.heardText(text);
     return true;
   }
 
+  heardText(text) {
+    text = (text || "").trim();
+    if (this.timeline) this.timeline.heard = performance.now();
+    if (!text || /^\(.*\)$|^\[.*\]$/.test(text)) return this.emit("heard-nothing"); // (no words, or just "(music)")
+    this.emit("user-text", { text });
+    this.turn(text);
+  }
+
+  /** ElevenLabs realtime speech-to-text for this press (the socket opens as the button goes down) */
+  openRealtime() {
+    const rt = new RealtimeStt({ apiRaw: this.apiRaw, lang: this.lang().lang, onPartial: (text) => this.emit("user-partial", { text }) });
+    this.rt = rt;
+    rt.open().catch((err) => {
+      // (a plan without realtime transcription: batch from now on)
+      if (err.status && err.status !== 429) this.realtimeOff = true;
+      if (this.rt === rt) this.rt = null;
+    });
+  }
+
+  /** Batch speech-to-text: the whole clip after letting go */
   async hear(chunks) {
+    if (this.timeline) this.timeline.how = "batch";
     const wav = toWav(chunks, 16000);
     try {
       const { lang } = this.lang();
       const res = await this.apiRaw(`/api/listen?lang=${encodeURIComponent(lang || "")}`, { method: "POST", headers: { "content-type": "audio/wav" }, body: wav });
-      const text = (res.text || "").trim();
-      if (!text || /^\(.*\)$|^\[.*\]$/.test(text)) return this.emit("heard-nothing"); // (no words, or just "(music)")
-      this.emit("user-text", { text });
-      this.turn(text);
+      this.heardText(res.text);
     } catch (err) {
       console.warn("couldn't hear that:", err.message);
       this.emit("heard-nothing");
@@ -160,23 +201,22 @@ export class ClaudeLive extends EventTarget {
         if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
         else interim += e.results[i][0].transcript;
       }
-      this.emit("user-partial", { text: (finalText + interim).trim() });
       this.heard = (finalText + interim).trim();
+      this.emit("user-partial", { text: this.heard });
     };
     rec.onend = () => {
       if (this.rec !== rec) return;
       this.rec = null;
-      const text = (finalText || this.heard || "").trim();
-      if (this.cancelled || !text) return this.emit("heard-nothing");
-      this.emit("user-text", { text });
-      this.turn(text);
+      if (this.timeline) this.timeline.how = "browser";
+      if (this.cancelled) return;
+      this.heardText(finalText || this.heard);
     };
     safeStart(rec);
   }
 
   // ---------------------------------------------------------------- brain
 
-  /** One turn: what was said (or a [phone] note) and the newest frame → words and actions */
+  /** One turn, streamed: what was said (or a [phone] note) and the newest frame → words first, then actions */
   async turn(said) {
     if (!this.ready) return;
     if (this.busy) {
@@ -186,38 +226,81 @@ export class ClaudeLive extends EventTarget {
     }
     this.busy = true;
     this.emit("busy", { on: true });
+    const isNote = said.startsWith("[phone]");
+    // pointing again (after a mistake, or a lost mark) is its own, quicker job
+    const job = /^\[phone\] (wrong|Re-point)/.test(said) ? "point" : "plan";
+    const tl = isNote || !this.timeline || this.timeline.sent ? { press: null } : this.timeline;
+    this.timeline = tl;
+    tl.job = job;
     try {
       // wait a moment for a frame if there's none yet, or (just after the user let go) for one taken after
       for (let i = 0; i < 15 && !this.frame; i++) await new Promise((r) => setTimeout(r, 100));
       const after = this.talkEndedAt && performance.now() - this.talkEndedAt < 1500 ? this.talkEndedAt : 0;
-      for (let i = 0; i < 6 && after && this.frame.time < after; i++) await new Promise((r) => setTimeout(r, 100));
+      for (let i = 0; i < 24 && after && this.frame.time < after; i++) await new Promise((r) => setTimeout(r, 25));
       const f = this.frame;
       if (!f) throw new Error("no camera frame yet");
+      tl.frameAge = performance.now() - f.time;
       const st = this.state();
-      const isNote = said.startsWith("[phone]");
-      const res = await this.api("/api/turn", {
-        method: "POST",
-        body: JSON.stringify({ image: f.b64, width: f.w, height: f.h, said, steps: st.steps.map((s) => ({ text: s.text, done_when: s.done_when })), current: st.current, history: this.history, ...this.lang() }),
+      const voice = this.tts?.();
+      tl.sent = performance.now();
+      const res = await this.stream("/api/turn", {
+        image: f.b64, width: f.w, height: f.h, said, job,
+        steps: st.steps.map((s) => ({ text: s.text, done_when: s.done_when })), current: st.current, history: this.history,
+        ...this.lang(), ...this.choice(job),
+        ...(voice ? { tts: { voice } } : {}),
+      });
+      tl.firstByte = performance.now();
+      let say = "";
+      let audio = false;
+      await readLines(res, (ev) => {
+        if (!this.ready) return;
+        if (ev.t === "sayd") {
+          tl.firstWord ??= performance.now();
+          this.emit("model-text", { text: ev.text });
+        } else if (ev.t === "say") {
+          tl.say = performance.now();
+          say = ev.text;
+        } else if (ev.t === "audio") {
+          if (!audio) {
+            audio = true;
+            tl.firstAudio = performance.now();
+            this.speaking = true;
+          }
+          this.emit("audio", { data: ev.data, rate: ev.rate });
+        } else if (ev.t === "actions") {
+          tl.actions = performance.now();
+          // what it does on screen, about the frame it looked at
+          for (const a of ev.actions || []) {
+            const args = a.name === "point_at" ? { ...a.args, frame: f.id } : a.args;
+            this.emit("tool", { id: `claude-${this.nextId++}`, name: a.name, args });
+          }
+        } else if (ev.t === "time") (tl.server ||= {})[ev.stage] = ev.ms;
+        else if (ev.t === "end") {
+          tl.end = performance.now();
+          tl.model = ev.model;
+          tl.usage = ev.usage;
+        } else if (ev.t === "error") throw Object.assign(new Error(ev.message), { status: ev.status });
       });
       if (!this.ready) return;
       if (!isNote) this.history.push({ who: "user", text: said });
-      if (res.say) this.history.push({ who: "you", text: res.say });
+      if (say) this.history.push({ who: "you", text: say });
       if (this.history.length > 16) this.history.splice(0, this.history.length - 16);
-      // what it does on screen, about the frame it looked at
-      for (const a of res.actions || []) {
-        const args = a.name === "point_at" ? { ...a.args, frame: f.id } : a.args;
-        this.emit("tool", { id: `claude-${this.nextId++}`, name: a.name, args });
-      }
-      if (res.say) {
-        this.emit("model-text", { text: res.say });
-        this.emit("turn");
+      this.emit("turn");
+      this.emit("timing", { kind: "turn", ...tl });
+      if (say && !audio) {
+        // no streamed audio (the phone's own voice, or ElevenLabs failed): say it now
         this.speaking = true;
+        tl.firstAudio = performance.now();
         try {
-          await this.speak(res.say);
+          await this.speak(say);
         } finally {
           this.speaking = false;
         }
-      } else this.emit("turn");
+      } else if (audio) {
+        // (speaking until the streamed audio's played out)
+        while (this.ready && this.playing?.()) await new Promise((r) => setTimeout(r, 100));
+        this.speaking = false;
+      }
     } catch (err) {
       console.warn("turn failed:", err.message);
       if (err.status === 401 || err.status === 503) {
@@ -237,30 +320,140 @@ export class ClaudeLive extends EventTarget {
 
   // ---------------------------------------------------------------- watch: how is the open step going?
 
-  /** Check the open step in the newest frame; the verdict goes to the app as a "check" event (it decides what to do:
-   *  lib/verdict.js) */
-  async checkStep() {
-    if (!this.ready || this.busy || this.checking) return;
+  /** Check the open step: in `shot` (a close-up round the target and a thumbnail of the frame, taken by the app when
+   *  something changed there and then settled), or else the newest frame. The verdict goes to the app as a "check"
+   *  event; it decides what to do (lib/verdict.js). */
+  async checkStep(shot = null, reason = "") {
+    if (!this.ready || this.checking) return false;
     const st = this.state();
-    if (!st.steps.length || st.done) return;
+    if (!st.steps.length || st.done) return false;
     const step = st.steps[st.current];
-    const f = this.frame;
-    if (!step?.done_when || !f || f.id === this.lastChecked) return;
+    const f = shot || this.frame;
+    if (!step?.done_when || !f) return false;
+    if (!shot && f.id === this.lastChecked) return false;
     this.checking = true;
     this.lastChecked = f.id;
     const t0 = performance.now();
     try {
       const res = await this.api("/api/check", {
         method: "POST",
-        body: JSON.stringify({ image: f.b64, width: f.w, height: f.h, step: { text: step.text, done_when: step.done_when, common_mistakes: step.common_mistakes || [] }, target: st.target || "", ...this.lang() }),
+        body: JSON.stringify({
+          image: f.b64, width: f.w, height: f.h, ...(shot?.thumb ? { thumb: shot.thumb } : {}),
+          step: { text: step.text, done_when: step.done_when, common_mistakes: step.common_mistakes || [] },
+          target: st.target || "", ...this.choice("check"),
+        }),
       });
       const now = this.state();
+      this.checkTimeline = { kind: "check", reason, capture: shot?.capturedAt, sent: t0, verdict: performance.now(), status: res.status, model: res.model, cropped: !!shot?.thumb };
+      this.emit("timing", this.checkTimeline);
       // (only if it's still the same step)
-      if (now.current === st.current && !now.done) this.emit("check", { ...res, step: st.current + 1, frame: f.id, ms: performance.now() - t0 });
+      if (now.current === st.current && !now.done) this.emit("check", { ...res, step: st.current + 1, frame: f.id, ref: shot?.ref, ms: performance.now() - t0 });
+      return true;
     } catch (err) {
       if (err.status === 401) this.close();
+      return false;
     } finally {
       this.checking = false;
+    }
+  }
+}
+
+/** Newline-delimited JSON events from a streamed response, each handed to `on` as it arrives */
+export async function readLines(res, on) {
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) on(JSON.parse(line));
+    }
+  }
+  if (buf.trim()) on(JSON.parse(buf));
+}
+
+/** ElevenLabs realtime speech-to-text over a WebSocket, for one press of the talk button: the mic streams to it while
+ *  held; on release a commit, and the committed words come back (usually well under a second) */
+export class RealtimeStt {
+  constructor({ apiRaw, lang, onPartial }) {
+    Object.assign(this, { apiRaw, lang, onPartial });
+    this.queue = [];
+    this.partial = "";
+    this.closed = false;
+  }
+
+  async open() {
+    const t = await this.apiRaw("/api/stt-token", { method: "POST", body: "{}" });
+    if (this.closed) return;
+    const q = new URLSearchParams({ model_id: t.model, token: t.token, audio_format: "pcm_16000", commit_strategy: "manual" });
+    if (this.lang) q.set("language_code", this.lang.split("-")[0]);
+    const ws = new WebSocket(`${t.url}?${q}`);
+    this.ws = ws;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("realtime speech-to-text took too long to open")), 3000);
+      ws.onopen = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("realtime speech-to-text failed"));
+      };
+    });
+    ws.onmessage = (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      if (msg.message_type === "partial_transcript") {
+        this.partial = msg.text || "";
+        this.onPartial?.(this.partial);
+      } else if (msg.message_type === "committed_transcript") this.committed?.(msg.text || "");
+      else if (/error|exceeded|limited/.test(msg.message_type || "")) this.failed?.(new Error(msg.message_type));
+    };
+    for (const pcm of this.queue) this.sendNow(pcm);
+    this.queue = [];
+  }
+
+  send(pcm) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.sendNow(pcm);
+    else if (!this.closed) this.queue.push(pcm);
+  }
+
+  sendNow(pcm) {
+    this.ws.send(JSON.stringify({ message_type: "input_audio_chunk", audio_base_64: bytesToBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)), commit: false, sample_rate: 16000 }));
+  }
+
+  /** Finish: the committed words (or, if they don't come quickly, what was heard so far) */
+  commit() {
+    return new Promise((resolve, reject) => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return reject(new Error("not open"));
+      const timer = setTimeout(() => (this.partial ? resolve(this.partial) : reject(new Error("no words in time"))), 2500);
+      this.committed = (text) => {
+        clearTimeout(timer);
+        resolve(text || this.partial);
+      };
+      this.failed = (err) => {
+        clearTimeout(timer);
+        reject(err);
+      };
+      this.ws.send(JSON.stringify({ message_type: "input_audio_chunk", audio_base_64: "", commit: true, sample_rate: 16000 }));
+    });
+  }
+
+  close() {
+    this.closed = true;
+    try {
+      this.ws?.close();
+    } catch {
+      /* closed */
     }
   }
 }

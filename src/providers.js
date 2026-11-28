@@ -3,7 +3,10 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { normAnswer, normLiveSteps, normMarks, parseLooseJson } from "../public/lib/norm.js";
 import { cleanVerdict } from "../public/lib/verdict.js";
-import { CLAUDE_CHECK_SCHEMA, CLAUDE_LIVE_SYSTEM, CLAUDE_SCHEMA, CLAUDE_TURN_SCHEMA, checkPrompt, GEMINI_SCHEMA, snapshotPrompt, turnPrompt } from "./prompts.js";
+import { modelFor, thinkingOff } from "./models.js";
+import { SayParser } from "./saystream.js";
+import { elevenSay } from "./voice.js";
+import { CHECK_SYSTEM, checkUserText, CLAUDE_CHECK_SCHEMA, CLAUDE_LIVE_SYSTEM, CLAUDE_SCHEMA, CLAUDE_STREAM_SYSTEM, CLAUDE_TURN_SCHEMA, GEMINI_SCHEMA, snapshotPrompt, turnPrompt } from "./prompts.js";
 
 export class ProviderError extends Error {
   constructor(provider, message, status = 502) {
@@ -50,12 +53,12 @@ export async function gemini(env, req, fetchImpl = fetch) {
 export async function claude(env, req, clientImpl = null) {
   if (!env.ANTHROPIC_API_KEY && !clientImpl) throw new ProviderError("claude", "ANTHROPIC_API_KEY is not set", 503);
   const client = clientImpl ?? new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 25000 });
-  const model = req.model || env.CLAUDE_MODEL || "claude-sonnet-5-5";
+  const { model, effort } = modelFor("snapshot", env, req);
   const prompt = snapshotPrompt({ conv: "pixels", ...req });
   const params = {
     model,
     max_tokens: 4000,
-    output_config: { effort: req.effort || env.CLAUDE_EFFORT || "low", format: { type: "json_schema", schema: CLAUDE_SCHEMA } },
+    output_config: { effort, format: { type: "json_schema", schema: CLAUDE_SCHEMA } },
     messages: [
       {
         role: "user",
@@ -98,48 +101,57 @@ export const PROVIDERS = { gemini, claude };
 
 // ------------------------------------------------------------------ Claude live
 
-/** One structured Claude call with an image: the parsed JSON, retried once if it isn't JSON */
-async function claudeJson(env, clientImpl, { model, system, image, text, schema, effort = "low", maxTokens = 4000 }) {
+const anthropic = (env, clientImpl) => {
   if (!env.ANTHROPIC_API_KEY && !clientImpl) throw new ProviderError("claude", "ANTHROPIC_API_KEY is not set", 503);
-  const client = clientImpl ?? new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 25000 });
+  return clientImpl ?? new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 25000 });
+};
+const fallbacksOn = (env) => (env.CLAUDE_FALLBACKS || "default") !== "off";
+/** A request with the server-side refusal fallback on (unless it's turned off) */
+const send = (env, client, params) =>
+  fallbacksOn(env) ? client.beta.messages.create({ ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }) : client.messages.create(params);
+
+function claudeError(err) {
+  if (err instanceof ProviderError) return err;
+  if (err instanceof Anthropic.RateLimitError) return new ProviderError("claude", "Claude is rate limited", 429);
+  if (err instanceof Anthropic.AuthenticationError) return new ProviderError("claude", "Claude rejected the API key", 503);
+  if (err instanceof Anthropic.APIError) return new ProviderError("claude", `Claude answered ${err.status}: ${err.message}`.slice(0, 300));
+  return new ProviderError("claude", `Claude unreachable: ${err?.message || err}`);
+}
+
+/** Images then text, as message content */
+const content = (images, text) => [...images.filter(Boolean).map((data) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } })), { type: "text", text }];
+
+/** One structured Claude call: the parsed JSON, retried once if it isn't JSON. The fixed system prompt is cached. */
+async function claudeJson(env, clientImpl, { model, system, images, text, schema, effort = "low", thinking = null, maxTokens = 4000 }) {
+  const client = anthropic(env, clientImpl);
   const params = {
     model,
     max_tokens: maxTokens,
     ...(system ? { system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }] } : {}),
+    ...(thinking ? { thinking } : {}),
     output_config: { effort, format: { type: "json_schema", schema } },
-    messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } }, { type: "text", text }] }],
+    messages: [{ role: "user", content: content(images, text) }],
   };
-  const fallbacks = (env.CLAUDE_FALLBACKS || "default") !== "off";
   for (let attempt = 0; attempt < 2; attempt++) {
     let msg;
     try {
-      msg = fallbacks
-        ? await client.beta.messages.create({ ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" })
-        : await client.messages.create(params);
+      msg = await send(env, client, params);
     } catch (err) {
-      if (err instanceof Anthropic.RateLimitError) throw new ProviderError("claude", "Claude is rate limited", 429);
-      if (err instanceof Anthropic.AuthenticationError) throw new ProviderError("claude", "Claude rejected the API key", 503);
-      if (err instanceof Anthropic.APIError) throw new ProviderError("claude", `Claude answered ${err.status}: ${err.message}`.slice(0, 300));
-      throw new ProviderError("claude", `Claude unreachable: ${err?.message || err}`);
+      throw claudeError(err);
     }
     if (msg.stop_reason === "refusal") throw new ProviderError("claude", "Claude declined to answer");
     const raw = parseLooseJson((msg.content || []).filter((b) => b.type === "text").map((b) => b.text).join(""));
-    if (raw) return raw;
+    if (raw) return { raw, usage: msg.usage, model: msg.model || model };
   }
   throw new ProviderError("claude", "Claude's answer wasn't JSON");
 }
 
-/** A live turn: what the user said and the newest frame → what to say, and what to do on screen, as the same tool
- *  calls Gemini Live makes (so the phone handles both the same way; marks in Gemini's 0–1000 [y, x]) */
-export async function claudeTurn(env, req, clientImpl = null) {
-  const raw = await claudeJson(env, clientImpl, {
-    model: req.model || env.CLAUDE_MODEL || "claude-sonnet-5-5",
-    system: CLAUDE_LIVE_SYSTEM,
-    image: req.image,
-    text: turnPrompt(req),
-    schema: CLAUDE_TURN_SCHEMA,
-    effort: req.effort || env.CLAUDE_EFFORT || "low",
-  });
+/** Which job a turn is: pointing again (after a mistake, or a lost mark), or planning and talking */
+const turnJob = (req) => (req.job === "point" ? "point" : req.deep ? "deep" : "plan");
+
+/** Claude's answer (minus what to say) as the same tool calls Gemini Live makes (so the phone handles both the same
+ *  way; marks in Gemini's 0–1000 [y, x]) */
+export function turnActions(raw, req) {
   const actions = [];
   const caution = typeof raw.caution === "string" ? raw.caution.trim() : "";
   if (caution) actions.push({ name: "caution", args: { text: caution } });
@@ -163,19 +175,167 @@ export async function claudeTurn(env, req, clientImpl = null) {
       },
     });
   }
-  return { say: typeof raw.say === "string" ? raw.say.trim().slice(0, 600) : "", actions };
+  return actions;
 }
 
-/** How does the open step look in this frame? { status: done | wrong | not_yet | cant_see, what_is_off, confidence } */
+/** A live turn, all at once (structured output): what the user said and the newest frame → { say, actions }. The
+ *  phone uses the streamed one (claudeTurnStream); this stays for comparison (the latency bench) and as a fallback. */
+export async function claudeTurn(env, req, clientImpl = null) {
+  const { model, effort } = modelFor(turnJob(req), env, req);
+  const { raw, usage } = await claudeJson(env, clientImpl, { model, system: CLAUDE_LIVE_SYSTEM, images: [req.image], text: turnPrompt(req), schema: CLAUDE_TURN_SCHEMA, effort });
+  return { say: typeof raw.say === "string" ? raw.say.trim().slice(0, 600) : "", actions: turnActions(raw, req), model, usage };
+}
+
+/** A live turn, streamed, speaking first: Claude writes "<say>…</say>" then "<json>…</json>". As each sentence of
+ *  the say ends it goes to ElevenLabs (when `tts` is given), and the audio comes back in the same stream while
+ *  Claude is still writing the JSON. Everything is written to `write` as events:
+ *    {t:"sayd", text}  {t:"say", text}  {t:"audio", data, rate}  {t:"actions", actions}  {t:"time", stage, ms}
+ *    {t:"tts_error", message}  {t:"end", say, model, usage} */
+export async function claudeTurnStream(env, req, { write, tts = null, fetchImpl = fetch }, clientImpl = null) {
+  const t0 = Date.now();
+  const time = (stage) => write({ t: "time", stage, ms: Date.now() - t0 });
+  const { model, effort } = modelFor(turnJob(req), env, req);
+  const client = anthropic(env, clientImpl);
+  const speech = tts ? new TtsQueue({ env, voice: tts.voice, fetchImpl, write, time }) : null;
+  const parser = new SayParser({
+    onDelta: (text) => write({ t: "sayd", text }),
+    onSentence: (sentence) => speech?.add(sentence),
+    onDone: (say, left) => {
+      time("say");
+      write({ t: "say", text: say });
+      speech?.add(left);
+      speech?.close();
+    },
+  });
+  let stream;
+  try {
+    stream = await send(env, client, {
+      model,
+      max_tokens: 4000,
+      system: [{ type: "text", text: CLAUDE_STREAM_SYSTEM, cache_control: { type: "ephemeral" } }],
+      output_config: { effort },
+      messages: [{ role: "user", content: content([req.image], turnPrompt(req)) }],
+      stream: true,
+    });
+  } catch (err) {
+    throw claudeError(err);
+  }
+  let first = true;
+  const usage = {};
+  try {
+    for await (const ev of stream) {
+      if (ev.type === "message_start") Object.assign(usage, ev.message?.usage || {});
+      else if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta") {
+        if (first) {
+          first = false;
+          time("ttft");
+        }
+        parser.push(ev.delta.text);
+      } else if (ev.type === "message_delta") {
+        Object.assign(usage, ev.usage || {});
+        if (ev.delta?.stop_reason === "refusal") throw new ProviderError("claude", "Claude declined to answer");
+      }
+    }
+  } catch (err) {
+    speech?.close();
+    throw claudeError(err);
+  }
+  const { say, rest } = parser.end();
+  speech?.close();
+  time("model_done");
+  const json = rest.match(/<json>([\s\S]*?)(<\/json>|$)/)?.[1] ?? rest;
+  const raw = parseLooseJson(json) || {};
+  write({ t: "actions", actions: turnActions(raw, req) });
+  await speech?.done();
+  if (speech) time("tts_done");
+  write({ t: "end", say, model, usage });
+}
+
+/** ElevenLabs, a sentence at a time: each request starts as soon as its sentence is ready, and the audio is written
+ *  out strictly in order (raw 16-bit PCM at 24 kHz, as it arrives) */
+class TtsQueue {
+  constructor({ env, voice, fetchImpl, write, time }) {
+    Object.assign(this, { env, voice, fetchImpl, write, time });
+    this.items = [];
+    this.closed = false;
+    this.wake = null;
+    this.pumping = this.pump();
+  }
+  add(text) {
+    if (!text || !text.trim() || this.closed) return;
+    this.items.push(elevenSay(this.env, { text, voice: this.voice, format: "pcm" }, this.fetchImpl).catch((error) => ({ error })));
+    this.wake?.();
+  }
+  close() {
+    this.closed = true;
+    this.wake?.();
+  }
+  done() {
+    return this.pumping;
+  }
+  async pump() {
+    let i = 0, first = true;
+    for (;;) {
+      while (i >= this.items.length) {
+        if (this.closed) return;
+        await new Promise((r) => (this.wake = r));
+        this.wake = null;
+      }
+      const res = await this.items[i++];
+      if (res.error) {
+        this.write({ t: "tts_error", message: String(res.error.message || res.error).slice(0, 200) });
+        continue;
+      }
+      const reader = res.body.getReader();
+      let carry = null; // (a 16-bit sample split across two network chunks)
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        let bytes = value;
+        if (carry) {
+          const merged = new Uint8Array(carry.length + bytes.length);
+          merged.set(carry);
+          merged.set(bytes, carry.length);
+          bytes = merged;
+          carry = null;
+        }
+        if (bytes.length % 2) {
+          carry = bytes.slice(bytes.length - 1);
+          bytes = bytes.slice(0, bytes.length - 1);
+        }
+        if (!bytes.length) continue;
+        if (first) {
+          first = false;
+          this.time("tts_first");
+        }
+        this.write({ t: "audio", data: toBase64(bytes), rate: 24000 });
+      }
+    }
+  }
+}
+
+function toBase64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+/** How does the open step look? A small picture of the whole frame and a close-up round the target (or just the
+ *  frame) → { status: done | wrong | not_yet | cant_see, what_is_off, confidence }. Haiku by default, with no extended
+ *  thinking and a short answer: it runs every few seconds. */
 export async function claudeCheck(env, req, clientImpl = null) {
-  const raw = await claudeJson(env, clientImpl, {
-    // (the quick "is it done?" check: a model set for it on the server, else the chosen one; always low effort)
-    model: env.CLAUDE_CHECK_MODEL || req.model || env.CLAUDE_MODEL || "claude-sonnet-5-5",
-    image: req.image,
-    text: checkPrompt(req.step),
+  const { model } = modelFor("check", env, { model: req.model });
+  const thinking = thinkingOff(model);
+  const images = req.thumb ? [req.thumb, req.image] : [req.image];
+  const { raw, usage } = await claudeJson(env, clientImpl, {
+    model,
+    system: CHECK_SYSTEM,
+    images,
+    text: checkUserText(req.step),
     schema: CLAUDE_CHECK_SCHEMA,
     effort: "low",
-    maxTokens: 2000,
+    thinking,
+    maxTokens: thinking ? 300 : 2000,
   });
-  return cleanVerdict(raw);
+  return { ...cleanVerdict(raw), model, usage };
 }

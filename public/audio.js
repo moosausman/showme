@@ -66,12 +66,16 @@ export class Sound {
     this.node = null;
   }
 
-  /** Queue a chunk of the model's voice (base64 16-bit PCM at `rate`) */
+  /** Queue a chunk of the model's voice (base64 16-bit PCM at `rate`); returns how long until it starts (s) */
   play(b64, rate = 24000) {
-    if (!this.ctx) return;
-    const bytes = base64ToBytes(b64);
+    return this.playPcm(base64ToBytes(b64), rate);
+  }
+
+  /** Queue raw 16-bit little-endian PCM bytes; returns how long until they start playing (s) */
+  playPcm(bytes, rate = 24000) {
+    if (!this.ctx) return 0;
     const n = bytes.length >> 1;
-    if (!n) return;
+    if (!n) return 0;
     const view = new DataView(bytes.buffer, bytes.byteOffset, n * 2);
     const f = new Float32Array(n);
     for (let i = 0; i < n; i++) f[i] = view.getInt16(i * 2, true) / 0x8000;
@@ -85,6 +89,7 @@ export class Sound {
     this.next = t + buf.duration;
     this.sources.add(src);
     src.onended = () => this.sources.delete(src);
+    return t - this.ctx.currentTime;
   }
 
   /** Play encoded audio (an MP3 from ElevenLabs) through the same output; resolves when it's finished (or stopped) */

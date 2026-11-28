@@ -38,14 +38,14 @@ export const VOICES = [
 ];
 
 export const CLAUDE_MODELS = [
-  ["", "The server's default"],
+  ["", "Default for this job"],
   ["claude-opus-5-5", "Claude Opus 5.5 · most capable"],
   ["claude-sonnet-5-5", "Claude Sonnet 5.5 · balanced"],
   ["claude-haiku-5-5", "Claude Haiku 5.5 · fastest"],
   ["custom", "Another model…"],
 ];
 export const EFFORTS = [
-  ["", "The server's default"],
+  ["", "Default (low)"],
   ["low", "Low · quickest replies"],
   ["medium", "Medium"],
   ["high", "High"],
@@ -54,7 +54,15 @@ export const EFFORTS = [
 ];
 const MODEL_RE = /^claude-[a-z0-9][a-z0-9.-]{2,60}$/;
 
-const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", claudeModel: "", claudeEffort: "", talk: "hold" };
+const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", talk: "hold", planModel: "", checkModel: "", pointModel: "", snapshotModel: "", planEffort: "", deep: false };
+
+/** The jobs Claude does, and what each is set to (blank: the job's default, set on the server) */
+export const JOBS = [
+  ["planModel", "Planning and talking", "Sonnet 5.5"],
+  ["checkModel", "Checking each step", "Haiku 5.5"],
+  ["pointModel", "Pointing again", "Haiku 5.5"],
+  ["snapshotModel", "Snapshot answers", "Opus 5.5"],
+];
 
 export function loadSettings() {
   try {
@@ -68,8 +76,12 @@ export function loadSettings() {
       ...(s.engine === "claude" || s.engine === "gemini" ? { engine: s.engine } : {}),
       ...(s.voiceOut === "elevenlabs" || s.voiceOut === "device" ? { voiceOut: s.voiceOut } : {}),
       ...(typeof s.elVoice === "string" && /^[A-Za-z0-9]{10,40}$/.test(s.elVoice) ? { elVoice: s.elVoice } : {}),
-      ...(typeof s.claudeModel === "string" && MODEL_RE.test(s.claudeModel) ? { claudeModel: s.claudeModel } : {}),
-      ...(EFFORTS.some(([v]) => v && v === s.claudeEffort) ? { claudeEffort: s.claudeEffort } : {}),
+      // (the older single model and effort settings are the planning job's now)
+      ...(typeof s.claudeModel === "string" && MODEL_RE.test(s.claudeModel) ? { planModel: s.claudeModel } : {}),
+      ...(EFFORTS.some(([v]) => v && v === s.claudeEffort) ? { planEffort: s.claudeEffort } : {}),
+      ...Object.fromEntries(JOBS.map(([k]) => [k, s[k]]).filter(([, v]) => typeof v === "string" && MODEL_RE.test(v))),
+      ...(EFFORTS.some(([v]) => v && v === s.planEffort) ? { planEffort: s.planEffort } : {}),
+      ...(typeof s.deep === "boolean" ? { deep: s.deep } : {}),
       ...(s.talk === "hold" || s.talk === "tap" ? { talk: s.talk } : {}),
     };
   } catch {
@@ -97,7 +109,12 @@ export const isRtl = (lang) => /^(ar|ur|he|fa|ps|sd|ug|yi)\b/i.test(lang || "");
 /** Whether a typed model name looks like one */
 export const isModelName = (v) => MODEL_RE.test(v);
 
-/** The Claude model and effort to send with a request (nothing: the server's defaults) */
-export function claudeChoice(s) {
-  return { ...(s.claudeModel ? { model: s.claudeModel } : {}), ...(s.claudeEffort ? { effort: s.claudeEffort } : {}) };
+/** The Claude model (and effort) to send for a job (nothing: the job's default on the server). "Deep" plans with the
+ *  most capable model at high effort, unless a planning model's been picked. */
+export function claudeChoice(s, job = "plan") {
+  const pick = (k) => (s[k] ? { model: s[k] } : {});
+  if (job === "check") return pick("checkModel");
+  if (job === "point") return pick("pointModel");
+  if (job === "snapshot") return pick("snapshotModel");
+  return { ...pick("planModel"), ...(s.planEffort ? { effort: s.planEffort } : {}), ...(s.deep ? { deep: true } : {}) };
 }
