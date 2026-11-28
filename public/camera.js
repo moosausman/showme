@@ -28,6 +28,16 @@ export async function openCamera({ audio = true } = {}) {
   }
 }
 
+/** Just the mic (AR mode, where the camera belongs to the AR session) */
+export async function openMic() {
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  } catch (err) {
+    err.code = err.name === "NotAllowedError" ? "mic_denied" : "mic_failed";
+    throw err;
+  }
+}
+
 /** Call `cb(now, meta)` for each new frame the video shows (requestVideoFrameCallback where there is one) */
 export function onEveryFrame(video, cb) {
   let stopped = false;

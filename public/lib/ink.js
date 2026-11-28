@@ -194,7 +194,7 @@ export function flightAt(from, to, p) {
 /** Which way an arrow should come in from: of the directions given (radians), the one whose ray from the target
  *  crosses the least detail in `gray` (a w × h luminance image), and keeps the tail inside `bounds` (in the same
  *  pixel units as x, y, r0, r1), away from `avoid` points. Returns an angle (the direction from target to tail). */
-export function emptiestSide(gray, w, h, x, y, r0, r1, { bounds = null, avoid = [], dirs = 16 } = {}) {
+export function emptiestSide(gray, w, h, x, y, r0, r1, { bounds = null, avoid = [], dirs = 16, reach = r1 } = {}) {
   let best = -Math.PI / 4, bestScore = Infinity;
   for (let k = 0; k < dirs; k++) {
     const a = (k / dirs) * TAU;
@@ -213,7 +213,8 @@ export function emptiestSide(gray, w, h, x, y, r0, r1, { bounds = null, avoid = 
       }
     }
     let score = n ? energy / n : 0;
-    const tail = [x + cx * r1, y + cy * r1];
+    // (the tail, and its label beyond it, must stay inside the bounds: `reach` is how far that goes)
+    const tail = [x + cx * reach, y + cy * reach];
     if (bounds) {
       const [bx0, by0, bx1, by1] = bounds;
       const out = Math.max(0, bx0 - tail[0]) + Math.max(0, tail[0] - bx1) + Math.max(0, by0 - tail[1]) + Math.max(0, tail[1] - by1);

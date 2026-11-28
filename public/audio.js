@@ -52,6 +52,7 @@ export class Sound {
       this.onChunk?.(pcm, e.data.rms);
     };
     this.micSource.connect(this.node);
+    if (this.recDest) this.micSource.connect(this.recDest);
   }
 
   stopMic() {
@@ -102,6 +103,26 @@ export class Sound {
   /** Whether the model's voice is playing */
   get playing() {
     return !!this.ctx && this.ctx.currentTime < this.next;
+  }
+
+  /** A stream of everything heard in the session (showme's voice, the chime and the mic), for a recorded clip */
+  recordStream() {
+    if (!this.ctx) return null;
+    this.recDest = this.ctx.createMediaStreamDestination();
+    this.out.connect(this.recDest);
+    this.micSource?.connect(this.recDest);
+    return this.recDest.stream;
+  }
+
+  stopRecordStream() {
+    if (!this.recDest) return;
+    try {
+      this.out.disconnect(this.recDest);
+      this.micSource?.disconnect(this.recDest);
+    } catch {
+      /* gone */
+    }
+    this.recDest = null;
   }
 
   /** A short two-note chime for a step done */

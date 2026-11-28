@@ -102,15 +102,25 @@ export const LIVE_TOOLS = [
   },
 ];
 
-/** The Live session's setup message (the `setup` object), for a model, a voice, and an optional resumption handle */
-export function liveSetup({ model, voice, handle, lang } = {}) {
+/** The voices a Live session can speak in (Gemini's prebuilt voices) */
+export const LIVE_VOICES = ["Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr"];
+
+/** The Live session's setup message (the `setup` object), for a model, a voice, and an optional resumption handle.
+ *  `lang` is a BCP-47 tag: the device's language (`strict` false: a default the user can talk their way out of) or
+ *  one the user picked (`strict`: always). */
+export function liveSetup({ model, voice, handle, lang, strict = false } = {}) {
   const name = String(model || "").startsWith("models/") ? model : `models/${model}`;
-  const langLine = lang ? `\n- The user's device language is ${lang}; use it unless they speak another language.` : "";
+  const langName = lang ? languageName(lang) : "";
+  const langLine = !lang
+    ? ""
+    : strict
+      ? `\n- Always speak ${langName} (${lang}), whatever language the user speaks, and write step text in it.`
+      : `\n- The user's device language is ${langName} (${lang}); use it unless they speak another language.`;
   return {
     model: name,
     generationConfig: {
       responseModalities: ["AUDIO"],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || "Puck" } } },
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: LIVE_VOICES.includes(voice) ? voice : "Puck" } } },
     },
     systemInstruction: { parts: [{ text: LIVE_SYSTEM + langLine }] },
     tools: [{ functionDeclarations: LIVE_TOOLS }],
@@ -119,6 +129,16 @@ export function liveSetup({ model, voice, handle, lang } = {}) {
     contextWindowCompression: { slidingWindow: {} },
     sessionResumption: handle ? { handle } : {},
   };
+}
+
+/** A language's own name for a BCP-47 tag ("fr-CA" → "français (Canada)"), or the tag */
+export function languageName(tag) {
+  try {
+    const base = new Intl.DisplayNames([tag], { type: "language" }).of(tag);
+    return base || tag;
+  } catch {
+    return tag;
+  }
 }
 
 // ------------------------------------------------------------------ snapshot
@@ -136,7 +156,7 @@ Answer with ONE JSON object:
   then give no marks; else "".
 Rules: only mark things you can actually see. Never guess a location. Keep labels short.`;
 
-export function snapshotPrompt({ conv, width, height, question, history, lang }) {
+export function snapshotPrompt({ conv, width, height, question, history, lang, strict = false }) {
   const coords =
     conv === "gemini"
       ? `Coordinates: each mark has "point": [y, x] (the target) and "box": [ymin, xmin, ymax, xmax], normalized 0-1000 with the origin at the top-left. Give "point" for arrows and "box" for circles and boxes; leave the other as [].`
@@ -148,7 +168,11 @@ export function snapshotPrompt({ conv, width, height, question, history, lang })
   return [
     SNAPSHOT_RULES,
     coords,
-    lang ? `Answer in the language of the question (the device is set to ${lang}).` : "Answer in the language of the question.",
+    strict && lang
+      ? `Answer (say, step text, labels) in ${languageName(lang)} (${lang}), whatever language the question is in.`
+      : lang
+        ? `Answer in the language of the question (the device is set to ${languageName(lang)}).`
+        : "Answer in the language of the question.",
     past ? `Earlier in this conversation:\n${past}` : "",
     `The user's question: ${question || "What am I looking at, and what should I do?"}`,
   ]

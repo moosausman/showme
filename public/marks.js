@@ -2,7 +2,8 @@
 // cover mapping, moved smoothly to where the tracker says the thing is, faded with a "finding it…" pulse when the
 // tracker loses it, and shown as an arrow at the screen's edge when it's off screen.
 import { coverMap, screenSize, toImage, toScreen } from "./lib/cover.js";
-import { emptiestSide, endAngle, handArrowBody, handBox, handHead, handOval, pathD } from "./lib/ink.js";
+import { emptiestSide, pathD } from "./lib/ink.js";
+import { arrowLength, markShape } from "./lib/markshape.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const el = (tag, attrs = {}, parent) => {
@@ -31,6 +32,7 @@ export class MarkLayer {
     this.nextId = 1;
     this.dim = false;
     this.gray = null; // () => {gray, w, h} for the emptier-side choice when there's no tracker frame (a frozen frame)
+    this.ar = null; // the ARView, in AR mode
     this.layer = el("g", { class: "marks" }, svg);
     this.edges = el("g", { class: "edges" }, svg);
     this.last = performance.now();
@@ -68,7 +70,11 @@ export class MarkLayer {
       state: "ok",
       shown: null, // [sx, sy] on screen, smoothed
     };
-    if (follow && this.tracker?.ready && this.tracker.tw) {
+    if (this.ar && ref?.ar) {
+      // AR mode: pinned in the world, from where the camera was when the model saw it
+      m.pin = this.ar.pin(ref, spec.x, spec.y);
+      this.updatePin(m, this.map());
+    } else if (follow && this.tracker?.ready && this.tracker.tw) {
       m.anchor = this.tracker.anchor(ref, spec.x, spec.y);
       const a = m.anchor ? this.tracker.get(m.anchor) : null;
       if (a) {
@@ -111,6 +117,7 @@ export class MarkLayer {
         continue;
       }
       if (m.anchor) this.tracker?.drop(m.anchor);
+      if (m.pin) this.ar?.drop(m.pin);
       m.g.classList.add("leaving");
       m.pill?.classList.add("leaving");
       m.edge?.remove();
@@ -134,26 +141,20 @@ export class MarkLayer {
     const g = el("g", { class: `mark mark-${m.kind}`, "data-id": m.id, "data-state": "ok" }, this.layer);
     m.g = g;
     const seed = `${m.id}:${m.label}`;
-    const strokes = [];
+    m.seed = seed;
     if (m.kind === "arrow") {
-      const L = clamp(Math.min(map.W, map.H) * 0.19, 64, 120);
-      const gap = 11;
-      const angle = this.inAngle(m, map, L);
-      const dir = [Math.cos(angle), Math.sin(angle)];
-      const tail = [dir[0] * L, dir[1] * L];
-      const tip = [dir[0] * gap, dir[1] * gap];
-      const body = handArrowBody(tail, tip, seed);
-      const head = handHead(tip, endAngle(body), seed, 15);
-      strokes.push(body, head);
-      m.angle = angle;
-      m.tail = tail;
+      const L = arrowLength(map.W, map.H);
+      m.shape = markShape("arrow", { seed, angle: this.inAngle(m, map, L), length: L });
+      m.angle = m.shape.angle;
+      m.tail = m.shape.tail;
       // the target dot and its ring
       el("circle", { class: "ring", r: 13 }, g);
       el("circle", { class: "dot", r: 4.5 }, g);
     } else {
       m.built = this.shapeSize(m, map);
-      strokes.push(...this.shapeStrokes(m, m.built, seed));
+      m.shape = markShape(m.kind, { seed, w: m.built.w, h: m.built.h });
     }
+    const strokes = m.shape.strokes;
     m.paths = [];
     strokes.forEach((pts, i) => {
       const d = pathD(pts);
@@ -181,18 +182,13 @@ export class MarkLayer {
     return { w: Math.max(18, w * m.scale), h: Math.max(18, h * m.scale), scale: m.scale };
   }
 
-  shapeStrokes(m, size, seed) {
-    const box = { x: -size.w / 2, y: -size.h / 2, w: size.w, h: size.h };
-    return [m.kind === "box" ? handBox(box, seed, 6) : handOval(box, seed, 6)];
-  }
-
   /** Rebuild a circle or box when the thing on screen has grown or shrunk (the phone moved closer or away) */
   resize(m, map) {
     const s = this.shapeSize(m, map);
     if (Math.abs(s.w / m.built.w - 1) < 0.1 && Math.abs(s.h / m.built.h - 1) < 0.1) return;
     m.built = s;
-    const [pts] = this.shapeStrokes(m, s, `${m.id}:${m.label}`);
-    const d = pathD(pts);
+    m.shape = markShape(m.kind, { seed: m.seed, w: s.w, h: s.h });
+    const d = pathD(m.shape.strokes[0]);
     for (const p of m.paths) p.setAttribute("d", d);
   }
 
@@ -210,9 +206,12 @@ export class MarkLayer {
       const [u, v] = toImage(map, o.shown[0] + (o.tail?.[0] || 0), o.shown[1] + (o.tail?.[1] || 0));
       return [u * w, v * h];
     });
+    // (room for the label beyond the tail: about half its width, more for a long one)
+    const room = 30 + Math.min(70, (m.label || "").length * 4);
     return emptiestSide(src?.gray || null, w, h, m.u * w, m.v * h, 24 * k, L * k, {
       bounds: [u0 * w, v0 * h, u1 * w, v1 * h],
       avoid,
+      reach: (L + room) * k,
     });
   }
 
@@ -225,7 +224,8 @@ export class MarkLayer {
     const ease = 1 - Math.exp(-dt / 50);
     const safe = this.safe();
     for (const m of this.marks) {
-      if (m.anchor) {
+      if (m.pin) this.updatePin(m, map);
+      else if (m.anchor) {
         const a = this.tracker.get(m.anchor);
         if (a) {
           m.u = a.u;
@@ -245,7 +245,7 @@ export class MarkLayer {
       const [sx, sy] = m.shown;
       // off screen, or under the step card / the top bar: point to it from the edge of the clear area instead
       const off = sx < 6 || sx > map.W - 6 || sy < safe.top - 4 || sy > map.H - safe.bottom + 4;
-      const lost = m.anchor ? m.conf < LOST_CONF : false;
+      const lost = m.anchor || m.pin ? m.conf < LOST_CONF : false;
       const state = off ? "off" : lost ? "lost" : "ok";
       if (state !== m.state) {
         m.state = state;
@@ -277,6 +277,25 @@ export class MarkLayer {
         m.edgeAt = [ex, ey, ang];
       }
     }
+  }
+
+  /** An AR mark: where its pin in the world is on the screen now (in AR mode the "image" is the screen itself) */
+  updatePin(m, map) {
+    const p = this.ar?.project(m.pin, map.W, map.H);
+    if (!p) {
+      m.conf = 0;
+      return;
+    }
+    if (p.inFront) {
+      m.u = p.x / map.W;
+      m.v = p.y / map.H;
+    } else {
+      // behind the phone: off the bottom of the screen
+      m.u = 0.5;
+      m.v = 1.6;
+    }
+    m.conf = p.conf;
+    m.pinState = p.state;
   }
 
   placePill(m, map, safe) {

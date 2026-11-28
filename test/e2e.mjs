@@ -8,6 +8,8 @@
 //   3. live failing twice → snapshot mode
 //   4. snapshot (mock answer): freeze, marks, Next/Back, back to the live view with the marks following
 //   5. the access code
+//   6. AR mode, with a stand-in WebXR device (test/fake-xr.js)
+//   7. history, the share card, a recorded clip, settings
 //
 // Screenshots and a report go to test/out/.   node test/e2e.mjs [--headed] [--only <part of a test's name>]
 import { spawn } from "node:child_process";
@@ -192,6 +194,11 @@ await test("live (scripted): marks stick to the port and auto-advance", async ()
   // every mark must stay on its target: within 5% of the screen width (plan §10), even the one the model didn't name
   // a frame for (by then the app has learnt how long the model takes)
   check(marksReport.length === 4, `expected four marks, got ${JSON.stringify(marksReport)}`);
+  const tasks = await page.evaluate(() => import("/history.js").then((m) => m.listTasks()));
+  report.live.history = tasks.map((t) => ({ question: t.question, steps: t.steps.length, done: t.done, shot: !!t.shot?.image, marks: t.shot?.marks?.length }));
+  check(tasks.length === 1 && tasks[0].done && tasks[0].steps.length === 2, `history: ${JSON.stringify(report.live.history)}`);
+  check(tasks[0].question === "How do I connect this to the TV?", `the task's question: ${tasks[0].question}`);
+  check(tasks[0].shot?.image?.startsWith("data:image/jpeg") && tasks[0].shot.marks.length === 1, "the task has no picture with its mark");
   for (const m of marksReport) check(m.median < 0.05 && m.p90 < 0.07, `mark ${m.id} drifted: median ${pct(m.median)}, p90 ${pct(m.p90)}`);
   await context.close();
 });
@@ -200,6 +207,7 @@ await test("live (scripted): marks stick to the port and auto-advance", async ()
 
 await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resumed reconnect", async () => {
   const { context, page } = await phone();
+  await context.addInitScript(() => localStorage.setItem("showme:settings", JSON.stringify({ voice: "Kore", lang: "fr-FR" })));
   const conns = [];
   await page.routeWebSocket(/generativelanguage\.googleapis\.com/, (ws) => {
     const c = { url: ws.url(), setup: null, frames: 0, audio: 0, texts: [], responses: [] };
@@ -243,6 +251,8 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   check(a.audio >= 40, `expected mic audio chunks, got ${a.audio}`);
   check(a.responses.some((r) => r.id === "c1" && r.name === "set_steps" && r.response.ok), "set_steps not answered");
   check(a.responses.some((r) => r.id === "c2" && r.name === "point_at" && r.response.ok && r.response.frame_id > 0), `point_at not answered with a frame: ${JSON.stringify(a.responses)}`);
+  check(a.setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName === "Kore", "the chosen voice wasn't used");
+  check(/Always speak .*\(fr-FR\)/.test(a.setup.systemInstruction.parts[0].text), "the chosen language wasn't used");
   check(b, "didn't reconnect after GoAway");
   check(b.setup?.sessionResumption?.handle === "handle-1", `reconnect didn't resume: ${JSON.stringify(b.setup?.sessionResumption)}`);
   check(b.frames >= 1, "no frames after reconnecting");
@@ -303,6 +313,125 @@ await test("snapshot: ask, marks on the frozen frame, steps, back to live with t
   const followed = await page.evaluate(() => window.__showme.marks.marks.map((m) => !!m.anchor));
   check(followed.length === 1 && followed[0], `marks not following the live video: ${followed}`);
   await shot(page, "snapshot-3-live");
+  await context.close();
+});
+
+// ---------------------------------------------------------------- 7. history, share card, clip, settings
+
+await test("history, the share card, a recorded clip and settings", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=1`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#askbar:not([hidden])");
+  await page.waitForTimeout(600);
+  // record while asking and going through the steps
+  await page.click("#btn-rec");
+  await page.fill("#ask-input", "how do I connect this to the TV?");
+  await page.click("#btn-send");
+  await page.waitForSelector("#overlay .mark", { timeout: 5000 });
+  await page.waitForTimeout(1200);
+  for (let i = 0; i < 3; i++) {
+    await page.click("#btn-next");
+    await page.waitForTimeout(500);
+  }
+  check((await page.textContent("#step-count")) === "All done", "not done");
+  check(await page.isVisible("#btn-share"), "no Share button when done");
+  await page.click("#btn-rec");
+  await page.waitForSelector("#sheet:not([hidden]) video.preview", { timeout: 8000 });
+  const clip = await page.evaluate(() => ({ size: window.__showme.lastClip.blob.size, type: window.__showme.lastClip.type, ms: window.__showme.lastClip.ms }));
+  const playable = await page.evaluate(() => new Promise((r) => {
+    const v = document.querySelector("#sheet video");
+    if (v.readyState >= 1) return r(true);
+    v.onloadedmetadata = () => r(true);
+    v.onerror = () => r(false);
+    setTimeout(() => r(v.readyState >= 1), 3000);
+  }));
+  report.clip = { ...clip, playable };
+  check(clip.size > 20000 && clip.ms > 3000, `the clip is too small: ${JSON.stringify(clip)}`);
+  check(playable, "the clip doesn't load in a video element");
+  await shot(page, "clip");
+  const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 5000 }), page.click("#sheet .row-actions .btn:not(.ghost)")]);
+  check(/^showme-.*\.(webm|mp4)$/.test(dl.suggestedFilename()), `clip file name: ${dl.suggestedFilename()}`);
+  await page.click("#sheet [data-close].round");
+  // the share card
+  await page.click("#btn-share");
+  await page.waitForSelector("#sheet:not([hidden]) img.preview");
+  const card = await page.evaluate(() => new Promise((r) => {
+    const img = document.querySelector("#sheet img.preview");
+    const done = () => r([img.naturalWidth, img.naturalHeight]);
+    img.complete ? done() : (img.onload = done);
+  }));
+  check(card[0] === 1080 && card[1] === 1350, `card size ${card}`);
+  await page.waitForTimeout(400);
+  await shot(page, "share-sheet");
+  const [png] = await Promise.all([page.waitForEvent("download", { timeout: 5000 }), page.click("#sheet .row-actions .btn")]);
+  await png.saveAs(`${out}share-card.png`);
+  await page.click("#sheet [data-close].round");
+  // history: the task is there, with its card; do it again; delete
+  await page.click("#btn-menu");
+  await page.click("#menu-history");
+  await page.waitForSelector("#sheet .tasks li");
+  check((await page.locator("#sheet .tasks li").count()) === 1, "history should have one task");
+  check((await page.textContent("#sheet .t-meta")).includes("done ✓"), "the task isn't shown as done");
+  await page.waitForTimeout(400); // (the sheet slides up)
+  await shot(page, "history");
+  await page.click("#sheet .tasks button");
+  await page.waitForSelector("#sheet img.preview");
+  check(!(await page.isHidden("#sheet-back")), "no way back to the list");
+  await page.click("#sheet .row-actions .btn.danger");
+  await page.waitForSelector("#sheet .empty");
+  await page.click("#sheet [data-close].round");
+  // settings
+  await page.click("#btn-menu");
+  await page.click("#menu-settings");
+  await page.selectOption("#set-lang", "ur-PK");
+  await page.selectOption("#set-voice", "Leda");
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("showme:settings")));
+  check(saved.lang === "ur-PK" && saved.voice === "Leda", `settings not kept: ${JSON.stringify(saved)}`);
+  await page.waitForTimeout(400);
+  await shot(page, "settings");
+  await context.close();
+});
+
+// ---------------------------------------------------------------- 6. AR mode (a stand-in WebXR device)
+
+await test("AR mode: a mark pinned in 3D from a frame seen 1.2 s earlier stays on the button", async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, permissions: ["camera", "microphone"] });
+  await context.addInitScript({ content: await readFile(`${root}test/fake-xr.js`, "utf8") });
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("     page error:", e.message));
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-ar.json`);
+  await page.waitForSelector("#ar-row:not([hidden])", { timeout: 3000 });
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-ar='true']", { timeout: 5000 });
+  const t0 = Date.now();
+  const errs = [];
+  let shotTaken = false;
+  while (Date.now() - t0 < 9500) {
+    const s = await page.evaluate(async () => {
+      const truth = await window.__fakeXR.truthScreen();
+      const g = document.querySelector("#overlay .mark:not(.leaving)");
+      if (!truth || !g) return null;
+      return { err: Math.hypot(+g.dataset.sx - truth.x, +g.dataset.sy - truth.y) / innerWidth, state: g.dataset.state, pin: window.__showme.marks.marks[0]?.pinState };
+    });
+    if (s) errs.push({ ...s, t: Date.now() - t0 });
+    if (!shotTaken && errs.length > 25) {
+      await shot(page, "ar-pinned");
+      shotTaken = true;
+    }
+    await page.waitForTimeout(100);
+  }
+  const settled = errs.filter((e, i) => i > 3).map((e) => e.err).sort((a, b) => a - b);
+  const median = settled[settled.length >> 1], p90 = settled[Math.floor(settled.length * 0.9)];
+  const pinStates = [...new Set(errs.map((e) => e.pin))];
+  const sent = await page.evaluate(() => window.__showme.client.frames.length);
+  report.ar = { samples: settled.length, median, p90, max: settled[settled.length - 1], pinStates, framesSent: sent, hits: await page.evaluate(() => window.__fakeXR.hits), anchors: await page.evaluate(() => window.__fakeXR.anchors) };
+  console.log(`     AR mark: median ${(median * 100).toFixed(1)}%, p90 ${(p90 * 100).toFixed(1)}% of screen width over ${settled.length} samples; pin ${pinStates.join(" → ")}; ${sent} frames sent`);
+  check(settled.length > 30, `too few samples (${settled.length})`);
+  check(pinStates.includes("anchored"), `the mark was never anchored: ${pinStates}`);
+  check(median < 0.02 && p90 < 0.04, `the AR mark is off the button: median ${(median * 100).toFixed(1)}%`);
+  check(sent >= 6, `expected ~1 camera frame a second to the model, got ${sent}`);
+  check((await page.textContent("#step-count")) === "All done", "didn't finish");
   await context.close();
 });
 

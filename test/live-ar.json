@@ -1,0 +1,11 @@
+{
+  "name": "e2e: AR mode, a mark pinned on the red button from a frame seen 1.2 s earlier",
+  "events": [
+    { "at": 700, "type": "user-text", "text": "Which button turns it on?" },
+    { "at": 1500, "type": "tool", "name": "set_steps", "args": { "steps": [{ "text": "Press the red button", "done_when": "the light comes on" }] } },
+    { "at": 1600, "type": "model-text", "text": "The red one, here." },
+    { "at": 3000, "type": "tool", "name": "point_at", "seenAgo": 1200, "withFrame": true, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "Power", "point": { "truth": "target" } }] } },
+    { "at": 9000, "type": "tool", "name": "step_done", "args": { "step": 1 } },
+    { "at": 9100, "type": "model-text", "text": "That's it, it's on." }
+  ]
+}

@@ -3,7 +3,7 @@
 //
 // Phases: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; ended; error.
 import { Buddy } from "./buddy.js";
-import { FrameGrabber, onEveryFrame, openCamera } from "./camera.js";
+import { FrameGrabber, onEveryFrame, openCamera, openMic } from "./camera.js";
 import { Sound } from "./audio.js";
 import { normAnswer, normLiveSteps, normMarks } from "./lib/norm.js";
 import { LiveClient } from "./live.js";
@@ -11,6 +11,11 @@ import { MarkLayer } from "./marks.js";
 import { MockLive } from "./mock-live.js";
 import { canListen, hush, Listener, say } from "./speech.js";
 import { Tracker } from "./tracker.js";
+import { effectiveLang, LANGUAGES, loadSettings, saveSettings, VOICES } from "./settings.js";
+import { ago, clearTasks, deleteTask, getTask, listTasks, newTaskId, saveTask } from "./history.js";
+import { renderCard as renderShareCard, shareFile, toBlob } from "./sharecard.js";
+import { canRecord, clipName, Recorder } from "./recorder.js";
+import { ARView, arSupported } from "./xr.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -52,6 +57,9 @@ const S = {
   awaitingReply: false,
   sessionTimer: 0,
   busy: false,
+  task: null, // the task being done, as kept in history
+  lastUser: "", // what the user said last (a task's question)
+  settings: loadSettings(),
 };
 
 let stream = null;
@@ -92,7 +100,7 @@ function setPhase(phase) {
 function setMode(mode) {
   S.mode = mode;
   app.dataset.mode = mode;
-  $("btn-mode").textContent = mode === "live" ? "Snapshot" : "Live";
+  $("menu-mode").textContent = mode === "live" ? "Switch to snapshot" : "Switch to live";
   $("askbar").hidden = mode !== "snapshot" || S.phase === "idle";
   $("btn-hold").hidden = !canListen();
   updateStatus();
@@ -196,6 +204,7 @@ function renderCard() {
   $("btn-back").disabled = S.current === 0 && !S.done;
   $("btn-next").textContent = S.done ? "Close" : S.current === n - 1 ? "Done" : "Next";
   $("btn-live").hidden = !(S.mode === "snapshot" && S.frozen);
+  $("btn-share").hidden = !S.done;
   layoutBottom();
 }
 
@@ -231,6 +240,11 @@ function goToStep(i, { tellModel = false, why = "" } = {}) {
   }
   if (S.mode === "snapshot") showSnapshotMarks();
   renderCard();
+  if (S.task) {
+    S.task.reached = S.done ? S.steps.length : S.current;
+    S.task.done = S.done;
+    keepTask();
+  }
   if (tellModel && S.mode === "live" && client?.ready) {
     if (S.done) client.sendText(`[phone] The user marked the last step done (${why}). The procedure is finished.`);
     else client.sendText(`[phone] The user ${why}. Now on step ${S.current + 1} of ${n}: "${S.steps[S.current].text}". Say it briefly and call point_at for it.`);
@@ -261,6 +275,7 @@ function runTool(name, args) {
       S.pendingDone = null;
       marks.clear();
       renderCard();
+      startTask({ mode: "live", question: S.lastUser, steps });
       return { ok: true, steps: steps.length, current_step: 1 };
     }
     case "point_at": {
@@ -278,6 +293,7 @@ function runTool(name, args) {
       marks.clear((m) => m.step === step || m.step === 0 || step === 0);
       for (const spec of specs) marks.add(spec, { ref: frame?.ref ?? null, step });
       marks.setDim(false);
+      if (S.task && !S.task.shot && specs.length) setTimeout(() => takeShot().then((shot) => S.task && !S.task.shot && shot && ((S.task.shot = shot), keepTask())), 600);
       if ($("banner").dataset.kind === "need_view") banner(null);
       return { ok: true, frame_id: frame?.id ?? null, placed: specs.length, ...(specs.length < (args.marks?.length || 0) ? { note: "some marks had no valid point or box" } : {}) };
     }
@@ -339,7 +355,8 @@ function framesPaused() {
 }
 
 async function getToken(handle) {
-  const res = await api("/api/live-token", { method: "POST", body: JSON.stringify({ handle, lang: navigator.language }) });
+  const { lang, strict } = effectiveLang(S.settings);
+  const res = await api("/api/live-token", { method: "POST", body: JSON.stringify({ handle, lang, strict, voice: S.settings.voice }) });
   return res;
 }
 
@@ -353,7 +370,10 @@ async function startLive() {
     if (client !== c) return;
     setPhase("live");
     S.lastVoiceAt = performance.now();
-    if (!e.detail.resumed && S.steps.length && !S.done) {
+    if (!e.detail.resumed && S.redo) {
+      S.redo();
+      S.redo = null;
+    } else if (!e.detail.resumed && S.steps.length && !S.done) {
       // a new session (not a resumed one) in the middle of a task: tell it where we are
       const list = S.steps.map((s, i) => `${i + 1}. ${s.text} (done when: ${s.done_when})`).join(" ");
       c.sendText(`[phone] Continuing a task from a previous session. Steps: ${list} We're on step ${S.current + 1}. Call point_at for it when you can see it. Don't call set_steps again unless the user asks for something new.`);
@@ -378,11 +398,16 @@ async function startLive() {
   c.addEventListener("user-text", (e) => {
     if (caps.model) endCaption("model");
     caption("user", e.detail.text);
+    S.lastUser = caps.user.trim();
     S.lastVoiceAt = performance.now();
   });
   c.addEventListener("model-text", (e) => {
     if (caps.user) endCaption("user");
     caption("model", e.detail.text);
+    if (S.task && (S.task.say || "").length < 240) {
+      S.task.say = `${S.task.say || ""}${e.detail.text}`.replace(/\s+/g, " ").trim();
+      keepTask();
+    }
     S.mockTalking = MOCK === "live";
     clearTimeout(S.mockTalkTimer);
     S.mockTalkTimer = setTimeout(() => (S.mockTalking = false), 1800);
@@ -550,7 +575,7 @@ async function ask(question) {
     } else {
       answer = await api("/api/ask", {
         method: "POST",
-        body: JSON.stringify({ image, width: shot.w, height: shot.h, question, history: S.history, lang: navigator.language, provider: params.get("provider") || undefined }),
+        body: JSON.stringify({ image, width: shot.w, height: shot.h, question, history: S.history, ...effectiveLang(S.settings), provider: params.get("provider") || undefined }),
       });
     }
     showAnswer(answer, question);
@@ -571,7 +596,7 @@ function showAnswer(a, question) {
   if (S.history.length > 4) S.history.shift();
   if (a.say) {
     caption("model", a.say, false);
-    say(a.say, navigator.language);
+    if (S.settings.speak) say(a.say, effectiveLang(S.settings).lang);
   }
   S.caution = a.caution;
   if (a.need_view) {
@@ -581,6 +606,9 @@ function showAnswer(a, question) {
   S.steps = a.steps;
   S.current = 0;
   S.done = false;
+  if (a.steps.length) {
+    startTask({ mode: "snapshot", question, steps: a.steps, say: a.say, shot: shotOf(frozen, a.steps[0].marks || []) });
+  }
   // nothing to show on this frame (or it needs another view): back to the live camera
   if (!S.steps.length || a.need_view) unfreeze();
   showSnapshotMarks();
@@ -611,8 +639,8 @@ function unfreeze() {
 }
 
 let grayCache = null;
-function grayOf(canvas) {
-  if (grayCache?.src === canvas && grayCache.w === canvas.width) return grayCache;
+function grayOf(canvas, version = 0) {
+  if (grayCache?.src === canvas && grayCache.w === canvas.width && grayCache.version === version) return grayCache;
   const w = 320, h = Math.round((canvas.height / canvas.width) * 320);
   const c = document.createElement("canvas");
   c.width = w;
@@ -622,7 +650,7 @@ function grayOf(canvas) {
   const d = ctx.getImageData(0, 0, w, h).data;
   const gray = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) gray[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
-  grayCache = { src: canvas, gray, w, h };
+  grayCache = { src: canvas, gray, w, h, version };
   return grayCache;
 }
 
@@ -693,6 +721,7 @@ async function start(mode) {
   $("btn-start").disabled = true;
   const typed = $("code-input").value.trim();
   if (typed) keepCode(typed);
+  if (mode === "live" && S.arSupported && S.settings.ar && !S.arFailed && !stream) return startAR();
   try {
     // in the tap, before anything waits: iPhone allows sound only from a tap
     const unlocking = sound.unlock().catch(() => {});
@@ -731,6 +760,95 @@ async function start(mode) {
   }
 }
 
+// ------------------------------------------------------------------ AR mode (Android): marks pinned in 3D
+
+async function startAR() {
+  const ar = new ARView({ root: app, onFrame: onARFrame });
+  // the AR session first, while this is still the tap
+  const starting = ar.start();
+  const unlocking = sound.unlock().catch(() => {});
+  try {
+    await starting;
+  } catch (err) {
+    console.warn("AR didn't start:", err.message);
+    S.arFailed = true;
+    toast(err.code === "ar_no_camera" ? "AR here can't share the camera, so marks follow the video instead." : "AR didn't start, so marks follow the video instead.", 5000);
+    $("btn-start").disabled = false;
+    return start("live");
+  }
+  try {
+    const [micStream, session] = await Promise.all([MOCK === "live" ? null : openMic(), MOCK ? { live: true } : api("/api/session"), unlocking]);
+    stream = micStream;
+    S.ar = ar;
+    marks.ar = ar;
+    marks.gray = () => (ar.camera.width ? grayOf(ar.camera, ar.grabs) : null);
+    app.dataset.ar = "true";
+    document.documentElement.classList.add("ar");
+    ar.addEventListener("end", onAREnd);
+    $("code-row").hidden = true;
+    keepAwake(true);
+    if (session.live === false) {
+      toast("Live mode isn't set up on this server.", 4000);
+      return end();
+    }
+    await startLive();
+  } catch (err) {
+    ar.end();
+    stopEverything();
+    setPhase("idle");
+    if (err.status === 401) {
+      $("code-row").hidden = false;
+      keepCode("");
+      showStartError("Enter your access code to start.");
+    } else showStartError(err.code === "mic_denied" ? "Live mode needs the microphone. Allow it for this site, then tap Start." : err.message || String(err));
+  } finally {
+    $("btn-start").disabled = false;
+  }
+}
+
+/** Every AR frame: the marks follow (from the phone's own idea of where it is), and once a second a camera image
+ *  goes to the model */
+function onARFrame(rec) {
+  const ar = S.ar;
+  if (!ar) return;
+  const r = overlay.getBoundingClientRect();
+  if (marks.iw !== r.width || marks.ih !== r.height) marks.setImageSize(r.width, r.height);
+  drawOnce(performance.now());
+  if (rec.grabbed) ar.grabs = (ar.grabs || 0) + 1;
+  if (rec.grabbed && S.arModelFrame && client?.ready) {
+    S.arModelFrame = false;
+    const frame = grabber.grab(ar.camera, ar.camera.width, ar.camera.height, rec);
+    const c = client;
+    grabber.jpeg().then((b64) => c === client && c.sendFrame(b64, frame));
+  }
+  // (a clip being recorded needs the camera image more often than once a second)
+  if (recorder.recording && rec.tick % 3 === 0) ar.grabNext(480);
+  if (S.mode !== "live" || S.phase !== "live" || !client?.ready) return;
+  const now = performance.now();
+  if (framesPaused() && !S.forceFrame) return;
+  if (now - S.lastFrameAt < FRAME_MS && !S.forceFrame) return;
+  S.forceFrame = false;
+  S.lastFrameAt = now;
+  S.arModelFrame = true;
+  ar.grabNext(768);
+}
+
+function onAREnd() {
+  if (!S.ar) return;
+  leaveAR();
+  if (client) endLive("AR ended. Tap Start to carry on; your steps are kept.");
+}
+
+function leaveAR() {
+  const ar = S.ar;
+  S.ar = null;
+  marks.ar = null;
+  marks.gray = null;
+  app.dataset.ar = "";
+  document.documentElement.classList.remove("ar");
+  ar?.end();
+}
+
 // keep the screen on while the camera's up (a phone dimming mid-step is the worst time)
 let wakeLock = null;
 async function keepAwake(on) {
@@ -748,6 +866,7 @@ async function keepAwake(on) {
 }
 
 function stopEverything() {
+  if (S.ar) leaveAR();
   keepAwake(false);
   clearTimeout(S.sessionTimer);
   hush();
@@ -765,12 +884,245 @@ function stopEverything() {
 }
 
 function end() {
+  if (recorder.recording) stopRecording();
   endLive();
   stopEverything();
+  S.task = null;
   S.steps = [];
   S.done = false;
   S.caution = null;
   setPhase("idle");
+}
+
+// ------------------------------------------------------------------ history: tasks kept on this phone
+
+/** A new task (a procedure set by the model, or a snapshot answer), kept in history */
+function startTask({ mode, question, steps, say: said = "", shot = null }) {
+  S.task = {
+    id: newTaskId(),
+    at: Date.now(),
+    mode,
+    question: (question || "").slice(0, 200),
+    say: said,
+    steps: steps.map((x) => ({ text: x.text, done_when: x.done_when, ...(x.marks ? { marks: x.marks } : {}) })),
+    reached: 0,
+    done: false,
+    lang: effectiveLang(S.settings).lang,
+    shot,
+  };
+  keepTask();
+}
+
+let keepTimer = 0;
+function keepTask() {
+  clearTimeout(keepTimer);
+  const t = S.task;
+  keepTimer = setTimeout(() => t && saveTask(t).catch(() => {}), 400);
+}
+
+/** A picture of `src` (a canvas or the video) at 640 px, with these marks: for the history and the share card */
+function shotOf(src, specs) {
+  const w0 = src.videoWidth || src.width, h0 = src.videoHeight || src.height;
+  if (!w0 || !h0) return null;
+  const k = Math.min(1, 640 / Math.max(w0, h0));
+  const c = document.createElement("canvas");
+  c.width = Math.round(w0 * k);
+  c.height = Math.round(h0 * k);
+  c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+  return { image: c.toDataURL("image/jpeg", 0.8), w: c.width, h: c.height, marks: specs.map((m) => ({ kind: m.kind, x: m.x, y: m.y, w: m.w, h: m.h, label: m.label })) };
+}
+
+/** The picture on screen now, with the marks where they are now */
+async function takeShot() {
+  const src = S.frozen ? frozen : video;
+  const live = marks.marks.filter((m) => m.state !== "off").map((m) => ({ kind: m.kind, x: m.u, y: m.v, w: (m.spec.w || 0) * (m.scale || 1), h: (m.spec.h || 0) * (m.scale || 1), label: m.label }));
+  return shotOf(src, live);
+}
+
+// ------------------------------------------------------------------ sheets: settings, history, share card, clips
+
+const sheet = { stack: [] };
+function openSheet(title, render, { push = false } = {}) {
+  if (!push) sheet.stack = [];
+  sheet.stack.push({ title, render });
+  showSheet();
+}
+function showSheet() {
+  const top = sheet.stack[sheet.stack.length - 1];
+  if (!top) return closeSheet();
+  $("sheet-title").textContent = top.title;
+  $("sheet-back").hidden = sheet.stack.length < 2;
+  const body = $("sheet-body");
+  body.innerHTML = "";
+  top.render(body);
+  $("sheet").hidden = false;
+}
+function closeSheet() {
+  sheet.stack = [];
+  $("sheet").hidden = true;
+  $("sheet-body").innerHTML = "";
+  for (const u of sheet.urls || []) URL.revokeObjectURL(u);
+  sheet.urls = [];
+}
+const h = (tag, props = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "on") for (const [ev, fn] of Object.entries(v)) n.addEventListener(ev, fn);
+    else if (k === "class") n.className = v;
+    else if (v !== undefined && v !== null && v !== false) n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid);
+  return n;
+};
+
+function settingsSheet() {
+  openSheet("Settings", (body) => {
+    const st = S.settings;
+    const select = (id, options, value, onChange) =>
+      h("select", { id, on: { change: (e) => onChange(e.target.value) } }, options.map(([v, label]) => h("option", { value: v, ...(v === value ? { selected: true } : {}) }, label)));
+    const changed = (patch, note) => {
+      S.settings = { ...S.settings, ...patch };
+      saveSettings(S.settings);
+      if (note && client) toast(note);
+    };
+    body.append(
+      h("label", { class: "field" }, "Language", select("set-lang", LANGUAGES, st.lang, (v) => changed({ lang: v }, "The new language starts with the next session.")),
+        h("small", {}, "What showme speaks and listens in. “Same as this phone” follows whatever language you speak.")),
+      h("label", { class: "field" }, "Live voice", select("set-voice", VOICES, st.voice, (v) => changed({ voice: v }, "The new voice starts with the next session."))),
+      h("label", { class: "field" }, "Read snapshot answers out loud",
+        select("set-speak", [["on", "Yes"], ["off", "No"]], st.speak ? "on" : "off", (v) => changed({ speak: v === "on" }))),
+    );
+    if (S.arSupported) {
+      body.append(h("label", { class: "field" }, "Live mode on this phone",
+        select("set-ar", [["on", "AR: marks pinned in 3D"], ["off", "Camera: marks follow the video"]], st.ar ? "on" : "off", (v) => {
+          changed({ ar: v === "on" });
+          $("ar-toggle").checked = v === "on";
+        })));
+    }
+    body.append(h("p", { class: "fine" }, "Settings and history stay on this phone."));
+  });
+}
+
+async function historySheet() {
+  const tasks = await listTasks();
+  openSheet("History", (body) => {
+    if (!tasks.length) {
+      body.append(h("p", { class: "empty" }, "Nothing yet. What you ask showme to help with shows up here."));
+      return;
+    }
+    body.append(h("ul", { class: "tasks" }, tasks.map((t) =>
+      h("li", {}, h("button", { type: "button", on: { click: () => taskSheet(t.id) } },
+        t.shot?.image ? h("img", { src: t.shot.image, alt: "" }) : h("span", { class: "noimg" }),
+        h("span", { class: "t-text" },
+          h("span", { class: "t-q", dir: "auto" }, t.question || t.steps[0]?.text || "A question"),
+          h("span", { class: "t-meta" }, `${t.steps.length} step${t.steps.length === 1 ? "" : "s"} · ${t.done ? "done ✓" : t.reached ? `got to step ${t.reached + 1}` : "not finished"} · ${ago(t.at)}`)))))));
+    body.append(h("div", { class: "row-actions" }, h("button", { class: "btn danger", type: "button", on: { click: async () => {
+      if (!confirm("Delete all of your history on this phone?")) return;
+      await clearTasks();
+      historySheet();
+    } } }, "Clear history")));
+  });
+}
+
+async function taskSheet(id) {
+  const t = await getTask(id);
+  if (!t) return;
+  const card = await renderShareCard({ shot: t.shot, question: t.question, steps: t.steps, done: t.done, say: t.say });
+  const url = card.toDataURL("image/jpeg", 0.9);
+  openSheet(t.question || "A task", (body) => {
+    body.append(h("img", { class: "preview", src: url, alt: "The share card for this task" }));
+    body.append(h("div", { class: "row-actions" },
+      h("button", { class: "btn", type: "button", on: { click: () => doAgain(t) } }, "Do it again"),
+      h("button", { class: "btn ghost", type: "button", on: { click: () => shareCanvas(card, t.question) } }, "Share"),
+      h("button", { class: "btn danger", type: "button", on: { click: async () => {
+        await deleteTask(t.id);
+        sheet.stack.pop();
+        historySheet();
+      } } }, "Delete")));
+  }, { push: true });
+}
+
+async function shareCanvas(canvas, question) {
+  const blob = await toBlob(canvas);
+  const how = await shareFile(blob, "showme.png", { title: "showme", text: question ? `“${question}”, shown by showme` : "Shown by showme" });
+  if (how === "saved") toast("Saved the card.");
+}
+
+/** The share card for what's on screen now */
+async function shareNow() {
+  const shot = (S.task?.done && S.task.shot) || (await takeShot());
+  const card = await renderShareCard({ shot, question: S.task?.question || S.lastUser, steps: S.steps, done: S.done, say: S.task?.say });
+  const url = card.toDataURL("image/jpeg", 0.9);
+  openSheet("Share card", (body) => {
+    body.append(h("img", { class: "preview", src: url, alt: "The share card" }));
+    body.append(h("div", { class: "row-actions" }, h("button", { class: "btn", type: "button", on: { click: () => shareCanvas(card, S.task?.question) } }, navigator.canShare ? "Share" : "Save")));
+  });
+}
+
+/** Start a past task again: its steps on the card, and in live mode the model told where to begin */
+async function doAgain(t) {
+  closeSheet();
+  // (the old marks were on another picture: the steps come back without them)
+  S.steps = t.steps.map((x) => ({ text: x.text, done_when: x.done_when }));
+  S.current = 0;
+  S.done = false;
+  S.task = null;
+  startTask({ mode: S.mode, question: t.question, steps: S.steps, say: "" });
+  const tell = () => {
+    const list = S.steps.map((x, i) => `${i + 1}. ${x.text} (done when: ${x.done_when})`).join(" ");
+    client?.sendText(`[phone] The user wants to do this again: "${t.question}". Steps: ${list} Start from step 1: say it briefly and call point_at when you can see it. Don't call set_steps unless the user asks for something different.`);
+  };
+  if (S.phase === "idle") {
+    S.redo = tell;
+    await start(S.mode);
+  } else if (S.mode === "live" && client?.ready) tell();
+  renderCard();
+}
+
+// ------------------------------------------------------------------ replay: recording a clip
+
+const recorder = new Recorder({
+  sound,
+  scene: () => {
+    const src = S.ar ? S.ar.camera : S.frozen ? frozen : video;
+    return { source: src, iw: src.videoWidth || src.width, ih: src.videoHeight || src.height, marks: marks.marks, buddy, root: app };
+  },
+  onTick: (ms) => {
+    const sec = Math.floor(ms / 1000);
+    $("rec-time").textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  },
+});
+
+function startRecording() {
+  if (!canRecord()) return toast("This browser can't record clips.");
+  try {
+    recorder.start();
+  } catch (err) {
+    return toast(`Couldn't start recording (${err.message}).`);
+  }
+  $("btn-rec").setAttribute("aria-pressed", "true");
+  $("btn-rec").setAttribute("aria-label", "Stop recording");
+}
+
+async function stopRecording() {
+  $("btn-rec").setAttribute("aria-pressed", "false");
+  $("btn-rec").setAttribute("aria-label", "Record a clip");
+  $("rec-time").textContent = "";
+  const clip = await recorder.stop();
+  if (!clip?.blob?.size) return toast("Nothing was recorded.");
+  const url = URL.createObjectURL(clip.blob);
+  window.__showme.lastClip = clip;
+  openSheet("Your clip", (body) => {
+    (sheet.urls ||= []).push(url);
+    body.append(h("video", { class: "preview", src: url, controls: true, playsinline: true }));
+    body.append(h("p", { class: "fine" }, `${Math.round(clip.ms / 1000)} s · ${clip.type.includes("mp4") ? "MP4" : "WebM"}${S.mode === "snapshot" ? " · spoken snapshot answers aren't in the sound (the browser's voice can't be recorded)" : ""}`));
+    body.append(h("div", { class: "row-actions" },
+      h("button", { class: "btn", type: "button", on: { click: async () => {
+        const how = await shareFile(clip.blob, clipName(clip.type), { title: "showme", text: "Shown by showme" });
+        if (how === "saved") toast("Saved the clip.");
+      } } }, navigator.canShare ? "Share" : "Save"),
+      h("button", { class: "btn ghost", type: "button", on: { click: closeSheet } }, "Discard")));
+  });
 }
 
 // ------------------------------------------------------------------ wiring
@@ -782,7 +1134,14 @@ $("btn-start-snapshot").addEventListener("click", () => {
 });
 $("code-input").addEventListener("keydown", (e) => e.key === "Enter" && start(S.mode));
 $("btn-end").addEventListener("click", end);
-$("btn-mode").addEventListener("click", () => {
+function switchMode() {
+  if (S.ar) {
+    // snapshot mode uses the plain camera
+    endLive();
+    stopEverything();
+    setMode("snapshot");
+    return start("snapshot");
+  }
   if (S.mode === "live") {
     endLive();
     startSnapshot();
@@ -802,6 +1161,33 @@ $("btn-mode").addEventListener("click", () => {
         .catch((err) => toast(`Live mode needs the mic (${err.message}).`));
     } else startLive();
   }
+}
+function toggleMenu(open = $("menu").hidden) {
+  $("menu").hidden = !open;
+  $("btn-menu").setAttribute("aria-expanded", String(open));
+}
+$("btn-menu").addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleMenu();
+});
+document.addEventListener("click", (e) => !$("menu").hidden && !$("menu").contains(e.target) && toggleMenu(false));
+$("menu-mode").addEventListener("click", () => (toggleMenu(false), switchMode()));
+$("menu-share").addEventListener("click", () => (toggleMenu(false), shareNow()));
+$("menu-history").addEventListener("click", () => (toggleMenu(false), historySheet()));
+$("menu-settings").addEventListener("click", () => (toggleMenu(false), settingsSheet()));
+$("btn-history").addEventListener("click", historySheet);
+$("btn-settings").addEventListener("click", settingsSheet);
+$("btn-share").addEventListener("click", shareNow);
+$("btn-rec").addEventListener("click", () => (recorder.recording ? stopRecording() : startRecording()));
+$("sheet").addEventListener("click", (e) => e.target.closest("[data-close]") && closeSheet());
+$("sheet-back").addEventListener("click", () => {
+  sheet.stack.pop();
+  showSheet();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!$("sheet").hidden) closeSheet();
+  toggleMenu(false);
 });
 $("btn-mic").addEventListener("click", () => {
   S.micMuted = !S.micMuted;
@@ -847,7 +1233,7 @@ hold.addEventListener("pointerdown", (e) => {
   if (S.busy || listener) return;
   hush();
   try {
-    listener = new Listener({ lang: navigator.language, onPartial: (t) => caption("user", t, false) });
+    listener = new Listener({ lang: effectiveLang(S.settings).lang, onPartial: (t) => caption("user", t, false) });
     listener.start();
     hold.classList.add("held");
     hold.setPointerCapture?.(e.pointerId);
@@ -878,14 +1264,22 @@ document.addEventListener("visibilitychange", () => {
 });
 
 // the draw loop: marks follow the tracker, the buddy follows the marks
-function draw(now) {
+// (in AR the page's own animation frames can stop while the AR session runs, so its frames draw too)
+let lastDraw = 0;
+function drawOnce(now) {
+  if (now - lastDraw < 6) return;
+  lastDraw = now;
   marks.frame(now);
   buddy.frame(S.phase === "idle" ? null : marks.lead(), now);
   updateStatus();
   if (DEBUG) {
     const t = tracker.stats;
-    $("debug").textContent = `pts ${t.points} good ${t.good} in ${t.inliers} q ${(t.quality || 0).toFixed(2)} ${(t.ms || 0).toFixed(1)}ms fails ${t.fails}\n` + marks.marks.map((m) => `#${m.id} ${m.kind} ${m.state} c${m.conf.toFixed(2)} loc${tracker.anchors.get(m.anchor)?.local ?? "-"}`).join("\n");
+    const head = S.ar ? `AR ${S.ar.tracking ? "tracking" : "lost"} · pins ${S.ar.pins.size} · ${JSON.stringify(S.ar.features)}` : `pts ${t.points} good ${t.good} in ${t.inliers} q ${(t.quality || 0).toFixed(2)} ${(t.ms || 0).toFixed(1)}ms fails ${t.fails}`;
+    $("debug").textContent = `${head}\n` + marks.marks.map((m) => `#${m.id} ${m.kind} ${m.state} c${m.conf.toFixed(2)} ${m.pin ? m.pinState : `loc${tracker.anchors.get(m.anchor)?.local ?? "-"}`}`).join("\n");
   }
+}
+function draw(now) {
+  drawOnce(now);
   requestAnimationFrame(draw);
 }
 requestAnimationFrame(draw);
@@ -906,4 +1300,14 @@ requestAnimationFrame(draw);
   setPhase("idle");
   if (MOCK) $("btn-start").textContent = MOCK === "live" ? "Start the live demo" : "Start the snapshot demo";
   if (MOCK === "1") setMode("snapshot");
+  // AR mode, where the phone has it (Android Chrome)
+  $("ar-toggle").checked = S.settings.ar;
+  $("ar-toggle").addEventListener("change", (e) => {
+    S.settings = { ...S.settings, ar: e.target.checked };
+    saveSettings(S.settings);
+  });
+  arSupported().then((ok) => {
+    S.arSupported = ok && MOCK !== "1";
+    $("ar-row").hidden = !S.arSupported;
+  });
 })();

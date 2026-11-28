@@ -5,7 +5,7 @@
 //   POST /api/ask          snapshot mode: a photo and a question → steps and marks
 //
 // The API keys never leave the Worker. Every /api route needs the access code (X-Access-Code) and is rate limited.
-import { liveSetup } from "./prompts.js";
+import { LIVE_VOICES, liveSetup } from "./prompts.js";
 import { PROVIDERS, ProviderError } from "./providers.js";
 
 const MAX_IMAGE_BYTES = 1.5 * 1024 * 1024;
@@ -103,8 +103,10 @@ async function liveToken(request, env, fetchImpl) {
   if (error) return fail(400, error);
   const handle = typeof body.handle === "string" && /^[\w\-.:/+=]{1,512}$/.test(body.handle) ? body.handle : undefined;
   const lang = typeof body.lang === "string" && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(body.lang) ? body.lang : undefined;
+  const voice = LIVE_VOICES.includes(body.voice) ? body.voice : env.LIVE_VOICE;
+  const strict = body.strict === true && !!lang;
   const model = liveModel(env);
-  const setup = liveSetup({ model, voice: env.LIVE_VOICE, handle, lang });
+  const setup = liveSetup({ model, voice, handle, lang, strict });
   const now = Date.now();
   const minutes = sessionMinutes(env);
   const tokenBody = {
@@ -166,7 +168,7 @@ async function ask(request, env, deps) {
   if (!available.length) return fail(503, "no_provider", { message: "No model API key is set on the server." });
   const wanted = body.provider === "claude" || body.provider === "gemini" ? body.provider : env.DEFAULT_PROVIDER || "gemini";
   const order = [wanted, wanted === "gemini" ? "claude" : "gemini"].filter((p) => available.includes(p));
-  const req = { image, width, height, question, history, lang };
+  const req = { image, width, height, question, history, lang, strict: body.strict === true && !!lang };
   const errors = [];
   for (const name of order) {
     const t0 = Date.now();
@@ -206,7 +208,7 @@ export function makeWorker(deps = {}) {
       if (!lim.ok) return fail(429, "rate_limited", { retryAfter: lim.retryAfter }, { "retry-after": String(lim.retryAfter) });
       try {
         if (route === "session") {
-          return json({ ok: true, live: !!env.GEMINI_API_KEY, providers: providersAvailable(env), sessionMs: sessionMinutes(env) * 60000 });
+          return json({ ok: true, live: !!env.GEMINI_API_KEY, providers: providersAvailable(env), sessionMs: sessionMinutes(env) * 60000, voices: LIVE_VOICES });
         }
         if (route === "token") return await liveToken(request, env, d.fetch);
         return await ask(request, env, d);

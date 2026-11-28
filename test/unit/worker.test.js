@@ -37,7 +37,9 @@ test("every /api route needs the access code", async () => {
   }
   const ok = await w.fetch(req("/api/session", { method: "GET" }), ENV);
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { ok: true, live: true, providers: ["gemini", "claude"], sessionMs: 300000 });
+  const session = await ok.json();
+  assert.deepEqual({ ...session, voices: undefined }, { ok: true, live: true, providers: ["gemini", "claude"], sessionMs: 300000, voices: undefined });
+  assert.ok(session.voices.includes("Puck"));
 });
 
 test("without ACCESS_CODE the API refuses everything", async () => {
@@ -152,6 +154,28 @@ test("/api/live-token mints a one-use token with the whole setup locked in", asy
   // a handle that isn't one is ignored
   await w.fetch(req("/api/live-token", { body: { handle: "bad handle with spaces <>" } }), ENV);
   assert.deepEqual(sent.body.bidiGenerateContentSetup.sessionResumption, {});
+});
+
+test("/api/live-token: a chosen voice and language are locked in; anything else falls back", async () => {
+  let sent;
+  const w = makeWorker({ fetch: async (url, init) => ((sent = JSON.parse(init.body)), new Response(JSON.stringify({ name: "auth_tokens/x" }))) });
+  await w.fetch(req("/api/live-token", { body: { voice: "Kore", lang: "ur-PK", strict: true } }), ENV);
+  const setup = sent.bidiGenerateContentSetup;
+  assert.equal(setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Kore");
+  assert.match(setup.systemInstruction.parts[0].text, /Always speak .*\(ur-PK\)/);
+  await w.fetch(req("/api/live-token", { body: { voice: "<script>", lang: "en-US" } }), { ...ENV, LIVE_VOICE: "Charon" });
+  assert.equal(sent.bidiGenerateContentSetup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Charon");
+  assert.match(sent.bidiGenerateContentSetup.systemInstruction.parts[0].text, /device language is .*\(en-US\); use it unless/);
+});
+
+test("/api/ask passes a chosen language to the provider", async () => {
+  let got;
+  const w = makeWorker({ providers: { gemini: async (env, r) => ((got = r), ANSWER) } });
+  await w.fetch(req("/api/ask", { body: askBody({ lang: "fr-FR", strict: true }) }), ENV);
+  assert.equal(got.lang, "fr-FR");
+  assert.equal(got.strict, true);
+  await w.fetch(req("/api/ask", { body: askBody({ strict: true }) }), ENV);
+  assert.equal(got.strict, false); // (strict needs a language)
 });
 
 test("/api/live-token without a Gemini key, or when Gemini refuses", async () => {

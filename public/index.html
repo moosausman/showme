@@ -28,13 +28,24 @@
         <span class="status-dot"></span><span id="status-text">Ready</span>
       </div>
       <div class="top-actions">
-        <button id="btn-mode" class="chip" type="button" title="Switch between live and snapshot">Snapshot</button>
+        <button id="btn-rec" class="round rec" type="button" aria-label="Record a clip" aria-pressed="false" title="Record a clip">
+          <span class="rec-dot" aria-hidden="true"></span><span id="rec-time" class="rec-time"></span>
+        </button>
         <button id="btn-mic" class="round" type="button" aria-label="Mute the mic" aria-pressed="false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/><path class="slash" d="M4 4l16 16" /></svg>
+        </button>
+        <button id="btn-menu" class="round" type="button" aria-label="More" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
         </button>
         <button id="btn-end" class="round" type="button" aria-label="End">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
+      </div>
+      <div id="menu" class="menu" role="menu" hidden>
+        <button id="menu-mode" role="menuitem" type="button">Switch to snapshot</button>
+        <button id="menu-share" role="menuitem" type="button">Share card</button>
+        <button id="menu-history" role="menuitem" type="button">History</button>
+        <button id="menu-settings" role="menuitem" type="button">Settings</button>
       </div>
     </header>
 
@@ -44,8 +55,8 @@
     </div>
 
     <div id="captions" aria-live="polite">
-      <p id="cap-user" class="cap user"></p>
-      <p id="cap-model" class="cap model"></p>
+      <p id="cap-user" class="cap user" dir="auto"></p>
+      <p id="cap-model" class="cap model" dir="auto"></p>
     </div>
 
     <section id="card" class="card" hidden aria-live="polite">
@@ -54,11 +65,12 @@
         <div id="dots" class="dots" aria-hidden="true"></div>
         <span id="caution-chip" class="caution-chip" hidden>Careful</span>
       </div>
-      <p id="step-text" class="step-text"></p>
-      <p id="step-when" class="step-when" hidden></p>
+      <p id="step-text" class="step-text" dir="auto"></p>
+      <p id="step-when" class="step-when" dir="auto" hidden></p>
       <div class="card-actions">
         <button id="btn-back" class="btn ghost" type="button">Back</button>
         <button id="btn-live" class="btn ghost" type="button" hidden>Live view</button>
+        <button id="btn-share" class="btn ghost" type="button" hidden>Share</button>
         <button id="btn-next" class="btn" type="button">Next</button>
       </div>
       <div class="check" aria-hidden="true"><svg viewBox="0 0 52 52"><path d="M14 27l8 8 16-17"/></svg></div>
@@ -87,12 +99,36 @@
         </label>
         <button id="btn-start" class="btn start-btn" type="button">Start</button>
         <p id="start-error" class="start-error" role="alert" hidden></p>
+        <p id="ar-row" class="start-ar" hidden>
+          <label class="switch"><input id="ar-toggle" type="checkbox"> <span>Pin marks in 3D (AR)</span></label>
+        </p>
         <p class="start-mode">
           <button id="btn-start-snapshot" class="link" type="button">Or use snapshot mode</button>
+        </p>
+        <p class="start-links">
+          <button id="btn-history" class="link quiet" type="button">History</button>
+          <span aria-hidden="true">·</span>
+          <button id="btn-settings" class="link quiet" type="button">Settings</button>
         </p>
         <p class="fine">Uses your camera and microphone. While a session is on, video and audio go to Google's Gemini; in snapshot mode, the photo goes to Gemini or Claude. Nothing is kept by showme.</p>
       </div>
     </section>
+
+    <div id="sheet" class="sheet" hidden>
+      <div class="sheet-backdrop" data-close></div>
+      <section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+        <header class="sheet-head">
+          <button id="sheet-back" class="round small" type="button" aria-label="Back" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+          <h2 id="sheet-title"></h2>
+          <button class="round small" type="button" aria-label="Close" data-close>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </header>
+        <div id="sheet-body" class="sheet-body"></div>
+      </section>
+    </div>
 
     <div id="toast" class="toast" role="status" hidden></div>
     <pre id="debug" class="debug" hidden></pre>

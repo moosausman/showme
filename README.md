@@ -9,8 +9,22 @@ It's a web app, so it opens from a link with no App Store. The plan it was built
 |---|---|---|---|
 | ![](docs/screenshots/live-1-pointing.png) | ![](docs/screenshots/live-3-step-two.png) | ![](docs/screenshots/live-4-done.png) | ![](docs/screenshots/snapshot-1-answer.png) |
 
-*(Screenshots from the end-to-end test: Chromium's fake camera playing a generated video of a laptop and a TV remote, at
-iPhone size. The model's side is scripted there; see [Testing](#testing).)*
+| AR mode (Android): pinned in 3D | The share card | History | A recorded clip |
+|---|---|---|---|
+| ![](docs/screenshots/ar-pinned.png) | ![](docs/screenshots/share-card.png) | ![](docs/screenshots/history.png) | ![](docs/screenshots/clip.png) |
+
+*(Screenshots from the end-to-end test: Chromium's fake camera playing a generated video of a laptop and a TV remote at
+iPhone size, and for AR a stand-in WebXR device. The model's side is scripted there; see [Testing](#testing).)*
+
+**What's in it**
+- **Live mode:** voice both ways, 1 frame a second to Gemini Live, marks that stick to the thing as you move, and
+  steps that move on by themselves when it sees you've done them.
+- **AR mode (Android Chrome):** marks pinned in 3D on the real surface, so they stay put as you walk around.
+- **Snapshot mode:** a fallback using one photo and one answer, from Gemini or Claude.
+- **History:** your past tasks on the phone, each with its picture, plus "do it again".
+- **A share card:** the picture with its marks, the question and the steps, as one image.
+- **Replay:** record a clip of the session (camera, marks, captions, step card, both voices) to share.
+- **Languages and voices:** 19 languages plus "same as this phone", and 8 live voices.
 
 ## Try it without any keys
 
@@ -114,7 +128,49 @@ The phone fills the gap:
    a ✓. If the target was covered in the frame the model looked at, the step waits for a clear frame and a second
    `step_done`. "Next", "back" and "skip" work by voice or with the buttons.
 
-These are 2D stickers on the video, not 3D anchors. Small moves are fine. A big turn means a re-point (about a second).
+These are 2D stickers on the video. Small moves are fine; a big turn means a re-point (about a second). AR mode
+(below) pins them in 3D instead.
+
+### AR mode: true 3D anchors ([`public/xr.js`](public/xr.js))
+
+On Android Chrome, live mode runs inside a WebXR `immersive-ar` session. It uses:
+- `hit-test`;
+- `anchors`;
+- `dom-overlay`, so the page's own UI and marks are drawn over the AR view;
+- `camera-access`, the camera image sent to the model.
+
+The phone's AR tracking knows where the camera was at every frame. So when the model points at a spot in a frame it
+saw a second ago:
+1. That spot becomes a ray in the world, cast from where the camera **was** then ([`lib/xrmath.js`](public/lib/xrmath.js)).
+2. A hit test finds the real surface along that ray.
+3. An anchor pins the mark there.
+
+From then on the mark is projected onto the screen each frame from wherever the camera is now. If you walk round,
+turn away and come back, it's still on the thing, with no re-pointing. If no surface is found within 1.2 s, it's
+pinned at a guessed depth of 60 cm. If the phone loses track of where it is, the mark fades, as in 2D mode.
+
+AR mode is offered only where `navigator.xr` says `immersive-ar` is supported (Android Chrome with ARCore). It's on by
+default there and can be turned off on the start screen or in Settings. iPhone Safari has no WebXR AR, so there it's
+the 2D mode; a native ARKit app would be the way to get 3D anchors on an iPhone.
+
+### History, share card, replay, languages
+
+- **History** ([`public/history.js`](public/history.js)): every procedure is kept, live (from its `set_steps`) or
+  snapshot (each answer). Each keeps the question, the steps, how far you got, and one picture with its marks. It's
+  stored in IndexedDB on the phone only, and the last 50 are kept. **Do it again** puts the steps back on the card
+  and tells a new live session to start from step 1.
+- **Share card** ([`public/sharecard.js`](public/sharecard.js)): a 1080 × 1350 image of the picture, its hand-drawn
+  marks, the question and the numbered steps. Get it from **Share** when you're done, the ⋯ menu, or a history entry.
+  It goes through the phone's share sheet where there is one, and is saved where there isn't.
+- **Replay** ([`public/recorder.js`](public/recorder.js)): ● in the top bar records a clip of up to 90 s. A phone
+  can't screen-record a web page, so each frame is drawn again onto a canvas and recorded with MediaRecorder: the
+  camera, the marks as they draw in and follow, the cursor buddy, the captions and the step card. The sound is
+  showme's voice, the chime and your mic. It saves as MP4 where the browser can (Chrome, Safari), else WebM. The
+  browser's own voice in snapshot mode can't be recorded.
+- **Languages and voices** ([`public/settings.js`](public/settings.js)): "Same as this phone" follows whatever
+  language you speak; choosing a language makes showme always speak it. The live voice is one of Gemini's eight
+  prebuilt ones. Both are locked into the session's token by the Worker, so the voice is checked against a list there.
+  Snapshot mode uses the language for the answer, the browser's speech recognition and the read-out answer.
 
 ### The marks
 
@@ -131,7 +187,8 @@ other marks. The shapes and Clicky's flight arc for the cursor buddy are ported 
 src/worker.js        routes, access code, rate limits, /api/session, /api/live-token, /api/ask
 src/providers.js     snapshot: gemini(), claude() (Anthropic SDK, structured output, server-side refusal fallback)
 src/prompts.js       the live system instruction and tool declarations; the snapshot prompt and schemas
-public/app.js        the state machine: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; error
+public/app.js        the state machine: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; error;
+                     and the menu, sheets, history, share card and recording wiring
 public/live.js       Gemini Live over WebSocket: setup, audio and frames out, audio, transcripts and tool calls in, resume
 public/mock-live.js  ?mock=live: the same interface, playing a script
 public/camera.js     camera and mic, every-frame callback, frames for the model (with their number and tracker reference)
@@ -141,8 +198,13 @@ public/tracker.js    optical-flow tracking, latency compensation, per-mark patch
 public/marks.js      the SVG marks, cover mapping, smoothing, fading, edge arrows, label pills
 public/buddy.js      the cursor buddy
 public/speech.js     snapshot mode's hold-to-talk (Web Speech) and spoken answers
+public/xr.js         AR mode: the WebXR session, the camera image, hit tests and anchors, pins projected to the screen
+public/history.js    past tasks (IndexedDB)
+public/sharecard.js  the share card, and sharing a file (share sheet, else download)
+public/recorder.js   recording a clip of the session
+public/settings.js   language, voice, read-out, AR
 public/lib/          pure code shared with the tests (and norm.js with the Worker): cover mapping, homographies,
-                     cleaning model output, hand-drawn strokes
+                     cleaning model output, hand-drawn strokes and mark shapes, AR rays and projection
 ```
 
 ### Settings in the link
@@ -181,20 +243,30 @@ These are the end-to-end tests in Chromium at iPhone size, with a fake camera:
 - **Live, protocol.** The real `LiveClient` runs against a stand-in Gemini Live WebSocket. It checks the setup, 1
   frame a second, mic audio, the model's audio and tool calls, the tool responses, a GoAway, and a reconnect that
   resumes with the handle.
+- **AR mode** ([`test/fake-xr.js`](test/fake-xr.js)), with a stand-in WebXR device. The camera wanders in front of
+  a wall with a red button on it. The hit tests are real ray–wall intersections, there are anchors, and the camera
+  image is a real WebGL texture. The stand-in "model" finds the red button in a frame sent 1.2 s earlier. The test
+  checks that the pinned mark stays on the button's true screen position as the camera moves.
+- **History, share card, clip and settings:** the task is kept, with its picture; the 1080 × 1350 card is saved; a
+  clip is recorded, loads in a video element and saves; a task is deleted; the settings are kept. A chosen voice and
+  language reach the live session's setup, and that's checked in the protocol test.
 - **The rest:** live failing twice falls back to snapshot mode; snapshot mode (freeze, marks, Next/Back, back to live
   with the marks following); the access code.
 
-Latest run: 5/5 passed. Mark error as a share of the screen width (390 px), over about 50 samples each:
+Latest run: 7/7 passed, plus 40/40 unit tests. Mark error as a share of the screen width (390 px), over about 50
+samples each:
 
 | mark | how it was placed | median | p90 | max |
 |---|---|---|---|---|
-| arrow on the port | frame not named, model latency 0.7 s | 1.4% | 2.4% | 3.2% |
-| arrow on the port | frame named, latency 1.4 s | 2.8% | 4.5% | 5.4% |
-| arrow on the port | frame not named, latency 1.4 s (learnt) | 1.7% | 2.6% | 3.1% |
-| circle on Input | frame named, latency 0.9 s | 1.4% | 2.0% | 2.8% |
+| arrow on the port | frame not named, model latency 0.7 s | 3.0% | 4.7% | 5.8% |
+| arrow on the port | frame named, latency 1.4 s | 3.8% | 6.2% | 6.7% |
+| arrow on the port | frame not named, latency 1.4 s (learnt) | 2.4% | 3.6% | 4.4% |
+| circle on Input | frame named, latency 0.9 s | 1.7% | 2.2% | 2.5% |
+| **AR:** arrow on the button | frame named, latency 1.2 s, camera moving | 0.8% | 1.2% | — |
 
-The plan's target was under 5%. Across runs the medians stayed at 1–3%, including while the hand covered the port.
-Before the per-mark patch learnt to spot a hand, the hand dragged a mark 11% off. Before the app learnt the model's
+The plan's target was under 5%. The 2D numbers vary from run to run (the test starts at a different point of the
+video each time). Over the last five runs the medians were between 1.5% and 3.8%, including while the hand covered the
+port; the run above was the worst of them. Before the per-mark patch learnt to spot a hand, the hand dragged a mark 11% off. Before the app learnt the model's
 latency, a mark placed from the wrong frame was 17% off.
 
 ```bash
@@ -215,6 +287,12 @@ same photos as single frames in a Live session. It runs against a server with re
   - **A real Gemini Live session or a real snapshot answer.** There was no API key here. The message shapes follow
     Google's `@google/genai` SDK (3.6.1): `setup`, `realtimeInput.audio` / `video` / `text`, `toolResponse`,
     `sessionResumption`, `auth_tokens` with `bidiGenerateContentSetup`.
+  - **AR mode on a real Android phone.** The geometry, hit tests, anchors and camera-image readback are tested
+    against the stand-in device; the WebXR calls follow the spec. Unchecked on real hardware: whether Chrome's
+    camera image lines up exactly with the view (the spec says it does, and the code assumes it), and how ARCore's
+    hit tests behave on real surfaces.
+  - **Sharing and recording on phones.** The share sheet (Web Share with files) and MP4 recording are untested on an
+    iPhone. The download fallback and recording are tested in Chromium.
   - **How well the real model picks `done_when` moments and frame numbers.** That needs a phone and real tasks.
   - **iPhone Safari, the home-screen app, Android, AirPods.** Live mode has its own echo guard: while showme talks,
     quiet mic input is sent as silence, so its own voice doesn't interrupt it.
@@ -230,5 +308,5 @@ budget alert in Google AI Studio, and change the code after a demo.
 
 ## Later
 
-- True 3D anchors: a native iPhone app with ARKit, or Android's WebXR hit-test and anchors.
-- History, a share card, replay, voices in more languages.
+- A native iPhone app with ARKit, for 3D anchors on iPhone (Safari has no WebXR AR). It wasn't built here because
+  it can't be compiled or run without Xcode.
