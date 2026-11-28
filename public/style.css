@@ -39,6 +39,15 @@ button { cursor: pointer; }
 #video, #frozen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
 #overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 #labels { position: absolute; inset: 0; pointer-events: none; }
+/* (where you draw with your finger, and tap what's drawn) */
+#pad { position: absolute; inset: 0; touch-action: none; -webkit-user-select: none; user-select: none; }
+.finger-live { --c: #4df0ff; }
+.finger-live .ink { fill: var(--c); }
+.finger-live .halo { fill: rgba(0, 0, 0, 0.6); stroke: rgba(0, 0, 0, 0.6); stroke-width: 3.6; stroke-linejoin: round; }
+.mark.tapped { animation: tapped 650ms ease; }
+@keyframes tapped { 0%, 100% { filter: none; } 35% { filter: drop-shadow(0 0 7px var(--c)) brightness(1.35); } }
+.pill.tapped { animation: tapped-pill 650ms ease; }
+@keyframes tapped-pill { 0%, 100% { scale: 1; } 35% { scale: 1.12; } }
 
 /* ---------------------------------------------------------------- marks */
 /* a bright stroke on a dark halo, readable on any background; the current step in the accent colour, a step with a

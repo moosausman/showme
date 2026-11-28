@@ -767,6 +767,113 @@ await test("drawings: Max's pen draws each mark and writes its label by hand (th
   await r.context.close();
 });
 
+await test("doodles: the model doodles on things in colour (they stick); you draw with your finger and it answers; you tap a drawing to ask about it", async () => {
+  const { context, page } = await phone();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(`${BASE}/?mock=live&speak=0&script=mock/doodle-script.json`);
+  await page.click("#btn-start");
+  // the model's doodles and its note, drawn by the pen
+  await page.waitForFunction(() => {
+    const ms = window.__showme.marks.marks;
+    return ms.some((m) => m.kind === "sketch" && m.drawn) && ms.some((m) => m.kind === "note" && m.drawn);
+  }, null, { timeout: 12000 });
+  const drawn = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.kind === "sketch" && !x.spec.finger);
+    const colours = m.bodyPaths.map((p) => p.ink.parentNode.style.getPropertyValue("--c"));
+    return { kinds: m.spec.shapes.map((s) => s.name || s.kind), strokes: m.bodyPaths.filter((p) => p.ink.getAttribute("d")).length, colours: [...new Set(colours)] };
+  });
+  check(drawn.kinds.join() === "crown,sparkles,heart,route", `doodles: ${JSON.stringify(drawn.kinds)}`);
+  check(drawn.strokes >= 20, `the doodles weren't all inked: ${drawn.strokes} strokes`);
+  check(["#b28dff", "#ff6fb5", "#4db8ff", "#ffd23f"].every((c) => drawn.colours.includes(c)), `the doodles' colours: ${JSON.stringify(drawn.colours)}`);
+  // they stick to the port as the camera moves (their offset from it holds)
+  const offsets = async (pick, n = 8) => {
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      out.push(await page.evaluate((pickSrc) => {
+        const s = window.__measure();
+        const m = window.__showme.marks.marks.find(new Function(`return ${pickSrc}`)());
+        return s && m?.shown && !s.covered ? [(m.shown[0] - s.hdmi[0]) / s.W, (m.shown[1] - s.hdmi[1]) / s.W] : null;
+      }, pick));
+      await page.waitForTimeout(200);
+    }
+    const ok = out.filter(Boolean);
+    return Math.max(...ok.map((o) => Math.hypot(o[0] - ok[0][0], o[1] - ok[0][1])));
+  };
+  const doodleDrift = await offsets("(x) => x.kind === 'sketch' && !x.spec.finger");
+  check(doodleDrift < 0.06, `the doodles didn't stay on the port: their offset moved ${(doodleDrift * 100).toFixed(1)}% of the screen's width`);
+  await shot(page, "doodles");
+
+  // you draw a loop round the port with your finger: your ink, in your colour, stuck to it; the model sees it and answers
+  // (round the port as it is on the screen at each moment, as you would while the phone moves)
+  const R = 34;
+  let at = await page.evaluate(() => window.__measure().hdmi);
+  await page.mouse.move(at[0] + R, at[1]);
+  await page.mouse.down();
+  for (let i = 1; i <= 26; i++) {
+    at = await page.evaluate(() => window.__measure().hdmi);
+    const a = (i / 24) * Math.PI * 2;
+    await page.mouse.move(at[0] + Math.cos(a) * R, at[1] + Math.sin(a) * R);
+  }
+  await page.mouse.up();
+  // your loop goes round the port (its middle on it), and stays round it
+  const round = () => page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.spec.finger);
+    const s = window.__measure();
+    if (!m?.shown || !s || s.covered) return null;
+    const k = (m.scale || 1) / (m.sketchScale || 1);
+    const pts = m.shape.strokes[0];
+    const xs = pts.map((p) => m.shown[0] + p[0] * k), ys = pts.map((p) => m.shown[1] + p[1] * k);
+    return Math.hypot((Math.min(...xs) + Math.max(...xs)) / 2 - s.hdmi[0], (Math.min(...ys) + Math.max(...ys)) / 2 - s.hdmi[1]) / s.W;
+  });
+  const offs = [];
+  for (let i = 0; i < 8; i++) {
+    offs.push(await round());
+    await page.waitForTimeout(150);
+  }
+  const worst = Math.max(...offs.filter((o) => o != null));
+  check(worst < 0.05, `your loop isn't round the port: its middle is ${(worst * 100).toFixed(1)}% of the screen's width off it (${offs.map((o) => o?.toFixed(3)).join(", ")})`);
+  const ink = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.spec.finger);
+    return m ? { colour: m.bodyPaths[0].ink.parentNode.style.getPropertyValue("--c"), points: m.spec.shapes[0].points.length, anchored: !!m.anchor, drawn: m.drawn } : null;
+  });
+  check(ink && ink.colour === "#4df0ff" && ink.points > 10 && ink.anchored && ink.drawn, `your ink: ${JSON.stringify(ink)}`);
+  await page.waitForFunction(() => window.__showme.client.texts.some((t) => t.startsWith("[phone] drew")), null, { timeout: 5000 });
+  const told = await page.evaluate(() => {
+    const t = window.__showme.client.texts.find((x) => x.startsWith("[phone] drew"));
+    // (the frame that went just before it, with your ink on it)
+    const c = window.__showme.grabber.canvas, d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let cyan = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 140 && d[i + 1] > 190 && d[i + 2] > 190) cyan++;
+    return { t, cyan };
+  });
+  check(/a loop round something/.test(told.t), `the model wasn't told what you drew: ${told.t}`);
+  check(told.cyan > 200, `your ink wasn't on the frame the model saw: ${told.cyan} cyan pixels`);
+  await page.waitForFunction(() => /that's the HDMI port/i.test(document.getElementById("cap-model").textContent), null, { timeout: 5000 });
+  const inkDrift = await offsets("(x) => !!x.spec.finger", 6);
+  check(inkDrift < 0.05, `your ink didn't stay on the port: its offset moved ${(inkDrift * 100).toFixed(1)}%`);
+  await shot(page, "doodles-finger");
+
+  // you tap the crown: it lights up and the model says what it is
+  const crown = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.kind === "sketch" && x.spec.shapes?.[0]?.name === "crown");
+    const k = (m.scale || 1) / (m.sketchScale || 1);
+    // (the crown's own strokes: the first few)
+    const pts = m.shape.strokes.slice(0, 2).flat();
+    const xs = pts.map((p) => m.shown[0] + p[0] * k), ys = pts.map((p) => m.shown[1] + p[1] * k);
+    return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+  });
+  await page.mouse.click(crown[0], crown[1]);
+  const lit = await page.evaluate(() => window.__showme.marks.marks.some((m) => m.g.classList.contains("tapped")));
+  await page.waitForFunction(() => window.__showme.client.texts.some((t) => t.startsWith("[phone] tapped")), null, { timeout: 3000 });
+  const tapped = await page.evaluate(() => window.__showme.client.texts.find((t) => t.startsWith("[phone] tapped")));
+  check(lit, "the tapped drawing didn't light up");
+  check(/your drawing \(crown/.test(tapped), `the model wasn't told what was tapped: ${tapped}`);
+  await page.waitForFunction(() => /a crown for the HDMI port/i.test(document.getElementById("cap-model").textContent), null, { timeout: 5000 });
+  check(!errors.length, `page errors: ${errors.join("; ")}`);
+  await context.close();
+});
+
 await test("first launch: three cards (point it, hold to talk, it checks your work), why the browser asks, then the camera", async () => {
   const { context, page } = await phone({ intro: true });
   await page.goto(`${BASE}/?code=test`);

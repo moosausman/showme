@@ -22,6 +22,10 @@ import { Talk } from "./talk.js";
 import { Pointer } from "./pointing.js";
 import { formatDollars, Meter } from "./cost.js";
 import { isSmall } from "./lib/pointing.js";
+import { FingerPad } from "./fingerpad.js";
+import { describeDrawing, hitTest } from "./lib/finger.js";
+import { FINGER } from "./lib/markshape.js";
+import { toImage, toScreen } from "./lib/cover.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -330,7 +334,11 @@ function celebrate() {
     const [u, v] = [m.u + 26 / (map.iw * map.scale), m.v - 30 / (map.ih * map.scale)];
     const tick = marks.add({ kind: "sketch", x: u, y: v, shapes: [{ kind: "tick", points: [[u, v]] }] }, { ref: tracker.tw ? tracker.ref() : null, step: -1, immediate: true });
     tick.g.classList.add("tick-done");
-    setTimeout(() => marks.clear((x) => x === tick), 1300);
+    // (and a burst round it)
+    const r = Math.max(34, (m.built?.w || 0) / 2 + 14, (m.built?.h || 0) / 2 + 14);
+    const [du, dv] = [r / (map.iw * map.scale), r / (map.ih * map.scale)];
+    const pop = marks.add({ kind: "sketch", x: m.u, y: m.v, shapes: [{ kind: "doodle", name: "burst", points: [[m.u - du, m.v - dv], [m.u + du, m.v + dv]], color: "green" }] }, { ref: tracker.tw ? tracker.ref() : null, step: -1, immediate: true });
+    setTimeout(() => marks.clear((x) => x === tick || x === pop), 1300);
   }
   sound.chime();
   navigator.vibrate?.(30);
@@ -1093,7 +1101,9 @@ function onFrame() {
   const frame = grabber.grab(video, vw, vh, tracker.ref());
   const c = client;
   if (pointer.ready) pointer.keep(frame.id, video, frame.ref);
-  grabber.jpeg().then((b64) => c === client && c.sendFrame(b64, frame));
+  const then = S.afterFrame;
+  S.afterFrame = null;
+  grabber.jpeg().then((b64) => c === client && c.sendFrame(b64, frame)).then(() => c === client && then?.());
 }
 
 /** Claude live: whether to check the open step now, and if so a close-up round its target and a thumbnail of the
@@ -2068,6 +2078,124 @@ function timingText() {
     out.push(`  capture→verdict ${c.capture != null ? Math.round(c.verdict - c.capture) : "–"}  request ${Math.round(c.verdict - c.sent)}`);
   }
   return out.length ? `\n${out.join("\n")}` : "";
+}
+
+// ------------------------------------------------------------------ drawing with your finger, tapping what's drawn
+
+const INK_FADE_MS = 25000; // your drawing goes this long after you made it
+const INK_NEW_MS = 4000; // a drawing begun this long after the last one replaces it
+
+const pad = new FingerPad({
+  el: $("pad"),
+  svg: $("overlay"),
+  enabled: () => S.mode === "live" && S.phase === "live" && !!client?.ready && !S.frozen && !S.ar,
+  // (each point where it is on the thing, in the frame the stroke began in: the phone may move while you draw)
+  begin: () => (tracker.tw ? tracker.ref() : null),
+  place: (x, y, ref) => {
+    const [u, v] = toImage(marks.map(), x, y);
+    return (ref && tracker.back(ref, u, v)) || [u, v];
+  },
+  marksAt: markAt,
+  onStroke: addInk,
+  onDrawing: drawingDone,
+  onTap: tapMark,
+});
+window.__showme.pad = pad;
+
+/** Your stroke (its points placed in the frame `ref` was taken at), kept on the thing you drew it on, as a mark is,
+ *  in your colour */
+function addInk(_pts, P, ref) {
+  const now = performance.now();
+  if (S.inkDoneAt && now - S.inkDoneAt > INK_NEW_MS) clearInk();
+  S.inkDoneAt = 0;
+  marks.add({ kind: "sketch", x: P[0][0], y: P[0][1], shapes: [{ kind: "finger", points: P }], finger: true }, { ref, step: -2, drawn: true });
+}
+
+function clearInk() {
+  clearTimeout(S.inkFade);
+  marks.clear((m) => !!m.spec.finger);
+}
+
+/** You've stopped drawing: the model sees it (in the next frame, which goes now) and, unless you're talking (then it
+ *  goes with what you say), is told you drew something, to answer */
+function drawingDone(strokes) {
+  S.inkDoneAt = performance.now();
+  S.drawings = (S.drawings || 0) + 1;
+  clearTimeout(S.inkFade);
+  S.inkFade = setTimeout(clearInk, INK_FADE_MS);
+  S.forceFrame = true;
+  if (talk.active) return;
+  // (its shape as it is on the thing, which holds still, rather than as your finger went over the screen, which moved)
+  const map = marks.map();
+  const what = describeDrawing(strokes.map((d) => d.placed.map(([u, v]) => toScreen(map, u, v))), (x, y) => toImage(map, x, y));
+  S.afterFrame = () => client?.sendText(`[phone] drew: the user drew on the screen with their finger (the cyan strokes in the frame): ${what}. Answer what they mean in a sentence or two: what it is, or, if they're asking whether it's the right one, whether it is.`);
+}
+
+/** What you drew, on each frame that goes to the model (in your colour, so it can tell it's yours) */
+grabber.overlay = (ctx, w, h) => {
+  const ink = marks.marks.filter((m) => m.spec.finger && m.shown && m.shape && !m.g.classList.contains("leaving"));
+  if (!ink.length) return;
+  const map = marks.map();
+  ctx.save();
+  ctx.lineCap = ctx.lineJoin = "round";
+  for (const m of ink) {
+    const k = (m.scale || 1) / (m.sketchScale || 1);
+    for (const st of m.shape.strokes) {
+      const P = st.map(([x, y]) => toImage(map, m.shown[0] + x * k, m.shown[1] + y * k)).map(([u, v]) => [u * w, v * h]);
+      for (const [color, width] of [["rgba(0,0,0,0.6)", 8], [FINGER, 4.5]]) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = (width * Math.max(w, h)) / 768;
+        ctx.beginPath();
+        P.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
+};
+
+/** The mark a tap at (x, y) on the screen is on (its drawing, or its label), or null */
+function markAt(x, y) {
+  const o = $("overlay").getBoundingClientRect();
+  const boxes = [];
+  for (const m of marks.marks) {
+    if (!m.shown || m.state === "off" || m.spec.finger || m.step < 0 || m.g.classList.contains("leaving")) continue;
+    const e = m.extent || { x0: -20, y0: -20, x1: 20, y1: 20 };
+    const k = m.kind === "sketch" ? (m.scale || 1) / (m.sketchScale || 1) : 1;
+    boxes.push({ m, x0: m.shown[0] + e.x0 * k, y0: m.shown[1] + e.y0 * k, x1: m.shown[0] + e.x1 * k, y1: m.shown[1] + e.y1 * k });
+    if (m.pill?.isConnected && !m.pill.classList.contains("leaving")) {
+      const r = m.pill.getBoundingClientRect();
+      if (r.width) boxes.push({ m, x0: r.left - o.left, y0: r.top - o.top, x1: r.right - o.left, y1: r.bottom - o.top });
+    }
+  }
+  return hitTest(boxes, x, y)?.m || null;
+}
+
+/** A mark in words, for the model: "your arrow on "HDMI port" (step 1)", "your note "push till it clicks"" */
+function markWords(m) {
+  if (m.kind === "note") return `your note "${m.label}"`;
+  if (m.kind === "sketch") {
+    const what = [...new Set((m.spec.shapes || []).map((s) => (s.kind === "doodle" ? s.name : s.kind)))].join(", ");
+    return `your drawing (${what})${m.step > 0 ? ` on step ${m.step}` : ""}`;
+  }
+  return `your ${m.kind} on "${m.label}"${m.step > 0 ? ` (step ${m.step})` : ""}`;
+}
+
+/** You tapped a mark: it lights up, and the model's asked to say what it is */
+function tapMark(m) {
+  for (const n of [m.g, m.pill]) {
+    if (!n) continue;
+    n.classList.remove("tapped");
+    void n.getBoundingClientRect();
+    n.classList.add("tapped");
+    setTimeout(() => n.classList.remove("tapped"), 700);
+  }
+  const now = performance.now();
+  if (now - (S.tappedAt || 0) < 1500) return;
+  S.tappedAt = now;
+  S.taps = (S.taps || 0) + 1;
+  navigator.vibrate?.(10);
+  client?.sendText(`[phone] tapped: the user tapped ${markWords(m)}. Tell them about it in a sentence or two: what it is and what to do with it.`);
 }
 
 // the draw loop: marks follow the tracker, the buddy follows the marks

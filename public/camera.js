@@ -88,6 +88,8 @@ export class FrameGrabber {
       this.canvas.height = h;
     }
     this.ctx.drawImage(video, 0, 0, w, h);
+    // (what's drawn over the picture for the model: what you drew with your finger)
+    this.overlay?.(this.ctx, w, h);
     const id = this.nextId++;
     if (this.stamp) {
       // the frame's number, small in a corner, so the model can say which frame it pointed in (it's told so)

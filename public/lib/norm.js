@@ -10,6 +10,7 @@
 // Coordinate conventions coming in:
 //   "gemini": point [y, x], box [ymin, xmin, ymax, xmax], normalised 0–1000 (Gemini's own convention)
 //   "pixels": point [x, y], box [x0, y0, x1, y1], in pixels of an image `size.width` × `size.height` (Claude)
+import { COLORS, doodleName } from "./doodles.js";
 
 export const LIMITS = {
   steps: 6, // snapshot answers
@@ -23,7 +24,8 @@ export const LIMITS = {
   caution: 220,
   needView: 140,
   note: 48, // a handwritten note: a few words
-  sketch: 4, // shapes in one sketch
+  sketch: 8, // shapes in one sketch (a few doodles round something, say)
+  sketchPoints: 10, // points in one shape (a route along a cable)
 };
 export const KINDS = ["arrow", "circle", "box"];
 
@@ -137,19 +139,25 @@ export function normNote(n, conv = "gemini", size = null) {
   return { kind: "note", x: at[0], y: at[1], text };
 }
 
-export const SKETCH_KINDS = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight"];
+export const SKETCH_KINDS = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight", "doodle", "route"];
 
-/** A sketch: shapes ({kind, points}) with their points 0–1, anchored at the first point; or null */
+/** A sketch: shapes ({kind, points}, a doodle with its `name`, any with a `color`) with their points 0–1, anchored at
+ *  the first point; or null */
 export function normSketch(list, conv = "gemini", size = null) {
   if (!Array.isArray(list)) return null;
   const shapes = list
     .filter((sh) => sh && typeof sh === "object")
     .map((sh) => {
       const kind = typeof sh.kind === "string" ? sh.kind.toLowerCase().trim() : "";
-      const points = (Array.isArray(sh.points) ? sh.points : []).slice(0, 8).map((p) => readPoint(p, conv, size)).filter(Boolean);
-      return { kind, points };
+      const points = (Array.isArray(sh.points) ? sh.points : []).slice(0, LIMITS.sketchPoints).map((p) => readPoint(p, conv, size)).filter(Boolean);
+      const out = { kind, points };
+      if (kind === "doodle") out.name = doodleName(sh.name ?? sh.doodle);
+      const color = typeof sh.color === "string" ? sh.color.toLowerCase().trim() : "";
+      if (COLORS[color]) out.color = color;
+      return out;
     })
-    .filter((sh) => SKETCH_KINDS.includes(sh.kind) && sh.points.length >= (["tick", "cross", "circle", "box"].includes(sh.kind) ? 1 : 2))
+    .filter((sh) => SKETCH_KINDS.includes(sh.kind) && sh.points.length >= (["tick", "cross", "circle", "box", "doodle"].includes(sh.kind) ? 1 : 2))
+    .filter((sh) => sh.kind !== "doodle" || sh.name)
     .slice(0, LIMITS.sketch);
   if (!shapes.length) return null;
   const [x, y] = shapes[0].points[0];

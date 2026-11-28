@@ -76,7 +76,7 @@ export class MarkLayer {
    *  {kind: "sketch", x, y, shapes: [{kind, points: [[u, v]…]}]}), normalised in the frame `ref` was taken at. With a
    *  tracker and a ref it's latency-compensated and follows the thing; else it stays where it was put (a frozen
    *  frame). It's drawn when the pen gets to it. */
-  add(spec, { ref = null, step = 0, follow = true, delay = null, immediate = false } = {}) {
+  add(spec, { ref = null, step = 0, follow = true, delay = null, immediate = false, drawn = false } = {}) {
     const m = {
       id: this.nextId++,
       spec,
@@ -114,8 +114,8 @@ export class MarkLayer {
     this.build(m);
     // when the pen gets to it: after what it's drawing now, and after the buddy's flown there
     const now = performance.now();
-    if (this.reduced) {
-      // (all there at once)
+    if (this.reduced || drawn) {
+      // (all there at once: with reduced motion, or already drawn, by your finger)
       m.t0 = now - m.total - 1;
       m.drawn = true;
       m.g.classList.add("drawn");
@@ -343,6 +343,8 @@ export class MarkLayer {
       return { halo: hl ? null : el("path", { class: "halo" }, g), ink: el("path", { class: "ink" }, g), k: -1 };
     });
     m.bodyPaths = paths(m.body, m.shape);
+    // (a stroke with a colour of its own: a pink heart, your finger's ink)
+    m.shape.colors?.forEach((c, i) => c && m.bodyPaths[i] && m.bodyPaths[i].ink.parentNode.style.setProperty("--c", c));
     if (m.kind === "arrow") {
       // the target's dot and its ring
       m.ring = el("circle", { class: "ring", r: 13 }, m.body);

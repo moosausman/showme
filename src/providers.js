@@ -188,7 +188,7 @@ export function turnActions(raw, req) {
     if (note) actions.push({ name: "write", args: { step, at: g2(note.x, note.y), text: note.text } });
   }
   const sketch = normSketch(raw.sketch, "pixels", { width: req.width, height: req.height });
-  if (sketch) actions.push({ name: "draw", args: { step, shapes: sketch.shapes.map((sh) => ({ kind: sh.kind, points: sh.points.map(([u, v]) => g2(u, v)) })) } });
+  if (sketch) actions.push({ name: "draw", args: { step, shapes: sketch.shapes.map((sh) => ({ ...sh, points: sh.points.map(([u, v]) => g2(u, v)) })) } });
   return actions;
 }
 

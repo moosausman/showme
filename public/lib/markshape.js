@@ -7,9 +7,12 @@
 // alongside; flip → an up-and-down arrow; read → a magnifier on the box. The glyph's motion is done by marks.js.
 //
 // And what the model sketches (the draw tool): lines, arrows and curves through points, loops, boxes, ticks, crosses,
-// underlines and highlights, in pixels round an anchor.
+// underlines and highlights, doodles (lib/doodles.js: a star, a crown, sparkles…) and dashed routes, in pixels round an
+// anchor, each in the marker's colour or one of its own. And what you draw with your finger ("finger": your strokes as
+// you drew them, in your own colour).
+import { COLORS, doodle, route } from "./doodles.js";
 import { endAngle, handArc, handArrowBody, handBox, handCross, handCurve, handHead, handLine, handOval, handTick, pace } from "./hand.js";
-import { HIGHLIGHTER, inkPath, MARKER, progressAt, strokeTimes } from "./pen.js";
+import { FINE, HIGHLIGHTER, inkPath, MARKER, progressAt, strokeTimes } from "./pen.js";
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
@@ -18,18 +21,29 @@ export const GOOD = "#3ddc84";
 export const WRONG = "#ff9d4d";
 export const HALO = "rgba(0,0,0,0.6)";
 export const ACTIONS = ["press", "plug", "unplug", "rotate_cw", "rotate_ccw", "slide_left", "slide_right", "slide_up", "slide_down", "pull", "flip", "read"];
-export const SKETCH = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight"];
+export const SKETCH = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight", "doodle", "route"];
+export const FINGER = "#4df0ff"; // your own ink (what you draw with your finger), so it's never taken for the model's
 
 /** How long an arrow is on a screen W × H (before it's fitted to its target) */
 export const arrowLength = (W, H) => clamp(Math.min(W, H) * 0.19, 64, 120);
 
-/** Strokes, each with its pen and whether it's quick (an arrowhead, a tick), paced as a hand draws them and timed */
+/** Strokes, each with its pen, its colour (if it has its own) and whether it's quick (an arrowhead, a tick), paced as a
+ *  hand draws them and timed */
 function timed(list) {
-  const strokes = list.map((s) => (s.fast ? s.pts : pace(s.pts)));
+  const strokes = list.map((s) => (s.fast || s.asDrawn ? s.pts : pace(s.pts)));
   const pens = list.map((s) => s.pen || MARKER);
+  const colors = list.map((s) => s.color || null);
   const fast = list.map((s, i) => (s.fast ? i : -1)).filter((i) => i >= 0);
   const { times, ms } = strokeTimes(strokes, { fast });
-  return { strokes, pens, times, ms };
+  return { strokes, pens, times, ms, ...(colors.some(Boolean) ? { colors } : {}) };
+}
+
+/** A colour by name (or #hex), or null for the marker's own */
+export function inkColor(c) {
+  if (!c) return null;
+  const k = String(c).toLowerCase().trim();
+  if (COLORS[k]) return COLORS[k];
+  return /^#[0-9a-f]{6}$/.test(k) ? k : null;
 }
 
 /** An arrow from `tail` to `tip`, bowed a little, with its head */
@@ -117,6 +131,8 @@ export function sketchShape(shapes, seed = "") {
     const s = `${seed}:${i}`;
     const P = sh.points;
     if (!P?.length) return;
+    const color = inkColor(sh.color);
+    const from = list.length;
     const xs = P.map((p) => p[0]), ys = P.map((p) => p[1]);
     const box = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
     const c = [box.x + box.w / 2, box.y + box.h / 2];
@@ -140,7 +156,17 @@ export function sketchShape(shapes, seed = "") {
       // a highlighter's band from the first point to the last, as thick as the box is tall (a line of text)
       const nib = clamp(box.h || 18, 12, 40);
       list.push({ pts: handLine(box.x, box.x + box.w, c[1], s, 2), pen: { ...HIGHLIGHTER, size: nib, nib, highlight: true } });
+    } else if (sh.kind === "doodle") {
+      // in the box given (two corners), or this big round the one point
+      const size = P.length >= 2 && box.w > 4 && box.h > 4 ? clamp(Math.min(box.w, box.h) / 2, 12, 170) : 28;
+      for (const st of doodle(sh.name, P.length >= 2 ? c : P[0], size, s)) list.push({ pts: st.pts, fast: st.fast, pen: st.fine || size < 22 ? FINE : MARKER, color });
+    } else if (sh.kind === "route" && P.length >= 2) {
+      for (const st of route(P, s)) list.push({ pts: st.pts, fast: st.fast, pen: st.fine ? FINE : MARKER, color });
+    } else if (sh.kind === "finger" && P.length >= 2) {
+      // (your own strokes, as you drew them: not redrawn by Max's hand)
+      list.push({ pts: P, asDrawn: true, pen: FINE, color: color || FINGER });
     }
+    if (color && list.length) for (let k = from; k < list.length; k++) list[k].color ||= color;
   });
   const shape = timed(list);
   const pts = shape.strokes.flat();
@@ -190,10 +216,11 @@ export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, co
     s.strokes.forEach((pts, i) => {
       if (prog[i] <= 0) return;
       const pen = s.pens[i];
+      const ink = s.colors?.[i] || color;
       const path = new Path2D(inkPath(pts, pen, prog[i]));
       if (pen.highlight) {
         ctx.globalAlpha = alpha * 0.38;
-        ctx.fillStyle = color;
+        ctx.fillStyle = ink;
         ctx.fill(path);
         ctx.globalAlpha = alpha;
         return;
@@ -201,7 +228,7 @@ export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, co
       ctx.strokeStyle = HALO;
       ctx.lineWidth = 3.6;
       ctx.stroke(path);
-      ctx.fillStyle = color;
+      ctx.fillStyle = ink;
       ctx.fill(path);
     });
   }

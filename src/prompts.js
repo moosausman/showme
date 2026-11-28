@@ -1,5 +1,20 @@
 // What the models are told, and the shapes they answer in. Live mode draws only through tool calls (Live sessions
 // have no structured output); snapshot mode answers with one JSON object.
+import { COLORS, DOODLES } from "../public/lib/doodles.js";
+import { SKETCH_KINDS } from "../public/lib/norm.js";
+
+// How to draw for fun, and how much (the same for every engine)
+const DOODLE_HELP = `  Doodles, each {"kind": "doodle", "name": one of ${DOODLES.join(", ")}}, drawn in your hand where you put them:
+  a crown on top of a lamp, glasses on a poster, sparkles round the right button, a heart on a photo, a question mark
+  by something odd. Any shape can have a "color": ${Object.keys(COLORS).join(", ")} (yellow if none).
+Keep it sparse while helping with a task: at most one note and one sketch for a step, and only when they help. But
+when they ask you to draw, doodle, decorate or show them something ("draw a crown on it", "make my desk fun", "draw
+how it goes"), go for it: up to 8 shapes, on the things themselves and sized to them, in colour, with a short line
+about what you drew.
+Cyan strokes on the frame are the user's own drawing, made with their finger to show you something (a loop round a
+thing, a line to it: "this one?"), never yours. A [phone] drew note means they drew without saying anything: answer
+what they mean. A [phone] tapped note means they tapped one of your marks or drawings: say what it is and what to do
+with it.`;
 
 export const LIVE_SYSTEM = `You are standing next to the user, watching through their phone camera and talking with them.
 Be a calm, friendly expert. Speak in short sentences: one or two per step. The step card on their screen holds the detail.
@@ -25,8 +40,9 @@ You can also write and draw on the camera view, in your own hand, as a friend wi
 - write: a few words by something (a number, a name, a tip: "HDMI 1", "push till it clicks", "this way up"), with an
   arrow to it. Write when a word on the thing itself helps more than saying it.
 - draw: a quick sketch round something: an arrow showing where a thing goes or which way it moves, a curve for a
-  twist, a tick on what's right, a cross on what's wrong, an underline, a highlight. Points are [y, x], 0-1000.
-Keep it sparse: at most one note and one sketch for a step, and only when they help.
+  twist, a tick on what's right, a cross on what's wrong, an underline, a highlight, a dashed "route" (where a cable
+  runs, which way to slide), and doodles. Points are [y, x], 0-1000.
+${DOODLE_HELP}
 
 Rules:
 - Only point at things you can actually see. If the needed part isn't visible, call need_view with one short
@@ -133,17 +149,19 @@ export const LIVE_TOOLS = [
   },
   {
     name: "draw",
-    description: "Sketch on the camera view round something: arrows, lines and curves through points, a loop or a box round points, a tick, a cross, an underline or a highlight (it stays on the thing as the camera moves).",
+    description: "Sketch on the camera view round something: arrows, lines and curves through points, a loop or a box round points, a tick, a cross, an underline, a highlight, a dashed route, or doodles (a star, sparkles, a crown...). It stays on the thing as the camera moves.",
     parameters: S("OBJECT", {
       properties: {
         step: S("INTEGER", { description: "The step it's for (0 = not part of a procedure)." }),
         frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
         shapes: S("ARRAY", {
-          description: "At most 4 shapes.",
+          description: "At most 8 shapes.",
           items: S("OBJECT", {
             properties: {
-              kind: S("STRING", { enum: ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight"] }),
-              points: S("ARRAY", { items: S("ARRAY", { items: S("NUMBER") }), description: "Points [y, x], 0-1000: from and to for an arrow or a line (more for a curve), the corners for a box or a loop, the spot for a tick or a cross, the ends of an underline or a highlight." }),
+              kind: S("STRING", { enum: SKETCH_KINDS }),
+              points: S("ARRAY", { items: S("ARRAY", { items: S("NUMBER") }), description: "Points [y, x], 0-1000: from and to for an arrow or a line (more for a curve or a route), the corners for a box or a loop, the spot for a tick or a cross, the ends of an underline or a highlight; a doodle's middle, or two corners of the box it fills." }),
+              name: S("STRING", { enum: DOODLES, description: "For a doodle: which one." }),
+              color: S("STRING", { enum: Object.keys(COLORS), description: "Its colour (yellow if not given)." }),
             },
             required: ["kind", "points"],
           }),
@@ -360,10 +378,11 @@ the app), the steps on their card and which one they're on. Answer with one JSON
 - "notes": handwritten notes on the camera view, by things, each {"text": a few words ("HDMI 1", "push till it
   clicks"), "at": [x, y] of the thing it's about}. You write them in your own hand, with an arrow to the thing.
 - "sketch": a quick sketch round something, shapes each {"kind": "arrow" | "line" | "curve" | "circle" | "box" |
-  "tick" | "cross" | "underline" | "highlight", "points": [[x, y], ...]}: from and to for an arrow or line (more
-  points for a curve), corners for a loop or box, the spot for a tick or cross, the ends of an underline or highlight.
-  Use notes and sketches sparingly (at most one of each for a step), when a word or a drawing on the thing helps more
-  than saying it; else [].
+  "tick" | "cross" | "underline" | "highlight" | "route" | "doodle", "points": [[x, y], ...], "name": "", "color": ""}:
+  from and to for an arrow or line (more points for a curve or a route), corners for a loop or box, the spot for a
+  tick or cross, the ends of an underline or highlight; for a doodle, its "name" and its middle, or two corners of
+  the box it fills. Else [].
+${DOODLE_HELP}
 
 Rules:
 - Only point at things you can actually see in this frame. Never guess a location; use need_view instead.
@@ -422,10 +441,12 @@ export const CLAUDE_TURN_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["kind", "points"],
+        required: ["kind", "points", "name", "color"],
         properties: {
-          kind: { type: "string", enum: ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight"] },
+          kind: { type: "string", enum: SKETCH_KINDS },
           points: { type: "array", items: { type: "array", items: { type: "number" } } },
+          name: { type: "string", enum: ["", ...DOODLES] },
+          color: { type: "string", enum: ["", ...Object.keys(COLORS)] },
         },
       },
     },
@@ -493,7 +514,8 @@ The JSON's shape, exactly:
 {"steps": [{"text": "...", "done_when": "...", "common_mistakes": ["..."], "action": "plug"}],
  "point": {"step": 1, "marks": [{"kind": "arrow", "label": "...", "point": [x, y], "box": [x0, y0, x1, y1]}]},
  "step_done": 0, "need_view": "", "caution": "", "clear_marks": false,
- "notes": [{"text": "HDMI 1", "at": [x, y]}], "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}]}`;
+ "notes": [{"text": "HDMI 1", "at": [x, y]}],
+ "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}, {"kind": "doodle", "name": "sparkles", "points": [[x, y]], "color": "yellow"}]}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
 export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera. You get a small picture of the whole frame and

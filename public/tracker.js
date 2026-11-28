@@ -231,6 +231,16 @@ export class Tracker {
     return { u: p[0] / this.tw, v: p[1] / this.th, scale: localScale(M, u * this.tw, v * this.th), reliable: failed <= 2 && !tooOld, failed };
   }
 
+  /** The other way: a normalised point in the current frame, where it was in the frame `ref` was taken at (what you
+   *  draw with your finger, a point at a time, kept in the frame your stroke began in); null if it can't be known */
+  back(ref, u, v) {
+    if (!ref || ref.epoch !== this.epoch || !this.tw) return null;
+    const Ci = inv(this.C);
+    if (!Ci) return null;
+    const p = apply(mul(ref.C, Ci), u * this.tw, v * this.th);
+    return p ? [p[0] / this.tw, p[1] / this.th] : null;
+  }
+
   /** Start following a point seen in the frame `ref` was taken at (or in the current frame, with no ref) */
   anchor(ref, u, v) {
     if (!this.tw) return null;

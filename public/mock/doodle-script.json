@@ -1,0 +1,32 @@
+{
+  "name": "doodles",
+  "events": [
+    { "at": 400, "type": "user-text", "text": "Draw on it! Make it fun." },
+    { "at": 900, "type": "model-text", "text": "A crown for the HDMI port, sparkles for the remote, and the way the cable goes in." },
+    {
+      "at": 1000, "type": "tool", "name": "draw", "seenAgo": 500,
+      "args": {
+        "step": 0,
+        "shapes": [
+          { "kind": "doodle", "name": "crown", "color": "purple", "points": [{ "truth": "hdmi", "dx": -70, "dy": -150, "or": [330, 430] }, { "truth": "hdmi", "dx": 70, "dy": -50, "or": [430, 570] }] },
+          { "kind": "doodle", "name": "sparkles", "color": "yellow", "points": [{ "truth": "input", "dx": 60, "dy": -60, "or": [260, 640] }] },
+          { "kind": "doodle", "name": "heart", "color": "pink", "points": [{ "truth": "hdmi", "dx": 160, "dy": 40, "or": [480, 640] }] },
+          { "kind": "route", "color": "blue", "points": [{ "truth": "hdmi", "dx": -40, "dy": 260, "or": [700, 420] }, { "truth": "hdmi", "dx": -120, "dy": 160, "or": [600, 380] }, { "truth": "hdmi", "dx": 0, "dy": 40, "or": [480, 500] }] }
+        ]
+      }
+    },
+    { "at": 1100, "type": "tool", "name": "write", "seenAgo": 500, "args": { "step": 0, "at": { "truth": "hdmi", "or": [430, 500] }, "text": "the wide one" } },
+    { "at": 1200, "type": "turn" }
+  ],
+  "replies": {
+    "drew": [
+      { "at": 300, "type": "model-text", "text": "Yes, that's the HDMI port: the wide one." },
+      { "at": 400, "type": "tool", "name": "draw", "seenAgo": 300, "args": { "step": 0, "shapes": [{ "kind": "tick", "color": "green", "points": [{ "truth": "hdmi", "dx": 50, "dy": -40, "or": [400, 550] }] }] } },
+      { "at": 500, "type": "turn" }
+    ],
+    "tapped": [
+      { "at": 300, "type": "model-text", "text": "That's a crown for the HDMI port. Plug the laptop's cable in there." },
+      { "at": 400, "type": "turn" }
+    ]
+  }
+}
