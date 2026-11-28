@@ -65,6 +65,7 @@ export class FrameGrabber {
     this.ctx = this.canvas.getContext("2d");
     this.nextId = 1;
     this.sent = []; // { id, time, ref, w, h }, the last few seconds
+    this.latencies = []; // how long after sending a frame the model answered about it (when it named the frame)
   }
 
   /** Draw the frame the video shows now; returns { id, time, w, h, canvas } (call in the frame callback so the
@@ -103,15 +104,27 @@ export class FrameGrabber {
   }
 
   /** Which sent frame a model's answer arriving now is about: the one it names (when it's one we sent recently), else
-   *  the last one sent at least `lagMs` before now */
+   *  the last one sent long enough ago for the model to have answered about it: `lagMs`, or, once the model has named
+   *  frames, a little under how long it usually takes */
   pick(frameId, lagMs = 300, now = performance.now()) {
     if (Number.isFinite(frameId)) {
       const named = this.sent.find((f) => f.id === Math.round(frameId));
-      if (named) return named;
+      if (named && named.time <= now) {
+        this.latencies.push(now - named.time);
+        if (this.latencies.length > 8) this.latencies.shift();
+        return named;
+      }
     }
+    const lag = this.typicalLag(lagMs);
     let best = null;
-    for (const f of this.sent) if (f.time <= now - lagMs) best = f;
-    return best ?? this.sent[this.sent.length - 1] ?? null;
+    for (const f of this.sent) if (f.time <= now - lag) best = f;
+    return best ?? this.sent[0] ?? null;
+  }
+
+  typicalLag(fallback = 300) {
+    if (!this.latencies.length) return fallback;
+    const s = this.latencies.slice().sort((a, b) => a - b);
+    return Math.min(1600, Math.max(fallback, s[s.length >> 1] - 150));
   }
 }
 

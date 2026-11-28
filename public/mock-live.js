@@ -44,6 +44,8 @@ export class MockLive extends EventTarget {
   play(ev) {
     if (!this.ready) return;
     if (ev.type === "user-text" || ev.type === "model-text") {
+      // (each line of a script is a turn of its own)
+      if (ev.type === "model-text") this.emit("turn");
       this.emit(ev.type, { text: ev.text });
       if (ev.type === "model-text" && this.speak) {
         try {

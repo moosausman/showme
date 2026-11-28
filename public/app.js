@@ -105,12 +105,11 @@ function updateStatus() {
   else if (S.phase === "reconnecting") [text, tone] = ["Reconnecting…", "busy"];
   else if (S.phase === "live") {
     if (sound.playing) [text, tone] = ["Talking", "talking"];
-    else if (framesPaused()) [text, tone] = ["Paused · talk to resume", ""];
+    else if (framesPaused()) [text, tone] = ["Paused", ""];
     else [text, tone] = [S.micMuted ? "Mic off" : "Listening", "live"];
-  } else if (S.phase === "snapshot") [text, tone] = S.busy ? ["Looking…", "busy"] : [S.frozen ? "Snapshot" : "Snapshot · ask away", ""];
+  } else if (S.phase === "snapshot") [text, tone] = S.busy ? ["Looking…", "busy"] : ["Snapshot", ""];
   else if (S.phase === "ended") [text, tone] = ["Ended", ""];
   else if (S.phase === "error") [text, tone] = ["Something's wrong", "bad"];
-  if (MOCK) text += " · demo";
   if (el.dataset.text !== text) {
     $("status-text").textContent = text;
     el.dataset.text = text;
@@ -147,7 +146,8 @@ function banner(kind, text, ms = 0) {
 const caps = { user: "", model: "", userTimer: 0, modelTimer: 0, lastModel: "" };
 function caption(who, text, append = true) {
   const el = $(who === "user" ? "cap-user" : "cap-model");
-  caps[who] = append ? (caps[who] + text).replace(/\s+/g, " ") : text;
+  const joiner = append && /[.!?]$/.test(caps[who]) && /^[^\s.,!?]/.test(text) ? " " : "";
+  caps[who] = append ? (caps[who] + joiner + text).replace(/\s+/g, " ") : text;
   // keep the end of a long one
   const shown = caps[who].length > 160 ? "…" + caps[who].slice(-158) : caps[who];
   el.textContent = shown.trim();
@@ -358,8 +358,11 @@ async function startLive() {
       const list = S.steps.map((s, i) => `${i + 1}. ${s.text} (done when: ${s.done_when})`).join(" ");
       c.sendText(`[phone] Continuing a task from a previous session. Steps: ${list} We're on step ${S.current + 1}. Call point_at for it when you can see it. Don't call set_steps again unless the user asks for something new.`);
     }
-    clearTimeout(S.sessionTimer);
-    S.sessionTimer = setTimeout(() => endLive("Session limit reached. Tap Start to keep going; your steps are kept."), c.sessionMs || 300000);
+    // the session's time limit runs from its start (a resumed connection doesn't restart it)
+    if (!e.detail.resumed) {
+      clearTimeout(S.sessionTimer);
+      S.sessionTimer = setTimeout(() => endLive("Session limit reached. Tap Start to keep going; your steps are kept."), c.sessionMs || 300000);
+    }
   });
   c.addEventListener("audio", (e) => {
     if (client !== c) return;
@@ -392,7 +395,9 @@ async function startLive() {
   c.addEventListener("reconnecting", () => client === c && setPhase("reconnecting"));
   c.addEventListener("closed", (e) => {
     if (client !== c) return;
-    if (e.detail.fatal) fallBack(`The live connection closed (${e.detail.reason}). Switched to snapshot mode.`);
+    if (!e.detail.fatal) return;
+    console.warn("live connection closed:", e.detail.reason);
+    fallBack("The live connection dropped, so it switched to snapshot mode.");
   });
 
   for (;;) {
@@ -404,8 +409,9 @@ async function startLive() {
       if (client !== c) return;
       S.liveFailures++;
       if (err.status === 401) return codeRejected();
+      console.warn("live connection failed:", err.message);
       if (err.code === "live_unavailable" || err.status === 503 || err.status === 429 || S.liveFailures >= 2) {
-        return fallBack(err.status === 429 ? "Too many live sessions for now. Switched to snapshot mode." : `Live mode isn't available (${err.message}). Switched to snapshot mode.`);
+        return fallBack(err.status === 429 ? "Too many live sessions right now, so it switched to snapshot mode." : "Live mode couldn't connect, so it switched to snapshot mode.");
       }
       await new Promise((r) => setTimeout(r, 800));
     }
@@ -461,8 +467,11 @@ function onFrame() {
     marks.setImageSize(vw, vh);
     if (tracker.tw) tracker.reset();
   }
-  // (still tracked while a frame is frozen, so its marks can follow the live video again after)
-  tracker.process(video, vw, vh);
+  // (still tracked while a frame is frozen, so its marks can follow the live video again after; on a phone too slow
+  // to track every frame, every other one, which optical flow's pyramid copes with)
+  S.frameNo = (S.frameNo || 0) + 1;
+  S.trackMs = (S.trackMs ?? 8) * 0.95 + (tracker.stats.ms || 0) * 0.05;
+  if (S.trackMs < 24 || S.frameNo % 2 === 0) tracker.process(video, vw, vh);
   if (S.mode !== "live" || S.phase !== "live" || !client?.ready) return;
   const now = performance.now();
   if (framesPaused() && !S.forceFrame) return;
@@ -497,6 +506,11 @@ function fallBack(message) {
 // ------------------------------------------------------------------ snapshot mode
 
 function startSnapshot() {
+  // snapshot mode doesn't stream the mic (hold-to-talk uses the browser's own recognition): let it go
+  for (const t of stream?.getAudioTracks() ?? []) {
+    t.stop();
+    stream.removeTrack(t);
+  }
   setMode("snapshot");
   setPhase("snapshot");
   $("askbar").hidden = false;
@@ -567,7 +581,8 @@ function showAnswer(a, question) {
   S.steps = a.steps;
   S.current = 0;
   S.done = false;
-  if (!S.steps.length && !a.need_view) unfreeze();
+  // nothing to show on this frame (or it needs another view): back to the live camera
+  if (!S.steps.length || a.need_view) unfreeze();
   showSnapshotMarks();
   renderCard();
 }
@@ -692,6 +707,7 @@ async function start(mode) {
     await new Promise((r) => (video.videoWidth ? r() : video.addEventListener("loadedmetadata", r, { once: true })));
     marks.setImageSize(video.videoWidth, video.videoHeight);
     if (!stopFrames) stopFrames = onEveryFrame(video, onFrame);
+    keepAwake(true);
     $("code-row").hidden = true;
     if (!tracker.ready) toast("Tracking didn't load, so marks won't follow the camera.", 4000);
     const live = mode === "live" && session.live !== false && !(s.micError && !MOCK);
@@ -715,7 +731,24 @@ async function start(mode) {
   }
 }
 
+// keep the screen on while the camera's up (a phone dimming mid-step is the worst time)
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && navigator.wakeLock) {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => (wakeLock = null));
+    } else if (!on && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch {
+    /* not allowed here */
+  }
+}
+
 function stopEverything() {
+  keepAwake(false);
   clearTimeout(S.sessionTimer);
   hush();
   stopFrames?.();
@@ -841,6 +874,7 @@ window.addEventListener("resize", layoutBottom);
 document.addEventListener("visibilitychange", () => {
   // a session left running in the background costs money and can't see anything useful
   if (document.hidden && S.mode === "live" && client) endLive("Paused while showme was in the background. Tap Start to carry on.");
+  if (!document.hidden && stream) keepAwake(true);
 });
 
 // the draw loop: marks follow the tracker, the buddy follows the marks
@@ -867,6 +901,7 @@ requestAnimationFrame(draw);
   }
   $("code-row").hidden = !!MOCK || !!code();
   $("debug").hidden = !DEBUG;
+  $("status").dataset.demo = MOCK ? "true" : "";
   setMode(S.mode);
   setPhase("idle");
   if (MOCK) $("btn-start").textContent = MOCK === "live" ? "Start the live demo" : "Start the snapshot demo";

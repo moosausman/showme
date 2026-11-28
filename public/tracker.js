@@ -97,6 +97,7 @@ export class Tracker {
     let good = 0;
     if (this.hasPrev && this.count > 0) {
       jf.optical_flow_lk.track(this.prev, this.curr, this.prevXY, this.currXY, this.count, WIN, 20, this.status, 0.01, 0.0007);
+      if (this.anchors.size) this._forwardBackward();
       // the scene's motion, from every surviving point
       for (let i = 0; i < this.count; i++) {
         if (!this.status[i]) continue;
@@ -181,6 +182,7 @@ export class Tracker {
       id,
       x: at.u * this.tw,
       y: at.v * this.th,
+      g: [at.u * this.tw, at.v * this.th],
       scale: at.scale || 1,
       conf: at.reliable ? 0.9 : 0.45,
       raw: at.reliable ? 0.9 : 0.45,
@@ -218,40 +220,80 @@ export class Tracker {
     for (let i = 0; i < this.count; i++) if (this.owner[i] === id) this.owner[i] = -1;
   }
 
+  /** The marks' own points tracked back again: a point that doesn't come back to where it started was sliding along
+   *  an edge, or caught on something moving, and is dropped */
+  _forwardBackward() {
+    const jf = this.jsfeat;
+    const idx = [];
+    for (let i = 0; i < this.count; i++) if (this.owner[i] !== -1 && this.status[i]) idx.push(i);
+    if (!idx.length) return;
+    const n = idx.length;
+    if (!this.fbFrom || this.fbFrom.length < n * 2) {
+      this.fbFrom = new Float32Array(MAX_POINTS * 2);
+      this.fbTo = new Float32Array(MAX_POINTS * 2);
+      this.fbStatus = new Uint8Array(MAX_POINTS);
+    }
+    idx.forEach((i, k) => {
+      this.fbFrom[k * 2] = this.currXY[i * 2];
+      this.fbFrom[k * 2 + 1] = this.currXY[i * 2 + 1];
+    });
+    jf.optical_flow_lk.track(this.curr, this.prev, this.fbFrom, this.fbTo, n, WIN, 20, this.fbStatus, 0.01, 0.0007);
+    idx.forEach((i, k) => {
+      const e = Math.hypot(this.fbTo[k * 2] - this.prevXY[i * 2], this.fbTo[k * 2 + 1] - this.prevXY[i * 2 + 1]);
+      if (!this.fbStatus[k] || e > 0.7) this.status[i] = 0;
+    });
+  }
+
   _moveAnchors(H, quality) {
     if (!this.anchors.size) return;
     const tw = this.tw;
-    const tol = Math.max(5, tw * 0.022);
+    // how far the patch may wander from where the scene's motion alone puts the mark: in one frame, and in all
+    const stepTol = Math.max(4, tw * 0.02);
+    const driftTol = Math.max(6, tw * 0.03);
     for (const a of this.anchors.values()) {
       if (a.lost) continue;
+      // where the scene's motion alone takes the mark (g), from where it was (a.x) and from where the scene alone
+      // took it all along (a.g)
       const g = quality > 0 ? apply(H, a.x, a.y) : null;
-      // the patch's median motion
+      if (quality > 0) a.g = apply(H, a.g[0], a.g[1]) ?? a.g;
+      // the patch's motion: how far its points moved beyond where the scene's motion took them (its residual), or,
+      // when there's no scene motion this frame, how far they moved
       const dxs = [], dys = [];
       for (let i = 0; i < this.count; i++) {
         if (this.owner[i] !== a.id || !this.status[i]) continue;
-        dxs.push(this.currXY[i * 2] - this.prevXY[i * 2]);
-        dys.push(this.currXY[i * 2 + 1] - this.prevXY[i * 2 + 1]);
+        const px = this.prevXY[i * 2], py = this.prevXY[i * 2 + 1];
+        const base = quality > 0 ? apply(H, px, py) : [px, py];
+        if (!base) continue;
+        dxs.push(this.currXY[i * 2] - base[0]);
+        dys.push(this.currXY[i * 2 + 1] - base[1]);
       }
       a.local = dxs.length;
       let raw;
       if (dxs.length >= LOCAL_MIN) {
-        const l = [a.x + median(dxs), a.y + median(dys)];
-        // the patch's points moving apart from each other means they're on different things (a hand and the port)
+        const from = g ?? [a.x, a.y];
+        const l = [from[0] + median(dxs), from[1] + median(dys)];
+        // the patch's points moving apart from each other means they're on different things (a hand and the port);
+        // the patch moving off from where the scene puts it, quickly or bit by bit, means it's following something
+        // else (a hand going over it)
         const spread = mad(dxs) + mad(dys);
-        if (g && (Math.hypot(l[0] - g[0], l[1] - g[1]) > tol || spread > tol)) {
-          [a.x, a.y] = g;
+        const off = g && (Math.hypot(l[0] - g[0], l[1] - g[1]) > stepTol || Math.hypot(l[0] - a.g[0], l[1] - a.g[1]) > driftTol);
+        if (off || spread > stepTol) {
+          [a.x, a.y] = quality > 0 ? a.g : [a.x, a.y];
           a.suspect++;
-          raw = 0.45;
-          if (a.suspect > 3) this._dropLocal(a); // reseeded once it's clear again
+          raw = 0.3;
+          if (a.suspect > 2) this._dropLocal(a); // reseeded once it's clear again
         } else {
           [a.x, a.y] = l;
+          // (the scene's estimate follows a trusted patch slowly, so real depth differences don't trip the check)
+          a.g = [a.g[0] + (l[0] - a.g[0]) * 0.03, a.g[1] + (l[1] - a.g[1]) * 0.03];
           a.suspect = Math.max(0, a.suspect - 1);
           raw = g ? 1 : 0.7;
         }
       } else if (g) {
         [a.x, a.y] = g;
+        a.g = [a.g[0] + (g[0] - a.g[0]) * 0.3, a.g[1] + (g[1] - a.g[1]) * 0.3];
         // the scene's motion alone: fine for a flat scene, but its patch is gone (covered, or turned away)
-        raw = dxs.length ? 0.6 : 0.55;
+        raw = a.suspect ? 0.35 : dxs.length ? 0.6 : 0.55;
         a.suspect = Math.max(0, a.suspect - 1);
       } else {
         raw = 0.15;
@@ -260,7 +302,9 @@ export class Tracker {
       raw *= 0.55 + 0.45 * quality;
       a.raw = raw;
       a.conf = a.conf * 0.75 + raw * 0.25;
-      a.history.push({ tick: this.tick + 1, conf: a.conf });
+      // (out of the frame counts as not seen: the model can't have seen it there either)
+      const inFrame = a.x >= 0 && a.y >= 0 && a.x <= tw && a.y <= this.th;
+      a.history.push({ tick: this.tick + 1, conf: inFrame ? a.conf : Math.min(a.conf, 0.3) });
       if (a.history.length > HISTORY) a.history.shift();
     }
   }

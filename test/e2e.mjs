@@ -1,0 +1,337 @@
+// End-to-end tests in Chromium with a fake camera (test/videos/hdmi.y4m, made by test/make-video.mjs) at iPhone size:
+//
+//   1. live (scripted): marks placed from the true port position in the frame the "model" saw, after a model's
+//      latency; how far the drawn mark is from the real port as the camera moves (the tracker + latency compensation),
+//      auto-advance, the done state
+//   2. live (protocol): the real LiveClient against a stand-in Gemini Live WebSocket: setup, frames at 1/s, mic
+//      audio, the model's audio and tool calls, tool responses, a GoAway and a resumed reconnect
+//   3. live failing twice → snapshot mode
+//   4. snapshot (mock answer): freeze, marks, Next/Back, back to the live view with the marks following
+//   5. the access code
+//
+// Screenshots and a report go to test/out/.   node test/e2e.mjs [--headed] [--only <part of a test's name>]
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { loadPlaywright } from "./pw.mjs";
+
+const { chromium } = await loadPlaywright();
+const root = fileURLToPath(new URL("..", import.meta.url));
+const out = `${root}test/out/`;
+const videoFile = `${root}test/videos/hdmi.y4m`;
+const PORT = 8799;
+const BASE = `http://127.0.0.1:${PORT}`;
+await mkdir(out, { recursive: true });
+
+if (!existsSync(videoFile)) {
+  console.log("making the fake camera video…");
+  await run("node", [`${root}test/make-video.mjs`]);
+}
+const truth = JSON.parse(await readFile(`${root}test/videos/truth.json`, "utf8"));
+
+function run(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { stdio: "inherit" });
+    p.on("exit", (code) => (code ? reject(new Error(`${cmd} exited ${code}`)) : resolve()));
+  });
+}
+
+const server = spawn("node", [`${root}test/serve.mjs`, "--port", String(PORT), "--fake-providers"], { stdio: ["ignore", "pipe", "inherit"] });
+await new Promise((resolve, reject) => {
+  server.stdout.on("data", (d) => String(d).includes("showme on") && resolve());
+  server.on("exit", () => reject(new Error("server exited")));
+});
+
+const browser = await chromium.launch({
+  headless: !process.argv.includes("--headed"),
+  args: [
+    "--use-fake-device-for-media-stream",
+    "--use-fake-ui-for-media-stream",
+    `--use-file-for-fake-video-capture=${videoFile}`,
+    "--autoplay-policy=no-user-gesture-required",
+  ],
+});
+
+const results = [];
+const report = {};
+const only = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1] : null;
+async function test(name, fn) {
+  if (only && !name.includes(only)) return;
+  const t0 = Date.now();
+  try {
+    await fn();
+    results.push({ name, ok: true, ms: Date.now() - t0 });
+    console.log(`ok   ${name} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+  } catch (err) {
+    results.push({ name, ok: false, error: String(err?.stack || err) });
+    console.log(`FAIL ${name}\n     ${String(err?.message || err).split("\n").join("\n     ")}`);
+  }
+}
+function check(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+/** The test's eyes: the frame number from a frame's barcode, and where the port and the Input button are in it */
+function vision(T) {
+  const decode = (src, w, h) => {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(src, 0, 0, w, h);
+    let f = 0;
+    for (let b = 0; b < T.bits; b++) {
+      const x = Math.round(((T.bar.x + b * T.bar.size + T.bar.size / 2) / T.width) * w);
+      const y = Math.round(((T.bar.y + T.bar.size / 2) / T.height) * h);
+      const d = ctx.getImageData(x, y, 1, 1).data;
+      f = (f << 1) | ((d[0] + d[1] + d[2]) / 3 > 128 ? 1 : 0);
+    }
+    return f % T.frames;
+  };
+  window.__truth = T;
+  window.__decodeFrame = decode;
+  window.__showmeMockVision = (canvas) => {
+    const f = decode(canvas, canvas.width, canvas.height);
+    const t = T.truth[f];
+    const [hx, hy] = [14 / T.width, 14 / T.height];
+    return {
+      f,
+      hdmi: { point: [Math.round(t.hdmi[1] * 1000), Math.round(t.hdmi[0] * 1000)] },
+      input: { box: [t.input[1] - hy, t.input[0] - hx, t.input[1] + hy, t.input[0] + hx].map((v) => Math.round(v * 1000)) },
+    };
+  };
+  window.__measure = () => {
+    const v = document.getElementById("video");
+    if (!v.videoWidth) return null;
+    const f = decode(v, v.videoWidth, v.videoHeight);
+    const t = T.truth[f];
+    const r = document.getElementById("overlay").getBoundingClientRect();
+    const scale = Math.max(r.width / v.videoWidth, r.height / v.videoHeight);
+    const offX = (r.width - v.videoWidth * scale) / 2, offY = (r.height - v.videoHeight * scale) / 2;
+    const at = (p) => [p[0] * v.videoWidth * scale + offX, p[1] * v.videoHeight * scale + offY];
+    const marks = [...document.querySelectorAll("#overlay .mark:not(.leaving)")].map((g) => ({
+      id: +g.dataset.id,
+      kind: g.classList.contains("mark-arrow") ? "arrow" : g.classList.contains("mark-circle") ? "circle" : "box",
+      sx: +g.dataset.sx,
+      sy: +g.dataset.sy,
+      state: g.dataset.state,
+      conf: +g.dataset.conf,
+    }));
+    return { f, covered: t.covered, plugged: t.plugged, W: r.width, H: r.height, hdmi: at(t.hdmi), input: at(t.input), marks, step: document.getElementById("step-count").textContent, ms: performance.now() };
+  };
+}
+
+async function phone() {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    permissions: ["camera", "microphone"],
+  });
+  await context.addInitScript(vision, truth);
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("     page error:", e.message));
+  return { context, page };
+}
+
+const shot = (page, name) => page.screenshot({ path: `${out}${name}.png` });
+
+// ---------------------------------------------------------------- 1. live, scripted, against the truth
+
+await test("live (scripted): marks stick to the port and auto-advance", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-hdmi.json`);
+  await page.click("#btn-start");
+  const t0 = Date.now();
+  const samples = [];
+  const shots = { 3800: "live-1-pointing", 7600: "live-2-moved", 18800: "live-3-step-two", 22600: "live-4-done" };
+  while (Date.now() - t0 < 23000) {
+    const s = await page.evaluate(() => window.__measure());
+    if (s) samples.push({ ...s, t: Date.now() - t0 });
+    for (const [at, name] of Object.entries(shots)) {
+      if (Date.now() - t0 >= +at) {
+        await shot(page, name);
+        delete shots[at];
+      }
+    }
+    await page.waitForTimeout(80);
+  }
+  const responses = await page.evaluate(() => window.__showme.client?.responses ?? []);
+  const texts = await page.evaluate(() => window.__showme.client?.texts ?? []);
+  const stats = await page.evaluate(() => window.__showme.tracker.stats);
+
+  // error of each mark against the real thing, as a share of the screen's width, once it has drawn in
+  const byMark = {};
+  for (const s of samples) {
+    for (const m of s.marks) {
+      const target = m.kind === "arrow" ? s.hdmi : s.input;
+      const e = Math.hypot(m.sx - target[0], m.sy - target[1]) / s.W;
+      (byMark[m.id] ||= { kind: m.kind, errs: [], lost: 0, n: 0, coveredErrs: [], first: s.t }).n++;
+      const b = byMark[m.id];
+      if (s.t - b.first < 300) continue; // (drawing in)
+      if (m.state === "lost") b.lost++;
+      if (s.covered) b.coveredErrs.push(e);
+      else b.errs.push(e);
+    }
+  }
+  const q = (a, p) => (a.length ? a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(p * a.length))] : NaN);
+  const pct = (v) => `${(v * 100).toFixed(1)}%`;
+  const marksReport = Object.entries(byMark).map(([id, b]) => ({ id: +id, kind: b.kind, samples: b.errs.length, median: q(b.errs, 0.5), p90: q(b.errs, 0.9), max: Math.max(...b.errs), whileCovered: q(b.coveredErrs, 0.5), lostShare: b.lost / b.n }));
+  report.live = { timeline: samples.map((s) => ({ t: s.t, f: s.f, covered: s.covered, plugged: s.plugged, marks: s.marks.map((m) => ({ id: m.id, state: m.state, conf: m.conf, err: +(Math.hypot(m.sx - (m.kind === "arrow" ? s.hdmi : s.input)[0], m.sy - (m.kind === "arrow" ? s.hdmi : s.input)[1]) / s.W).toFixed(3) })) })), marks: marksReport, tracker: stats, responses: responses.map((r) => ({ name: r.name, ...r.response })), texts };
+  for (const m of marksReport) console.log(`     mark ${m.id} (${m.kind}): median ${pct(m.median)}, p90 ${pct(m.p90)}, max ${pct(m.max)} of screen width over ${m.samples} samples; lost ${pct(m.lostShare)} of the time`);
+
+  const steps = samples.map((s) => s.step);
+  check(steps.includes("Step 1 of 2"), "never showed step 1 of 2");
+  check(steps.includes("Step 2 of 2"), "never advanced to step 2");
+  check(steps[steps.length - 1] === "All done", `ended on "${steps[steps.length - 1]}", not All done`);
+  const points = responses.filter((r) => r.name === "point_at");
+  check(points.length === 4 && points.every((r) => r.response.ok && r.response.placed === 1), `point_at responses: ${JSON.stringify(points)}`);
+  check(responses.some((r) => r.name === "set_steps" && r.response.ok), "set_steps not answered ok");
+  // every mark must stay on its target: within 5% of the screen width (plan §10), even the one the model didn't name
+  // a frame for (by then the app has learnt how long the model takes)
+  check(marksReport.length === 4, `expected four marks, got ${JSON.stringify(marksReport)}`);
+  for (const m of marksReport) check(m.median < 0.05 && m.p90 < 0.07, `mark ${m.id} drifted: median ${pct(m.median)}, p90 ${pct(m.p90)}`);
+  await context.close();
+});
+
+// ---------------------------------------------------------------- 2. the real LiveClient against a stand-in server
+
+await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resumed reconnect", async () => {
+  const { context, page } = await phone();
+  const conns = [];
+  await page.routeWebSocket(/generativelanguage\.googleapis\.com/, (ws) => {
+    const c = { url: ws.url(), setup: null, frames: 0, audio: 0, texts: [], responses: [] };
+    conns.push(c);
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) {
+        c.setup = msg.setup;
+        ws.send(JSON.stringify({ setupComplete: {} }));
+        if (conns.length === 1) {
+          const silence = Buffer.alloc(9600).toString("base64"); // 0.2 s at 24 kHz
+          setTimeout(() => ws.send(JSON.stringify({ sessionResumptionUpdate: { newHandle: "handle-1", resumable: true } })), 300);
+          setTimeout(() => ws.send(JSON.stringify({ serverContent: { outputTranscription: { text: "Sure. Plug it in here." } } })), 500);
+          setTimeout(() => ws.send(JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: silence } }] } } })), 550);
+          setTimeout(() => ws.send(JSON.stringify({ toolCall: { functionCalls: [{ id: "c1", name: "set_steps", args: { steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in" }, { text: "Press Input", done_when: "the menu is open" }] } }] } })), 800);
+          setTimeout(() => ws.send(JSON.stringify({ toolCall: { functionCalls: [{ id: "c2", name: "point_at", args: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: [600, 420] }] } }] } })), 2600);
+          setTimeout(() => ws.send(JSON.stringify({ serverContent: { turnComplete: true } })), 2700);
+          setTimeout(() => ws.send(JSON.stringify({ goAway: { timeLeft: "2s" } })), 4200);
+        }
+        return;
+      }
+      if (msg.realtimeInput?.video) c.frames++;
+      if (msg.realtimeInput?.audio) c.audio++;
+      if (msg.realtimeInput?.text) c.texts.push(msg.realtimeInput.text);
+      if (msg.toolResponse) c.responses.push(...msg.toolResponse.functionResponses);
+    });
+  });
+  await page.goto(`${BASE}/?code=test`);
+  await page.click("#btn-start");
+  await page.waitForTimeout(3600);
+  await shot(page, "protocol-1-live");
+  await page.waitForTimeout(3000);
+  const status = await page.textContent("#status-text");
+  const step = await page.textContent("#step-count");
+  const nMarks = await page.locator("#overlay .mark:not(.leaving)").count();
+  report.protocol = conns.map((c) => ({ url: c.url.replace(/access_token=[^&]+/, "access_token=…"), frames: c.frames, audio: c.audio, responses: c.responses, texts: c.texts, handle: c.setup?.sessionResumption?.handle ?? null }));
+  const [a, b] = conns;
+  check(a && a.url.includes("BidiGenerateContentConstrained?access_token=auth_tokens%2Ffake"), `first connection URL: ${a?.url}`);
+  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 6, "setup missing model or tools");
+  check(a.frames >= 3 && a.frames <= 6, `expected ~1 frame a second, got ${a.frames} in ~4 s`);
+  check(a.audio >= 40, `expected mic audio chunks, got ${a.audio}`);
+  check(a.responses.some((r) => r.id === "c1" && r.name === "set_steps" && r.response.ok), "set_steps not answered");
+  check(a.responses.some((r) => r.id === "c2" && r.name === "point_at" && r.response.ok && r.response.frame_id > 0), `point_at not answered with a frame: ${JSON.stringify(a.responses)}`);
+  check(b, "didn't reconnect after GoAway");
+  check(b.setup?.sessionResumption?.handle === "handle-1", `reconnect didn't resume: ${JSON.stringify(b.setup?.sessionResumption)}`);
+  check(b.frames >= 1, "no frames after reconnecting");
+  check(!b.texts.some((t) => t.includes("Continuing a task")), "a resumed session was re-told the task");
+  check(step === "Step 1 of 2", `card: ${step}`);
+  check(nMarks === 1, `marks: ${nMarks}`);
+  check(/Listening|Talking/.test(status), `status: ${status}`);
+  await context.close();
+});
+
+// ---------------------------------------------------------------- 3. live failing → snapshot
+
+await test("live failing twice falls back to snapshot mode", async () => {
+  const { context, page } = await phone();
+  let tries = 0;
+  await page.routeWebSocket(/generativelanguage\.googleapis\.com/, (ws) => {
+    tries++;
+    ws.close({ code: 1011, reason: "internal error" });
+  });
+  await page.goto(`${BASE}/?code=test`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-mode='snapshot']", { timeout: 15000 });
+  const toast = await page.textContent("#toast");
+  check(tries === 2, `expected 2 tries, got ${tries}`);
+  check(/snapshot/i.test(toast), `toast: ${toast}`);
+  check(await page.isVisible("#askbar"), "no ask bar");
+  await shot(page, "fallback-snapshot");
+  await context.close();
+});
+
+// ---------------------------------------------------------------- 4. snapshot mode
+
+await test("snapshot: ask, marks on the frozen frame, steps, back to live with the marks following", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=1`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#askbar:not([hidden])");
+  await page.waitForTimeout(800);
+  await page.fill("#ask-input", "how do I connect this to the TV?");
+  await page.click("#btn-send");
+  await page.waitForSelector("#overlay .mark", { timeout: 5000 });
+  await page.waitForTimeout(900);
+  check(await page.isVisible("#frozen"), "frame not frozen");
+  check((await page.textContent("#step-count")) === "Step 1 of 3", "not on step 1 of 3");
+  check((await page.textContent("#cap-model")).includes("HDMI"), "the answer wasn't shown");
+  await shot(page, "snapshot-1-answer");
+  await page.click("#btn-next");
+  await page.waitForTimeout(700);
+  check((await page.textContent("#step-count")) === "Step 2 of 3", "Next didn't move on");
+  check((await page.locator("#overlay .mark-circle:not(.leaving)").count()) === 1, "step 2's circle isn't drawn");
+  await shot(page, "snapshot-2-next");
+  await page.click("#btn-back");
+  await page.waitForTimeout(300);
+  check((await page.textContent("#step-count")) === "Step 1 of 3", "Back didn't go back");
+  await page.click("#btn-live");
+  await page.waitForTimeout(1500);
+  check(!(await page.isVisible("#frozen")), "still frozen");
+  const followed = await page.evaluate(() => window.__showme.marks.marks.map((m) => !!m.anchor));
+  check(followed.length === 1 && followed[0], `marks not following the live video: ${followed}`);
+  await shot(page, "snapshot-3-live");
+  await context.close();
+});
+
+// ---------------------------------------------------------------- 5. the access code
+
+await test("the access code: asked for, a wrong one refused, the right one remembered", async () => {
+  const { context, page } = await phone();
+  // (a WebSocket route has to be in place before the page loads)
+  await page.routeWebSocket(/generativelanguage\.googleapis\.com/, (ws) => ws.onMessage(() => ws.send(JSON.stringify({ setupComplete: {} }))));
+  await page.goto(`${BASE}/`);
+  await shot(page, "start");
+  await page.click("#btn-start");
+  await page.waitForSelector("#code-row:not([hidden])");
+  check(/access code/i.test(await page.textContent("#start-error")), "no prompt for the code");
+  await page.fill("#code-input", "wrong");
+  await page.click("#btn-start");
+  await page.waitForTimeout(800);
+  check(/didn't work/.test(await page.textContent("#start-error")), "wrong code not refused");
+  await page.fill("#code-input", "test");
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  check((await page.evaluate(() => localStorage.getItem("showme:code"))) === "test", "code not remembered");
+  await context.close();
+});
+
+await browser.close();
+server.kill();
+report.results = results;
+await writeFile(`${out}report.json`, JSON.stringify(report, null, 2));
+const failed = results.filter((r) => !r.ok).length;
+console.log(`\n${results.length - failed}/${results.length} passed · screenshots and report.json in test/out/`);
+process.exit(failed ? 1 : 0);

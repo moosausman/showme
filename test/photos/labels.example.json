@@ -1,0 +1,12 @@
+[
+  {
+    "file": "router-back.jpg",
+    "question": "Where's the reset hole?",
+    "target": { "box": [0.42, 0.55, 0.47, 0.61] }
+  },
+  {
+    "file": "laptop-side.jpg",
+    "question": "Which port is HDMI?",
+    "target": { "box": [0.31, 0.48, 0.40, 0.56] }
+  }
+]

@@ -11,7 +11,7 @@
     {
       "text": "Press Input on the TV remote and pick HDMI 1",
       "done_when": "the TV shows the laptop's screen",
-      "marks": [{ "kind": "circle", "label": "Input", "point": [], "box": [300, 640, 420, 760] }]
+      "marks": [{ "kind": "circle", "label": "Input", "point": [], "box": [330, 600, 400, 720] }]
     },
     {
       "text": "Check the TV shows your laptop's screen",

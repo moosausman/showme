@@ -64,7 +64,8 @@ button { cursor: pointer; }
 }
 .pill.finding { opacity: 0.55; }
 .pill.finding::after { content: " · finding it…"; font-weight: 500; }
-.pill.off, .pill.leaving { opacity: 0; }
+.pill.off { opacity: 0.85; }
+.pill.leaving { opacity: 0; }
 #labels.dim .pill { opacity: 0.3; }
 @keyframes pill-in { from { opacity: 0; transform: translateY(4px) scale(.9); } }
 
@@ -88,7 +89,8 @@ button { cursor: pointer; }
 }
 #top > * { pointer-events: auto; }
 #app[data-phase="idle"] #top { visibility: hidden; }
-.status { display: inline-flex; align-items: center; gap: 8px; padding: 7px 13px; border-radius: 999px; background: var(--panel); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); font-size: 14px; font-weight: 600; }
+.status { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; min-width: 0; padding: 7px 13px; border-radius: 999px; background: var(--panel); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); font-size: 14px; font-weight: 600; }
+.status[data-demo="true"]::after { content: "demo"; margin-left: 2px; padding: 1px 7px; border-radius: 999px; background: rgba(255, 255, 255, .14); font-size: 11.5px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; color: #c8cdd5; }
 .status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
 .status[data-tone="live"] .status-dot { background: var(--good); box-shadow: 0 0 0 0 rgba(61, 220, 132, .6); animation: live 1.6s infinite; }
 .status[data-tone="talking"] .status-dot { background: var(--buddy); animation: live 0.8s infinite; }
@@ -158,8 +160,8 @@ button { cursor: pointer; }
 .btn.ghost { background: rgba(255, 255, 255, .1); color: var(--text); }
 .btn:disabled { opacity: .35; }
 .card.pending .step-text::after { content: " · checking…"; color: var(--muted); font-weight: 500; font-size: 15px; }
-.card .check { position: absolute; right: 14px; top: 12px; width: 40px; height: 40px; border-radius: 50%; background: var(--good); display: grid; place-items: center; opacity: 0; transform: scale(.5); pointer-events: none; }
-.card .check svg { width: 30px; height: 30px; fill: none; stroke: #062b14; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 40; stroke-dashoffset: 40; }
+.card .check { position: absolute; right: 12px; top: 8px; width: 30px; height: 30px; border-radius: 50%; background: var(--good); display: grid; place-items: center; opacity: 0; transform: scale(.5); pointer-events: none; }
+.card .check svg { width: 22px; height: 22px; fill: none; stroke: #062b14; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 40; stroke-dashoffset: 40; }
 .card.completed .check { animation: check-pop 900ms ease both; }
 .card.completed .check svg { animation: check-draw 900ms ease both; }
 .card.completed { animation: card-pop 500ms ease; }
@@ -202,7 +204,7 @@ button { cursor: pointer; }
 /* ---------------------------------------------------------------- toast, debug */
 .toast {
   position: absolute; left: 50%; top: calc(var(--safe-top) + 64px); transform: translateX(-50%); max-width: min(92vw, 480px);
-  padding: 10px 14px; border-radius: 14px; background: var(--panel-solid); border: 1px solid var(--line); font-size: 14.5px; font-weight: 550; text-align: center;
+  width: max-content; padding: 10px 14px; border-radius: 14px; background: var(--panel-solid); border: 1px solid var(--line); font-size: 14.5px; font-weight: 550; text-align: center;
   animation: drop 240ms ease both; z-index: 5;
 }
 .debug { position: absolute; left: 8px; top: calc(var(--safe-top) + 60px); margin: 0; padding: 6px 8px; border-radius: 8px; background: rgba(0, 0, 0, .6); color: #9f9; font: 11px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; }
@@ -213,4 +215,19 @@ button { cursor: pointer; }
 }
 @media (min-width: 700px) {
   .step-text { font-size: 22px; }
+}
+
+/* a phone held sideways: the card and the ask bar side by side along the bottom, so the picture keeps its height */
+@media (orientation: landscape) and (max-height: 520px) {
+  .card { left: calc(var(--safe-left) + 12px); transform: none; width: min(48vw, 440px); padding: 10px 14px 10px; }
+  .step-text { font-size: 17px; }
+  .step-when { margin-bottom: 4px; }
+  .card-actions { margin-top: 2px; }
+  .btn { min-height: 38px; padding: 7px 14px; }
+  #app[data-mode="snapshot"] .card { bottom: calc(var(--safe-bottom) + 12px); }
+  .askbar { left: auto; right: calc(var(--safe-right) + 12px); transform: none; width: min(46vw, 420px); }
+  #captions { align-items: flex-end; }
+  .cap { max-width: min(46vw, 420px); font-size: 14px; }
+  .banner { top: calc(var(--safe-top) + 58px); }
+  @keyframes card-pop { 40% { transform: scale(1.03); } }
 }

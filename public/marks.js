@@ -131,7 +131,7 @@ export class MarkLayer {
   /** The mark's shape, in screen pixels round its target at (0, 0) */
   build(m) {
     const map = this.map();
-    const g = el("g", { class: `mark mark-${m.kind}`, "data-id": m.id }, this.layer);
+    const g = el("g", { class: `mark mark-${m.kind}`, "data-id": m.id, "data-state": "ok" }, this.layer);
     m.g = g;
     const seed = `${m.id}:${m.label}`;
     const strokes = [];
@@ -222,7 +222,7 @@ export class MarkLayer {
     this.last = now;
     if (!this.marks.length) return;
     const map = this.map();
-    const ease = 1 - Math.exp(-dt / 70);
+    const ease = 1 - Math.exp(-dt / 50);
     const safe = this.safe();
     for (const m of this.marks) {
       if (m.anchor) {
@@ -243,7 +243,8 @@ export class MarkLayer {
         m.shown[1] += (ty - m.shown[1]) * ease;
       }
       const [sx, sy] = m.shown;
-      const off = sx < 6 || sy < 6 || sx > map.W - 6 || sy > map.H - 6;
+      // off screen, or under the step card / the top bar: point to it from the edge of the clear area instead
+      const off = sx < 6 || sx > map.W - 6 || sy < safe.top - 4 || sy > map.H - safe.bottom + 4;
       const lost = m.anchor ? m.conf < LOST_CONF : false;
       const state = off ? "off" : lost ? "lost" : "ok";
       if (state !== m.state) {
@@ -270,10 +271,10 @@ export class MarkLayer {
       if (m.pill) this.placePill(m, map, safe);
       if (off) {
         // an arrow at the edge, pointing to where it is
-        const cx = map.W / 2, cy = (safe.top + map.H - safe.bottom) / 2;
-        const ang = Math.atan2(sy - cy, sx - cx);
         const ex = clamp(sx, 22, map.W - 22), ey = clamp(sy, safe.top + 22, map.H - safe.bottom - 22);
+        const ang = Math.atan2(sy - ey, sx - ex);
         m.edge.setAttribute("transform", `translate(${ex.toFixed(1)} ${ey.toFixed(1)}) rotate(${((ang * 180) / Math.PI).toFixed(1)})`);
+        m.edgeAt = [ex, ey, ang];
       }
     }
   }
@@ -282,7 +283,12 @@ export class MarkLayer {
     const [sx, sy] = m.shown;
     const pw = m.pill.offsetWidth || 80, ph = m.pill.offsetHeight || 26;
     let x, y;
-    if (m.kind === "arrow") {
+    if (m.state === "off" && m.edgeAt) {
+      // beside the arrow at the edge, on the side away from it
+      const [ex, ey, ang] = m.edgeAt;
+      x = ex - Math.cos(ang) * (pw / 2 + 20) - pw / 2;
+      y = ey - Math.sin(ang) * (ph / 2 + 16) - ph / 2;
+    } else if (m.kind === "arrow") {
       const L = Math.hypot(m.tail[0], m.tail[1]) + 8;
       const dx = Math.cos(m.angle), dy = Math.sin(m.angle);
       x = sx + dx * L + (dx * pw) / 2 - pw / 2;

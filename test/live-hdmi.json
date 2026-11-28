@@ -1,0 +1,19 @@
+{
+  "name": "e2e: marks placed from the true port position in the frame the 'model' saw, with a model's latency",
+  "events": [
+    { "at": 600, "type": "user-text", "text": "How do I connect this to the TV?" },
+    { "at": 1500, "type": "tool", "name": "set_steps", "args": { "steps": [
+      { "text": "Plug the HDMI cable into this port", "done_when": "the plug is fully inside the HDMI port" },
+      { "text": "Press Input on the TV remote", "done_when": "the TV's input menu is open" }
+    ] } },
+    { "at": 1600, "type": "model-text", "text": "Easy. First, plug the HDMI cable into this port." },
+    { "at": 2600, "type": "tool", "name": "point_at", "seenAgo": 700, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI port", "point": { "truth": "hdmi" } }] } },
+    { "at": 8600, "type": "tool", "name": "point_at", "seenAgo": 1400, "withFrame": true, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI port", "point": { "truth": "hdmi" } }] } },
+    { "at": 13600, "type": "tool", "name": "point_at", "seenAgo": 1400, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI port", "point": { "truth": "hdmi" } }] } },
+    { "at": 17000, "type": "tool", "name": "step_done", "args": { "step": 1 } },
+    { "at": 17100, "type": "model-text", "text": "Nice, it's in. Now press Input on the remote." },
+    { "at": 17400, "type": "tool", "name": "point_at", "seenAgo": 900, "withFrame": true, "args": { "step": 2, "marks": [{ "kind": "circle", "label": "Input", "box": { "truth": "input" } }] } },
+    { "at": 21500, "type": "tool", "name": "step_done", "args": { "step": 2 } },
+    { "at": 21600, "type": "model-text", "text": "You're on HDMI 1. You're done!" }
+  ]
+}
