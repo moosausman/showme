@@ -149,9 +149,28 @@ export class Sound {
     this.recDest = null;
   }
 
+  /** A short cue: "listen" (a soft rising blip as the mic opens), "wrong" (two soft falling notes) */
+  cue(kind) {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime + 0.01;
+    const notes = kind === "listen" ? [[740, 0, 0.09, 0.08], [988, 0.05, 0.11, 0.07]] : kind === "wrong" ? [[392, 0, 0.16, 0.12], [311, 0.12, 0.24, 0.12]] : [];
+    for (const [freq, at, len, vol] of notes) {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = kind === "wrong" ? "triangle" : "sine";
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0, t + at);
+      g.gain.linearRampToValueAtTime(vol, t + at + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + at + len);
+      o.connect(g).connect(this.out);
+      o.start(t + at);
+      o.stop(t + at + len + 0.02);
+    }
+  }
+
   /** A short two-note chime for a step done */
   chime() {
-    if (!this.ctx) return;
+    if (!this.ctx || this.muted) return;
     const t = this.ctx.currentTime + 0.01;
     [
       [880, 0, 0.16],

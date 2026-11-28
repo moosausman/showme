@@ -71,8 +71,9 @@ export function hush() {
   }
 }
 
-/** Say it and resolve when it's been said (or after a while, if the browser never says it ended) */
-export function sayAndWait(text, lang) {
+/** Say it and resolve when it's been said (or after a while, if the browser never says it ended); `onWord(charIndex)`
+ *  as each word is spoken, where the browser says */
+export function sayAndWait(text, lang, onWord = null) {
   if (!canSpeak() || !text) return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => {
@@ -87,6 +88,7 @@ export function sayAndWait(text, lang) {
       u.rate = 1.04;
       u.onend = done;
       u.onerror = done;
+      if (onWord) u.onboundary = (e) => (e.name === "word" || e.name === undefined) && onWord(e.charIndex);
       speechSynthesis.speak(u);
     } catch {
       done();

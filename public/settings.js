@@ -54,7 +54,7 @@ export const EFFORTS = [
 ];
 const MODEL_RE = /^claude-[a-z0-9][a-z0-9.-]{2,60}$/;
 
-const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", talk: "hold", planModel: "", checkModel: "", pointModel: "", snapshotModel: "", planEffort: "", deep: false };
+const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", talk: "hold", planModel: "", checkModel: "", pointModel: "", snapshotModel: "", planEffort: "", deep: false, sounds: true, captions: true, sensitivity: "normal", debug: false };
 
 /** The jobs Claude does, and what each is set to (blank: the job's default, set on the server) */
 export const JOBS = [
@@ -83,6 +83,10 @@ export function loadSettings() {
       ...(EFFORTS.some(([v]) => v && v === s.planEffort) ? { planEffort: s.planEffort } : {}),
       ...(typeof s.deep === "boolean" ? { deep: s.deep } : {}),
       ...(s.talk === "hold" || s.talk === "tap" ? { talk: s.talk } : {}),
+      ...(typeof s.sounds === "boolean" ? { sounds: s.sounds } : {}),
+      ...(typeof s.captions === "boolean" ? { captions: s.captions } : {}),
+      ...(["careful", "normal", "quick"].includes(s.sensitivity) ? { sensitivity: s.sensitivity } : {}),
+      ...(typeof s.debug === "boolean" ? { debug: s.debug } : {}),
     };
   } catch {
     return { ...DEFAULTS };
@@ -117,4 +121,20 @@ export function claudeChoice(s, job = "plan") {
   if (job === "point") return pick("pointModel");
   if (job === "snapshot") return pick("snapshotModel");
   return { ...pick("planModel"), ...(s.planEffort ? { effort: s.planEffort } : {}), ...(s.deep ? { deep: true } : {}) };
+}
+
+/** Whether the first-launch cards have been seen on this phone */
+export function introSeen() {
+  try {
+    return localStorage.getItem("showme:intro") === "seen";
+  } catch {
+    return false;
+  }
+}
+export function markIntroSeen() {
+  try {
+    localStorage.setItem("showme:intro", "seen");
+  } catch {
+    /* private mode */
+  }
 }

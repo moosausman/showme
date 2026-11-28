@@ -127,7 +127,7 @@ function vision(T) {
   };
 }
 
-async function phone() {
+async function phone({ intro = false } = {}) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 2,
@@ -136,6 +136,8 @@ async function phone() {
     permissions: ["camera", "microphone"],
   });
   await context.addInitScript(vision, truth);
+  // (the first-launch cards have been seen: the intro has its own test)
+  if (!intro) await context.addInitScript(() => localStorage.setItem("showme:intro", "seen"));
   const page = await context.newPage();
   page.on("pageerror", (e) => console.log("     page error:", e.message));
   return { context, page };
@@ -368,7 +370,7 @@ function ndjsonTurn(reply, { audio = false, model = "claude-sonnet-5-5" } = {}) 
   for (const w of reply.say.split(" ")) lines.push({ t: "sayd", text: `${w} ` });
   lines.push({ t: "time", stage: "ttft", ms: 310 });
   lines.push({ t: "say", text: reply.say });
-  if (audio) lines.push({ t: "audio", data: Buffer.alloc(14400).toString("base64"), rate: 24000 }); // 0.3 s
+  if (audio) lines.push({ t: "audio", data: Buffer.alloc(96000).toString("base64"), rate: 24000 }); // 2 s
   lines.push({ t: "actions", actions: reply.actions });
   lines.push({ t: "end", say: reply.say, model });
   return lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
@@ -447,6 +449,13 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
   check((await page.evaluate(() => window.__showme.S.engine)) === "claude", "not on the Claude engine");
   await page.waitForTimeout(1300); // (a frame or two)
   await page.evaluate(() => window.__showme.client.sendText("How do I connect this to the TV?"));
+  // the caption: each word lit as the streamed voice says it
+  const lit = [];
+  for (let i = 0; i < 16; i++) {
+    lit.push(await page.evaluate(() => [...document.querySelectorAll("#cap-model span")].map((s) => ({ said: "s", now: "n", next: "x" })[s.className] || "-").join("")));
+    await page.waitForTimeout(120);
+  }
+  check(lit.some((x) => x.includes("s") && x.includes("x")), `the caption isn't lit word by word: ${lit.join(" ")}`);
   await page.waitForFunction(() => document.getElementById("step-count").textContent === "Step 1 of 2", null, { timeout: 6000 });
   await page.waitForSelector("#overlay .mark-arrow", { timeout: 3000 });
   await page.waitForTimeout(600);
@@ -486,6 +495,7 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
   check(calls.say.some((x) => x.text === "It's the port on the side." && x.voice === "21m00Tcm4TlvDq8ikWAM"), `say: ${JSON.stringify(calls.say)}`);
   check(responses.some((r) => r.name === "point_at" && r.response.ok && r.response.frame_id > 0), "point_at wasn't placed on a frame");
   check(timings.turn.release > 0 && timings.turn.firstWord >= timings.turn.sent && timings.check?.cropped, `timings: ${JSON.stringify(timings)}`);
+  check(await page.evaluate(() => window.__showme.S.eyeShown > 0), "no eye by the target while it was being checked");
   check(/1st word/.test(overlayText) && /capture→verdict/.test(overlayText), `the debug overlay doesn't show the timings: ${overlayText}`);
   await context.close();
 });
@@ -686,7 +696,7 @@ await test("drawings: Max's pen draws each mark and writes its label by hand (th
     return {
       marks: ms.map((m) => ({
         id: m.id, kind: m.kind, step: m.step, action: m.g.dataset.action, num: m.pill?.querySelector(".num")?.textContent || "",
-        sx: m.shown[0], sy: m.shown[1], cls: m.g.getAttribute("class"),
+        sx: m.shown[0], sy: m.shown[1], cls: m.g.getAttribute("class"), state: m.state,
         body: m.body.getAttribute("transform") || "", act: m.act?.getAttribute("transform") || "", actOpacity: m.act?.getAttribute("opacity") || "",
         actName: m.act ? m.act.getAttribute("class") : "", pill: m.pill ? r(m.pill) : null, pillCls: m.pill?.className || "",
       })),
@@ -707,7 +717,9 @@ await test("drawings: Max's pen draws each mark and writes its label by hand (th
   check(arrow.num === "1" && circle.num === "2", `the step's two targets aren't numbered: ${arrow.num}, ${circle.num}`);
   check(a.note?.text === "HDMI 1, not USB" && a.note.ink >= 2, `the note wasn't written with its arrow: ${JSON.stringify(a.note)}`);
   check(a.sketch?.strokes >= 3, `the sketch wasn't drawn: ${JSON.stringify(a.sketch)}`);
-  check(a.spot.on && arrow.sx >= a.spot.x && arrow.sx <= a.spot.x + a.spot.w && arrow.sy >= a.spot.y && arrow.sy <= a.spot.y + a.spot.h, `the spotlight isn't on the first target: ${JSON.stringify({ spot: a.spot, at: [arrow.sx, arrow.sy] })}`);
+  // (the spotlight's on the first target while it's in view; when the video's taken it under the card, it's off)
+  if (arrow.state === "ok") check(a.spot.on && arrow.sx >= a.spot.x && arrow.sx <= a.spot.x + a.spot.w && arrow.sy >= a.spot.y && arrow.sy <= a.spot.y + a.spot.h, `the spotlight isn't on the first target: ${JSON.stringify({ spot: a.spot, at: [arrow.sx, arrow.sy] })}`);
+  else check(!a.spot.on, "the spotlight's on a target that's out of view");
   check(arrow.action === "plug" && arrow.body !== b.marks[0].body, `the plug arrow doesn't nudge: ${arrow.body} → ${b.marks[0].body}`);
   for (const m of a.marks) {
     const p = m.pill;
@@ -748,6 +760,60 @@ await test("drawings: Max's pen draws each mark and writes its label by hand (th
   await r.context.close();
 });
 
+await test("first launch: three cards (point it, hold to talk, it checks your work), why the browser asks, then the camera", async () => {
+  const { context, page } = await phone({ intro: true });
+  await page.goto(`${BASE}/?code=test`);
+  await page.waitForSelector("#intro:not([hidden])", { timeout: 4000 });
+  const titles = await page.$$eval("#intro .intro-card h2", (h) => h.map((x) => x.textContent));
+  check(titles.join(" | ") === "Point it at the thing | Hold to talk | It checks your work", `the cards: ${titles}`);
+  await shot(page, "intro-1");
+  check(await page.isHidden("#intro-perm"), "the permission note shows too early");
+  await page.click("#intro-next");
+  await page.click("#intro-next");
+  await page.waitForTimeout(450);
+  check(await page.isVisible("#intro-perm") && (await page.textContent("#intro-next")) === "Turn on the camera", "no word about the camera and mic before the browser asks");
+  await shot(page, "intro-3");
+  await page.click("#intro-next");
+  await page.waitForFunction(() => document.getElementById("intro").hidden && (document.getElementById("app").dataset.phase !== "idle" || !document.getElementById("start-error").hidden), null, { timeout: 8000 });
+  check(await page.evaluate(() => localStorage.getItem("showme:intro") === "seen"), "the intro would show again");
+  await page.reload();
+  await page.waitForTimeout(500);
+  check(await page.isHidden("#intro"), "the intro showed a second time");
+  await context.close();
+});
+
+await test("the screen: 48 px tap targets, the card and the mic in thumb reach, the safe areas; and held sideways", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-draw.json`);
+  await page.click("#btn-start");
+  await page.waitForFunction(() => window.__showme.marks.marks.length >= 2 && !document.getElementById("card").hidden, null, { timeout: 8000 });
+  await page.waitForTimeout(2500);
+  const measure = () => page.evaluate(() => {
+    const r = (el) => el.getBoundingClientRect();
+    const buttons = [...document.querySelectorAll("button")].filter((b) => b.offsetParent && r(b).width > 0 && !b.closest("#sheet, #intro, #start, .menu"));
+    return {
+      small: buttons.filter((b) => r(b).width < 47.5 || r(b).height < 47.5).map((b) => `${b.id || b.className}: ${Math.round(r(b).width)}×${Math.round(r(b).height)}`),
+      card: r(document.getElementById("card")).toJSON(),
+      talk: r(document.getElementById("btn-talk")).toJSON(),
+      top: r(document.getElementById("top")).toJSON(),
+      W: innerWidth,
+      H: innerHeight,
+    };
+  });
+  const p = await measure();
+  check(!p.small.length, `tap targets under 48 px: ${p.small.join(", ")}`);
+  check(p.talk.bottom <= p.H && p.talk.left + p.talk.width / 2 > p.W * 0.4 && p.talk.left + p.talk.width / 2 < p.W * 0.6 && p.talk.top > p.H * 0.75, `the mic isn't centred at the bottom: ${JSON.stringify(p.talk)}`);
+  check(p.card.bottom <= p.talk.top + 1 && p.card.top > p.H * 0.5, `the card isn't above the mic, in the bottom half: ${JSON.stringify(p.card)}`);
+  await shot(page, "ui-portrait");
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.waitForTimeout(900);
+  const l = await measure();
+  const overlap = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
+  check(!overlap(l.card, l.talk) && l.card.bottom <= l.H && l.talk.bottom <= l.H && l.card.top > l.top.bottom, `held sideways, the card and the mic overlap or don't fit: ${JSON.stringify({ card: l.card, talk: l.talk })}`);
+  await shot(page, "ui-landscape");
+  await context.close();
+});
+
 await test("checks: 'done' waits for a second unsure done, then moves on and recaps", async () => {
   const { context, page, seen, last, texts } = await scenario("done", (x) => x.count === "All done", 20000);
   const firstStep2 = seen.findIndex((x) => x.count === "Step 2 of 2");
@@ -756,6 +822,7 @@ await test("checks: 'done' waits for a second unsure done, then moves on and rec
   const at7 = seen.find((x) => x.t - seen[0].t > 6800 && x.t - seen[0].t < 8500);
   check(!at7 || at7.count === "Step 1 of 2", "moved on after one unsure 'done'");
   check(last.count === "All done" && last.text === "2 steps, no fixes", `recap: ${last.count} · ${last.text}`);
+  check((await page.evaluate(() => window.__showme.S.celebrated)) >= 2 && (await page.evaluate(() => document.getElementById("flash").classList.contains("on"))), "no green flash when a step was done");
   check(texts.some((t) => t.startsWith("[phone] next: Step 1 is done")), "the model wasn't told to point at the next step");
   await shot(page, "check-done");
   await context.close();

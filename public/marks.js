@@ -76,7 +76,7 @@ export class MarkLayer {
    *  {kind: "sketch", x, y, shapes: [{kind, points: [[u, v]…]}]}), normalised in the frame `ref` was taken at. With a
    *  tracker and a ref it's latency-compensated and follows the thing; else it stays where it was put (a frozen
    *  frame). It's drawn when the pen gets to it. */
-  add(spec, { ref = null, step = 0, follow = true, delay = null } = {}) {
+  add(spec, { ref = null, step = 0, follow = true, delay = null, immediate = false } = {}) {
     const m = {
       id: this.nextId++,
       spec,
@@ -122,6 +122,9 @@ export class MarkLayer {
       this.renderInk(m, Infinity);
       this.renderWrite(m, 1);
       m.dot?.classList.add("on");
+    } else if (immediate) {
+      // (drawn now, whatever else the pen's doing: a tick as a step's done)
+      m.t0 = now;
     } else {
       const map = this.map();
       const fly = delay ?? (this.drawDelay ? this.drawDelay(...toScreen(map, m.u, m.v)) : 0);

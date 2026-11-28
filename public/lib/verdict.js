@@ -18,6 +18,15 @@ export const RULES = {
   sameWrongEveryMs: 6000,
 };
 
+/** How careful the checks are (Settings → Checking): "careful" wants to be surer before it moves on or says
+ *  something's wrong; "quick" moves on sooner. The rule "never while the target is covered" holds for all. */
+export const SENSITIVITY = {
+  careful: { sureDone: 0.93, doneFloor: 0.65, sureWrong: 0.85 },
+  normal: {},
+  quick: { sureDone: 0.75, doneFloor: 0.45, sureWrong: 0.6 },
+};
+export const rulesFor = (sensitivity = "normal") => ({ ...RULES, ...(SENSITIVITY[sensitivity] || {}) });
+
 /** A check's answer, cleaned: { status, what_is_off, confidence } */
 export function cleanVerdict(v) {
   const status = STATUSES.includes(v?.status) ? v.status : "not_yet";
@@ -34,7 +43,7 @@ export function newJudge(now = 0) {
 
 /**
  * Decide what to do about one check. `ctx`: { now, frame (the checked frame's id), hidden (the tracker says the
- * target was covered or off screen in that frame) }. Returns { action, ... } and updates `j`:
+ * target was covered or off screen in that frame), rules (rulesFor(sensitivity); RULES if not given) }. Returns { action, ... } and updates `j`:
  *   advance            the step is done
  *   wrong {text}       say what's off, card orange, point again
  *   hint               nothing's changed for a while: one hint
@@ -44,6 +53,7 @@ export function newJudge(now = 0) {
 export function judge(j, verdict, ctx) {
   const v = cleanVerdict(verdict);
   const now = ctx.now;
+  const R = ctx.rules || RULES;
   // a hidden target can't be judged done, whatever the model thought it saw
   const status = ctx.hidden && v.status === "done" ? "cant_see_hidden" : v.status;
   const sameFrame = ctx.frame != null && j.streak.frame === ctx.frame;
@@ -56,27 +66,27 @@ export function judge(j, verdict, ctx) {
   j.lastStatus = status;
 
   if (status === "done") {
-    if (v.confidence >= RULES.sureDone || (j.streak.n >= 2 && v.confidence >= RULES.doneFloor)) return { action: "advance", confidence: v.confidence };
+    if (v.confidence >= R.sureDone || (j.streak.n >= 2 && v.confidence >= R.doneFloor)) return { action: "advance", confidence: v.confidence };
     return { action: "wait", why: "done once, not sure yet" };
   }
   if (status === "cant_see_hidden") return { action: "wait", why: "the target is covered or off screen" };
   if (status === "wrong") {
-    if (!(v.confidence >= RULES.sureWrong || j.streak.n >= 2)) return { action: "wait", why: "wrong once, not sure yet" };
+    if (!(v.confidence >= R.sureWrong || j.streak.n >= 2)) return { action: "wait", why: "wrong once, not sure yet" };
     const text = v.what_is_off || "That's not quite it.";
     // (the same mistake isn't said again straight away)
-    if (text === j.lastWrong.text && now - j.lastWrong.at < RULES.sameWrongEveryMs) return { action: "wait", why: "already said" };
+    if (text === j.lastWrong.text && now - j.lastWrong.at < R.sameWrongEveryMs) return { action: "wait", why: "already said" };
     j.lastWrong = { text, at: now };
     if (!j.wrongShown) j.fixes++;
     j.wrongShown = true;
     return { action: "wrong", text };
   }
   if (status === "cant_see") {
-    if (now - j.lastAsk < RULES.askToSeeEveryMs) return { action: "wait", why: "asked recently" };
+    if (now - j.lastAsk < R.askToSeeEveryMs) return { action: "wait", why: "asked recently" };
     j.lastAsk = now;
     return { action: "show_me", text: v.what_is_off };
   }
   // not_yet
-  if (!j.hinted && now - Math.max(j.since, j.lastChange) >= RULES.hintAfterMs) {
+  if (!j.hinted && now - Math.max(j.since, j.lastChange) >= R.hintAfterMs) {
     j.hinted = true;
     return { action: "hint" };
   }

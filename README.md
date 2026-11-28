@@ -100,6 +100,29 @@ At the end, a one-line recap: "3 steps, 1 fix". With Gemini Live, the model repo
   time to verdict on real photos and clips. It gates the speed work: at least 90% correct and zero false "done".
   [`test/checks/README.md`](test/checks/README.md) lists exactly what to record.
 
+## The screen
+
+- **The camera fills it.** At the top, a slim status line (the engine, whether it's connected and what it's doing,
+  ● to record a clip) and the menu. At the bottom, a glass step card (blurred, big text, progress dots, Back, Repeat,
+  Not there, Next) above the big mic button, centred where a thumb reaches. The notch and the home bar are kept
+  clear; held sideways, the card goes left and the mic right.
+- **What it's doing, at a glance:**
+  - listening: the mic button glows, with a live waveform and your words as you say them;
+  - thinking: the cursor buddy flickers;
+  - speaking: big captions, two lines at most, each word lit as it's said (by the streamed voice's playback, or the
+    phone's own voice's word timings);
+  - checking: a small eye pulses by the target;
+  - done: a green flash round the screen, a tick drawn by the pen at what was done, the card's check mark, a chime;
+  - wrong: the card shakes and turns orange with "Not quite · " and what's off, and a soft low cue.
+- **Sounds** (a cue as it starts listening, a chime when a step's done, a low cue when something's wrong) can be
+  turned off; on Android the phone also buzzes.
+- **First launch:** three quick cards (point it at the thing, hold to talk, it checks your work), then a word on why
+  the browser's about to ask for the camera and the microphone, before it does.
+- **Settings:** the engine, a model for each job, planning effort and deep mode, the voice, the language, how
+  careful the checks are (careful, normal or quick; it never moves on while your hand is over the part that
+  matters), captions, sounds, push to talk or tap, and the debug overlay.
+- Every control is at least 48 px, in the system font.
+
 ## Push to talk
 
 The mic is **off** until you hold the big button at the bottom ([`public/talk.js`](public/talk.js)). Or, with

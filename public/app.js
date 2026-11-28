@@ -12,12 +12,12 @@ import { MockLive } from "./mock-live.js";
 import { canListen, hush, Listener, say, sayAndWait } from "./speech.js";
 import { ClaudeLive } from "./claude-live.js";
 import { Tracker } from "./tracker.js";
-import { CLAUDE_MODELS, claudeChoice, EFFORTS, effectiveLang, isModelName, JOBS, LANGUAGES, loadSettings, saveSettings, VOICES } from "./settings.js";
+import { CLAUDE_MODELS, claudeChoice, EFFORTS, effectiveLang, introSeen, isModelName, JOBS, LANGUAGES, loadSettings, markIntroSeen, saveSettings, VOICES } from "./settings.js";
 import { ago, clearTasks, deleteTask, getTask, listTasks, newTaskId, saveTask } from "./history.js";
 import { renderCard as renderShareCard, shareFile, toBlob } from "./sharecard.js";
 import { canRecord, clipName, Recorder } from "./recorder.js";
 import { ARView, arSupported } from "./xr.js";
-import { cleanVerdict, judge, newJudge, recap } from "./lib/verdict.js";
+import { cleanVerdict, judge, newJudge, recap, rulesFor } from "./lib/verdict.js";
 import { Talk } from "./talk.js";
 import { Pointer } from "./pointing.js";
 import { isSmall } from "./lib/pointing.js";
@@ -25,7 +25,7 @@ import { isSmall } from "./lib/pointing.js";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const MOCK = params.get("mock"); // "1" (snapshot answers) or "live" (a scripted live session)
-const DEBUG = params.has("debug");
+const DEBUG = params.has("debug") || (!params.has("demo") && loadSettings().debug);
 const LAG_MS = Number(params.get("lag")) || 300; // a frame is only "seen" this long after it's sent
 const FRAME_MS = 1000; // one frame a second to the model (its limit)
 const IDLE_PAUSE_MS = 20000; // no task and nobody talking: stop sending frames
@@ -139,6 +139,8 @@ function updateStatus() {
     else if (t === "thinking") [text, tone] = ["Thinking…", "busy"];
     else if (framesPaused()) [text, tone] = ["Paused", ""];
     else [text, tone] = [S.settings.talk === "tap" ? "Tap to talk" : "Hold to talk", "live"];
+    // (which engine, unless it's the scripted demo)
+    if (!MOCK) text = `${S.engine === "gemini" ? "Gemini" : "Claude"} · ${text}`;
   } else if (S.phase === "snapshot") [text, tone] = S.busy ? ["Looking…", "busy"] : ["Snapshot", ""];
   else if (S.phase === "ended") [text, tone] = ["Ended", ""];
   else if (S.phase === "error") [text, tone] = ["Something's wrong", "bad"];
@@ -187,9 +189,14 @@ function caption(who, text, append = true) {
   const el = $(who === "user" ? "cap-user" : "cap-model");
   const joiner = append && /[.!?]$/.test(caps[who]) && /^[^\s.,!?]/.test(text) ? " " : "";
   caps[who] = append ? (caps[who] + joiner + text).replace(/\s+/g, " ") : text;
-  // keep the end of a long one
-  const shown = caps[who].length > 160 ? "…" + caps[who].slice(-158) : caps[who];
-  el.textContent = shown.trim();
+  if (who === "model") {
+    if (!append) S.voice = null;
+    caps.shown = caps.model;
+    renderModelCaption(true);
+  } else {
+    // keep the end of a long one
+    el.textContent = (caps.user.length > 110 ? "…" + caps.user.slice(-108) : caps.user).trim();
+  }
   el.classList.remove("faded");
   clearTimeout(caps[`${who}Timer`]);
   caps[`${who}Timer`] = setTimeout(() => el.classList.add("faded"), who === "user" ? 5000 : 7000);
@@ -197,6 +204,50 @@ function caption(who, text, append = true) {
 function endCaption(who) {
   if (who === "model") caps.lastModel = caps.model;
   caps[who] = "";
+}
+
+/** What showme says, big, two lines at most: the part being spoken, each word lit as it's said (by the phone's voice's
+ *  word timings, or by how far the streamed voice has played) */
+function renderModelCaption(force = false) {
+  const el = $("cap-model");
+  // (what's on screen stays after the turn's over, while it's still being said)
+  const text = (caps.shown || "").trim();
+  const said = spokenChars(text.length);
+  if (!force && said === caps.saidShown && text === caps.textShown) return;
+  caps.saidShown = said;
+  caps.textShown = text;
+  const words = [...text.matchAll(/\S+/g)].map((m) => ({ w: m[0], a: m.index, b: m.index + m[0].length }));
+  if (!words.length) return (el.textContent = "");
+  // the window: from the start of the sentence being said; with no telling how far it's got, the last ~130 characters
+  let from = 0;
+  if (said != null) {
+    for (let i = 0; i < words.length; i++) {
+      if (words[i].a > said) break;
+      if (i > 0 && /[.!?]$/.test(words[i - 1].w)) from = i;
+    }
+    while (from < words.length - 1 && text.length - words[from].a > 130 && words[from].a < said - 60) from++;
+  } else while (from < words.length - 1 && text.length - words[from].a > 130) from++;
+  el.textContent = "";
+  for (const [i, w] of words.slice(from).entries()) {
+    const span = document.createElement("span");
+    span.textContent = (i ? " " : "") + w.w;
+    if (said != null) span.className = w.b <= said ? "said" : w.a <= said ? "now" : "next";
+    el.appendChild(span);
+  }
+}
+
+/** How much of what showme's saying has been said (characters), or null when there's no telling (it's shown whole) */
+function spokenChars(total) {
+  const v = S.voice;
+  if (!v) return null;
+  if (v.kind === "words") return v.char;
+  if (v.kind === "audio" && sound.ctx) {
+    // (the streamed voice: as far through what's been sent as it's played)
+    const end = Math.max(sound.next, v.start + 0.05);
+    if (sound.ctx.currentTime >= end && !sound.playing) return total;
+    return Math.round(total * Math.min(1, Math.max(0, (sound.ctx.currentTime - v.start) / (end - v.start))));
+  }
+  return null;
 }
 
 // ------------------------------------------------------------------ the step card
@@ -238,7 +289,7 @@ function renderCard() {
   }
   $("caution-chip").hidden = !S.caution;
   $("btn-back").disabled = S.current === 0 && !S.done;
-  $("btn-next").textContent = S.done ? "Close" : S.current === n - 1 ? "Done" : "Next";
+  $("next-text").textContent = S.done ? "Close" : S.current === n - 1 ? "Done" : "Next";
   $("btn-live").hidden = !(S.mode === "snapshot" && S.frozen);
   $("btn-share").hidden = !S.done;
   $("btn-repeat").hidden = S.done || S.mode !== "live";
@@ -256,6 +307,20 @@ function celebrate() {
   card.classList.remove("completed");
   void card.offsetWidth;
   card.classList.add("completed");
+  // a green flash round the screen, and a tick by the pen at what was done
+  S.celebrated = (S.celebrated || 0) + 1;
+  const flash = $("flash");
+  flash.classList.remove("on");
+  void flash.offsetWidth;
+  flash.classList.add("on");
+  const m = currentMark();
+  if (m?.shown && m.state === "ok" && S.mode === "live") {
+    const map = marks.map();
+    const [u, v] = [m.u + 26 / (map.iw * map.scale), m.v - 30 / (map.ih * map.scale)];
+    const tick = marks.add({ kind: "sketch", x: u, y: v, shapes: [{ kind: "tick", points: [[u, v]] }] }, { ref: tracker.tw ? tracker.ref() : null, step: -1, immediate: true });
+    tick.g.classList.add("tick-done");
+    setTimeout(() => marks.clear((x) => x === tick), 1300);
+  }
   sound.chime();
   navigator.vibrate?.(30);
 }
@@ -460,7 +525,7 @@ function onCheck(v) {
   S.judge ||= newJudge(now);
   const hidden = v.ref ? targetHiddenAt(v.ref) : targetHidden(v.frame);
   const fixesBefore = S.judge.fixes;
-  const d = judge(S.judge, v, { now, frame: v.frame ?? null, hidden });
+  const d = judge(S.judge, v, { now, frame: v.frame ?? null, hidden, rules: rulesFor(S.settings.sensitivity) });
   S.lastVerdict = { ...cleanVerdict(v), action: d.action, hidden, ms: v.ms, at: now };
   if (S.judge.fixes > fixesBefore) S.fixes++;
   if (DEBUG) console.log("check", S.lastVerdict);
@@ -482,6 +547,7 @@ function onCheck(v) {
     void card.offsetWidth;
     card.classList.add("shake");
     navigator.vibrate?.([60, 40, 60]);
+    sound.cue("wrong");
     if (S.task) {
       S.task.fixes = S.fixes;
       keepTask();
@@ -635,7 +701,10 @@ async function streamSpeech(text) {
     }
     if (!bytes.length) continue;
     all.push(bytes);
-    if (!stopSpeaking.at || stopSpeaking.at < S.sayingSince) sound.playPcm(bytes, 24000);
+    if (!stopSpeaking.at || stopSpeaking.at < S.sayingSince) {
+      const startsIn = sound.playPcm(bytes, 24000);
+      if (S.voice?.kind !== "audio" || S.voice.text !== text) S.voice = { kind: "audio", start: sound.ctx.currentTime + startsIn, text };
+    }
   }
   return all;
 }
@@ -657,7 +726,9 @@ async function speakText(text) {
         console.warn("ElevenLabs voice failed, using the phone's:", err.message);
       }
     }
-    await sayAndWait(text, lang);
+    S.voice = { kind: "words", char: 0 };
+    await sayAndWait(text, lang, (char) => (S.voice = { kind: "words", char }));
+    S.voice = null;
   } finally {
     S.saying = false;
   }
@@ -737,6 +808,7 @@ async function startLive() {
   c.addEventListener("audio", (e) => {
     if (client !== c) return;
     const startsIn = sound.play(e.detail.data, e.detail.rate);
+    if (!S.voice || S.voice.kind !== "audio" || !sound.playing) S.voice = { kind: "audio", start: sound.ctx.currentTime + startsIn };
     // (when the first of a turn's audio will actually be heard, for the timings)
     if (c.timeline && !c.timeline.playStart) c.timeline.playStart = performance.now() + startsIn * 1000;
     if (S.awaitingReply && S.speechEndAt) {
@@ -751,11 +823,17 @@ async function startLive() {
   c.addEventListener("interrupted", () => sound.flush());
   c.addEventListener("user-text", (e) => {
     if (caps.model) endCaption("model");
-    caption("user", e.detail.text);
+    // (the words heard so far were shown as they came: these replace them)
+    caption("user", e.detail.text, !caps.partial);
+    caps.partial = false;
     S.lastUser = caps.user.trim();
     S.lastVoiceAt = performance.now();
   });
-  c.addEventListener("user-partial", (e) => client === c && caption("user", e.detail.text, false));
+  c.addEventListener("user-partial", (e) => {
+    if (client !== c) return;
+    caps.partial = true;
+    caption("user", e.detail.text, false);
+  });
   c.addEventListener("heard-nothing", () => {
     if (client !== c) return;
     S.awaitingReply = false;
@@ -834,7 +912,8 @@ const talk = new Talk({
     if (caps.model) endCaption("model");
     caption("user", talkUsesRecognition() || S.engine === "gemini" ? "" : "…", false);
     client?.talkStart?.();
-    sound.cue?.("listen");
+    sound.cue("listen");
+    navigator.vibrate?.(8);
   },
   onChunk: (pcm) => {
     S.lastVoiceAt = performance.now();
@@ -1554,6 +1633,21 @@ async function settingsSheet() {
       h("label", { class: "field" }, "Gemini Live voice", select("set-voice", VOICES, st.voice, (v) => changed({ voice: v }, "The new voice starts with the next session."))),
       h("label", { class: "field" }, "Read snapshot answers out loud",
         select("set-speak", [["on", "Yes"], ["off", "No"]], st.speak ? "on" : "off", (v) => changed({ speak: v === "on" }))),
+      h("label", { class: "field" }, "Checking your work",
+        select("set-sensitivity", [["careful", "Careful: surer before it moves on"], ["normal", "Normal"], ["quick", "Quick: moves on sooner"]], st.sensitivity, (v) => changed({ sensitivity: v })),
+        h("small", {}, "However it's set, it never moves on while your hand is over the part that matters.")),
+      h("label", { class: "field" }, "Captions",
+        select("set-captions", [["on", "On: what's said, word by word"], ["off", "Off"]], st.captions ? "on" : "off", (v) => {
+          changed({ captions: v === "on" });
+          $("captions").hidden = v !== "on";
+        })),
+      h("label", { class: "field" }, "Sounds",
+        select("set-sounds", [["on", "On: a cue as it listens, a chime when a step's done"], ["off", "Off"]], st.sounds ? "on" : "off", (v) => {
+          changed({ sounds: v === "on" });
+          sound.muted = v !== "on";
+        })),
+      h("label", { class: "field" }, "Timings and tracking on screen (debug)",
+        select("set-debug", [["off", "Off"], ["on", "On (from the next start)"]], st.debug ? "on" : "off", (v) => changed({ debug: v === "on" }))),
     );
     if (S.arSupported) {
       body.append(h("label", { class: "field" }, "Live mode on this phone",
@@ -1828,6 +1922,20 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && stream) keepAwake(true);
 });
 
+/** A small eye by the target while its step is being checked */
+function placeEye(now) {
+  const eye = $("eye");
+  if (client?.checking) S.eyeUntil = now + 700;
+  const m = S.eyeUntil > now && S.mode === "live" ? currentMark() : null;
+  const on = !!m?.shown && m.state === "ok";
+  if (eye.hidden === on) eye.hidden = !on;
+  if (on) S.eyeShown = (S.eyeShown || 0) + 1;
+  if (!on) return;
+  const e = m.extent || { x0: -20, y0: -20 };
+  const x = Math.max(4, m.shown[0] + Math.min(-30, e.x0 - 6)), y = Math.max(insets().top + 4, m.shown[1] + Math.min(-34, e.y0 - 22));
+  eye.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+}
+
 /** The last turn's and check's timings, for ?debug=1: each stage in ms from letting go of the button (or, for a
  *  note from the phone, from sending it), and the server's own (from receiving the request) */
 function timingText() {
@@ -1862,7 +1970,9 @@ function drawOnce(now) {
   buddy.frame(S.phase === "idle" ? null : marks.lead(), now, marks.pen);
   updateStatus();
   drawWave();
-  const showNotThere = !S.done && S.phase !== "idle" && marks.marks.some((m) => m.state !== "off");
+  const showNotThere = !S.done && S.phase !== "idle" && marks.marks.some((m) => m.state !== "off" && (m.kind === "arrow" || m.kind === "circle" || m.kind === "box"));
+  placeEye(now);
+  if (S.voice) renderModelCaption();
   if ($("btn-notthere").hidden === showNotThere) $("btn-notthere").hidden = !showNotThere;
   if (DEBUG) {
     const t = tracker.stats;
@@ -1876,6 +1986,44 @@ function draw(now) {
 }
 requestAnimationFrame(draw);
 
+/** First launch: point it, hold to talk, it checks your work; then why the browser asks for the camera and mic */
+function showIntro() {
+  const intro = $("intro");
+  const cards = [...intro.querySelectorAll(".intro-card")];
+  const dots = [...intro.querySelectorAll(".intro-dots i")];
+  let i = 0;
+  const show = () => {
+    intro.style.setProperty("--i", String(i));
+    cards.forEach((c, k) => c.setAttribute("aria-hidden", String(k !== i)));
+    dots.forEach((d, k) => d.classList.toggle("on", k === i));
+    const last = i === cards.length - 1;
+    $("intro-perm").hidden = !last;
+    $("intro-next").textContent = last ? "Turn on the camera" : "Next";
+  };
+  const done = (go) => {
+    markIntroSeen();
+    intro.hidden = true;
+    if (!go) return;
+    if (!$("code-row").hidden && !$("code-input").value) $("code-input").focus();
+    else $("btn-start").click();
+  };
+  $("intro-next").onclick = () => (i < cards.length - 1 ? ((i += 1), show()) : done(true));
+  $("intro-skip").onclick = () => done(false);
+  // (a swipe goes back and forth)
+  let x0 = null;
+  intro.ontouchstart = (e) => (x0 = e.touches[0].clientX);
+  intro.ontouchend = (e) => {
+    if (x0 == null) return;
+    const dx = e.changedTouches[0].clientX - x0;
+    x0 = null;
+    if (Math.abs(dx) < 40) return;
+    i = Math.max(0, Math.min(cards.length - 1, i + (dx < 0 ? 1 : -1)));
+    show();
+  };
+  intro.hidden = false;
+  show();
+}
+
 // first open
 (function init() {
   const fromLink = params.get("code");
@@ -1887,6 +2035,10 @@ requestAnimationFrame(draw);
   }
   $("code-row").hidden = !!MOCK || !!code();
   $("debug").hidden = !DEBUG;
+  $("captions").hidden = !S.settings.captions;
+  sound.muted = !S.settings.sounds;
+  // the first time: three quick cards, and what the browser's about to ask
+  if (!MOCK && !params.has("demo") && !introSeen()) showIntro();
   $("status").dataset.demo = MOCK ? "true" : "";
   setMode(S.mode);
   setPhase("idle");

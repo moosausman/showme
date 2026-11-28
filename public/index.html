@@ -51,6 +51,9 @@
       <span id="banner-text"></span>
     </div>
 
+    <div id="eye" class="eye" hidden aria-hidden="true"><svg viewBox="0 0 32 20"><path class="lid" d="M2 10C7 2.5 25 2.5 30 10C25 17.5 7 17.5 2 10Z"/><circle class="iris" cx="16" cy="10" r="4.6"/></svg></div>
+    <div id="flash" class="flash" aria-hidden="true"></div>
+
     <div id="captions" aria-live="polite">
       <p id="cap-user" class="cap user" dir="auto"></p>
       <p id="cap-model" class="cap model" dir="auto"></p>
@@ -66,12 +69,19 @@
       <p id="step-when" class="step-when" dir="auto" hidden></p>
       <p id="step-note" class="step-note" dir="auto" hidden></p>
       <div class="card-actions">
-        <button id="btn-back" class="btn ghost" type="button">Back</button>
-        <button id="btn-repeat" class="btn ghost" type="button">Repeat</button>
-        <button id="btn-notthere" class="btn ghost" type="button" hidden title="The mark is on the wrong thing: point again">Not there</button>
+        <button id="btn-back" class="btn ghost icon" type="button" aria-label="Back" title="Back">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <button id="btn-repeat" class="btn ghost icon" type="button" aria-label="Repeat" title="Say it again">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v4.5h4.5"/></svg>
+        </button>
+        <button id="btn-notthere" class="btn ghost" type="button" hidden title="The mark is on the wrong thing: point again">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M5 19L19 5"/></svg><span>Not there</span>
+        </button>
         <button id="btn-live" class="btn ghost" type="button" hidden>Live view</button>
         <button id="btn-share" class="btn ghost" type="button" hidden>Share</button>
-        <button id="btn-next" class="btn" type="button">Next</button>
+        <span class="grow"></span>
+        <button id="btn-next" class="btn next" type="button"><span id="next-text">Next</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
       </div>
       <div class="check" aria-hidden="true"><svg viewBox="0 0 52 52"><path d="M14 27l8 8 16-17"/></svg></div>
     </section>
@@ -94,6 +104,38 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2-6-8-2Z"/></svg>
       </button>
     </form>
+
+    <section id="intro" class="intro" hidden aria-label="How showme works">
+      <div class="intro-track">
+        <article class="intro-card">
+          <div class="intro-art art-point" aria-hidden="true">
+            <svg viewBox="0 0 220 150"><rect x="20" y="30" width="180" height="100" rx="14" class="a-screen"/><rect x="58" y="78" width="34" height="16" rx="3" class="a-port"/><rect x="104" y="78" width="22" height="16" rx="3" class="a-port dim"/><path class="a-ink" d="M150 40 C135 52 115 62 96 76"/><path class="a-ink" d="M100 66 L95 77 L107 76"/><path class="a-buddy" d="M156 32l5.6 15-5.6-2.6-5.6 2.6Z"/></svg>
+          </div>
+          <h2>Point it at the thing</h2>
+          <p>A router, a TV, a coffee machine. Ask what you want to do, and showme draws on what you see.</p>
+        </article>
+        <article class="intro-card">
+          <div class="intro-art art-talk" aria-hidden="true">
+            <svg viewBox="0 0 220 150"><circle cx="110" cy="80" r="34" class="a-mic"/><path class="a-micon" d="M110 92a7 7 0 0 0 7-7V70a7 7 0 1 0-14 0v15a7 7 0 0 0 7 7Zm12-7a12 12 0 0 1-24 0h-4a16 16 0 0 0 14 15.9V106h4v-5.1A16 16 0 0 0 126 85h-4Z"/><circle cx="110" cy="80" r="46" class="a-ring"/><circle cx="110" cy="80" r="58" class="a-ring r2"/></svg>
+          </div>
+          <h2>Hold to talk</h2>
+          <p>The mic is only on while you hold the button. Let go and it answers, out loud.</p>
+        </article>
+        <article class="intro-card">
+          <div class="intro-art art-check" aria-hidden="true">
+            <svg viewBox="0 0 220 150"><rect x="40" y="28" width="140" height="94" rx="16" class="a-card"/><path class="a-tick" d="M80 76l18 18 40-40"/></svg>
+          </div>
+          <h2>It checks your work</h2>
+          <p>Do each step and it watches. It says “nice” when it's right, and tells you exactly what's off when it isn't.</p>
+        </article>
+      </div>
+      <div class="intro-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+      <p id="intro-perm" class="intro-perm" hidden>Next, your browser asks to use the camera and the microphone. The picture and your voice go to the AI only while a session is on, and showme keeps none of it.</p>
+      <div class="intro-actions">
+        <button id="intro-skip" class="btn ghost" type="button">Skip</button>
+        <button id="intro-next" class="btn" type="button">Next</button>
+      </div>
+    </section>
 
     <section id="start" class="start">
       <div class="start-inner">

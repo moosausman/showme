@@ -80,6 +80,13 @@
    "status": "done",
    "confidence": 0.75,
    "step": 1
+  },
+  {
+   "at": 11000,
+   "type": "check",
+   "status": "done",
+   "confidence": 0.75,
+   "step": 1
   }
  ],
  "replies": {
