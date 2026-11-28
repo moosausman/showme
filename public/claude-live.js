@@ -1,0 +1,284 @@
+// Claude live: live mode with Claude as the brain. Claude has no real-time voice-and-video API, so this builds one
+// from turns, with the same interface as LiveClient (the app can't tell them apart):
+//
+//   ears   your voice, cut into what you say by a simple voice detector on the mic, and turned into words by
+//          ElevenLabs (POST /api/listen); or, without ElevenLabs, the browser's own speech recognition
+//   eyes   the newest camera frame (the app sends one a second)
+//   brain  each time you say something: POST /api/turn with your words, that frame, the steps and the conversation
+//          → what to say and what to do on screen, as the same tool calls Gemini Live makes
+//   voice  the app's speak() (ElevenLabs, else the phone's voice); talking over it stops it
+//   watch  while a step is open, every few seconds: is it done in the newest frame? (POST /api/check) If so, a turn
+//          to say "nice" and point at the next one
+//
+// Events: open {resumed} · user-text {text} · model-text {text} · turn · tool {id, name, args} · busy {on} · closed
+
+const RMS_ON = 0.02;
+const START_CHUNKS = 3; // 120 ms of sound starts an utterance
+const END_CHUNKS = 18; // 720 ms of quiet ends it
+const PREROLL = 8; // 320 ms kept from before it started
+const MIN_VOICED = 10; // under 400 ms of sound isn't speech (a knock, a beep)
+const MAX_CHUNKS = 375; // 15 s
+const CHECK_EVERY_MS = 2500;
+
+export class ClaudeLive extends EventTarget {
+  /** api(path, opts) → JSON; speak(text) → Promise (resolves when it's said); hush(): stop speaking;
+   *  state() → {steps, current, done}; lang() → {lang, strict}; ears: "elevenlabs" | "browser" */
+  constructor({ api, apiRaw, speak, hush, state, lang, ears }) {
+    super();
+    this.api = api;
+    this.apiRaw = apiRaw;
+    this.speak = speak;
+    this.hush = hush;
+    this.state = state;
+    this.lang = lang;
+    this.ears = ears;
+    this.ready = false;
+    this.sessionMs = 10 * 60 * 1000;
+    this.frame = null; // { b64, id, w, h, time }
+    this.history = [];
+    this.busy = false;
+    this.queued = null;
+    this.nextId = 1;
+    this.responses = [];
+    this.chunks = [];
+    this.pre = [];
+    this.loud = 0;
+    this.quiet = 0;
+    this.voiced = 0;
+    this.speaking = false; // showme talking
+  }
+
+  emit(type, detail = {}) {
+    this.dispatchEvent(new CustomEvent(type, { detail }));
+  }
+
+  async connect() {
+    this.ready = true;
+    this.emit("open", { resumed: false });
+    if (this.ears === "browser") this.startRecognition();
+    this.watch = setInterval(() => this.checkStep(), CHECK_EVERY_MS);
+  }
+
+  close() {
+    this.ready = false;
+    clearInterval(this.watch);
+    try {
+      this.rec?.abort();
+    } catch {
+      /* stopped */
+    }
+    this.rec = null;
+    this.hush?.();
+  }
+
+  // ---------------------------------------------------------------- eyes and the app's notes
+
+  sendFrame(b64, frame) {
+    this.frame = { b64, id: frame?.id, w: frame?.w, h: frame?.h, time: performance.now() };
+    return true;
+  }
+
+  /** A [phone] note from the app, or something typed */
+  sendText(text) {
+    if (!text) return false;
+    if (!text.startsWith("[phone]")) this.emit("user-text", { text });
+    this.turn(text);
+    return true;
+  }
+
+  respond(id, name, response) {
+    this.responses.push({ id, name, response });
+    return true;
+  }
+
+  // ---------------------------------------------------------------- ears (ElevenLabs): a voice detector on the mic
+
+  /** A 40 ms chunk of 16 kHz mic audio (the app zeroes it while showme's own voice would be heard) */
+  sendAudio(pcm) {
+    if (!this.ready || this.ears !== "elevenlabs") return false;
+    let e = 0;
+    for (let i = 0; i < pcm.length; i++) e += (pcm[i] / 32768) ** 2;
+    const rms = Math.sqrt(e / pcm.length);
+    const loud = rms > RMS_ON;
+    if (!this.chunks.length) {
+      this.pre.push(pcm);
+      if (this.pre.length > PREROLL) this.pre.shift();
+      this.loud = loud ? this.loud + 1 : 0;
+      if (this.loud >= START_CHUNKS) {
+        // they've started talking: over showme, if it's speaking
+        if (this.speaking) this.hush?.();
+        this.chunks = this.pre.slice();
+        this.pre = [];
+        this.voiced = this.loud;
+        this.quiet = 0;
+      }
+      return true;
+    }
+    this.chunks.push(pcm);
+    if (loud) {
+      this.voiced++;
+      this.quiet = 0;
+    } else this.quiet++;
+    if (this.quiet >= END_CHUNKS || this.chunks.length >= MAX_CHUNKS) {
+      const clip = this.chunks;
+      const voiced = this.voiced;
+      this.chunks = [];
+      this.loud = 0;
+      if (voiced >= MIN_VOICED) this.hear(clip);
+    }
+    return true;
+  }
+
+  async hear(chunks) {
+    const wav = toWav(chunks, 16000);
+    try {
+      const { lang } = this.lang();
+      const res = await this.apiRaw(`/api/listen?lang=${encodeURIComponent(lang || "")}`, { method: "POST", headers: { "content-type": "audio/wav" }, body: wav });
+      const text = (res.text || "").trim();
+      if (!text || /^\(.*\)$|^\[.*\]$/.test(text)) return; // (no words, or just "(music)")
+      this.emit("user-text", { text });
+      this.turn(text);
+    } catch (err) {
+      console.warn("couldn't hear that:", err.message);
+    }
+  }
+
+  // ---------------------------------------------------------------- ears (no ElevenLabs): the browser's recognition
+
+  startRecognition() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) return;
+    const rec = new SR();
+    this.rec = rec;
+    rec.lang = this.lang().lang || navigator.language;
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.onresult = (e) => {
+      const r = e.results[e.results.length - 1];
+      const text = r?.[0]?.transcript?.trim();
+      if (!r?.isFinal || !text || this.speaking) return;
+      this.emit("user-text", { text });
+      this.turn(text);
+    };
+    // (it stops by itself now and then: start it again while live)
+    rec.onend = () => {
+      if (this.ready && this.rec === rec) setTimeout(() => this.ready && this.rec === rec && safeStart(rec), 250);
+    };
+    safeStart(rec);
+  }
+
+  // ---------------------------------------------------------------- brain
+
+  /** One turn: what was said (or a [phone] note) and the newest frame → words and actions */
+  async turn(said) {
+    if (!this.ready) return;
+    if (this.busy) {
+      // (said while Claude's thinking: answered next, the newest only)
+      this.queued = said;
+      return;
+    }
+    this.busy = true;
+    this.emit("busy", { on: true });
+    try {
+      // wait a moment for a frame if there's none yet
+      for (let i = 0; i < 15 && !this.frame; i++) await new Promise((r) => setTimeout(r, 100));
+      const f = this.frame;
+      if (!f) throw new Error("no camera frame yet");
+      const st = this.state();
+      const isNote = said.startsWith("[phone]");
+      const res = await this.api("/api/turn", {
+        method: "POST",
+        body: JSON.stringify({ image: f.b64, width: f.w, height: f.h, said, steps: st.steps.map((s) => ({ text: s.text, done_when: s.done_when })), current: st.current, history: this.history, ...this.lang() }),
+      });
+      if (!this.ready) return;
+      if (!isNote) this.history.push({ who: "user", text: said });
+      if (res.say) this.history.push({ who: "you", text: res.say });
+      if (this.history.length > 16) this.history.splice(0, this.history.length - 16);
+      // what it does on screen, about the frame it looked at
+      for (const a of res.actions || []) {
+        const args = a.name === "point_at" ? { ...a.args, frame: f.id } : a.args;
+        this.emit("tool", { id: `claude-${this.nextId++}`, name: a.name, args });
+      }
+      if (res.say) {
+        this.emit("model-text", { text: res.say });
+        this.emit("turn");
+        this.speaking = true;
+        try {
+          await this.speak(res.say);
+        } finally {
+          this.speaking = false;
+        }
+      } else this.emit("turn");
+    } catch (err) {
+      console.warn("turn failed:", err.message);
+      if (err.status === 401 || err.status === 503) {
+        this.close();
+        this.emit("closed", { reason: err.message, fatal: true });
+      } else this.emit("model-text", { text: "Sorry, I missed that. Say it again?" });
+    } finally {
+      this.busy = false;
+      this.emit("busy", { on: false });
+      if (this.queued && this.ready) {
+        const q = this.queued;
+        this.queued = null;
+        this.turn(q);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- watch: is the open step done yet?
+
+  async checkStep() {
+    if (!this.ready || this.busy || this.checking || this.speaking) return;
+    const st = this.state();
+    if (!st.steps.length || st.done) return;
+    const step = st.steps[st.current];
+    const f = this.frame;
+    if (!step?.done_when || !f || f.id === this.lastChecked) return;
+    this.checking = true;
+    this.lastChecked = f.id;
+    try {
+      const res = await this.api("/api/check", { method: "POST", body: JSON.stringify({ image: f.b64, width: f.w, height: f.h, step: { text: step.text, done_when: step.done_when } }) });
+      const now = this.state();
+      if (res.done && !res.covered && now.current === st.current && !now.done && !this.busy) {
+        this.turn(`[phone] Step ${st.current + 1} looks done in this frame ("${step.done_when}"). If it is, set step_done to ${st.current + 1}, say a quick confirmation and point at the next step (or say it's all done).`);
+      }
+    } catch (err) {
+      if (err.status === 401) this.close();
+    } finally {
+      this.checking = false;
+    }
+  }
+}
+
+function safeStart(rec) {
+  try {
+    rec.start();
+  } catch {
+    /* already started */
+  }
+}
+
+/** 16-bit mono PCM chunks as a WAV file */
+export function toWav(chunks, rate) {
+  const n = chunks.reduce((s, c) => s + c.length, 0);
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, "RIFF");
+  v.setUint32(4, 36 + n * 2, true);
+  str(8, "WAVE");
+  str(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  str(36, "data");
+  v.setUint32(40, n * 2, true);
+  let o = 44;
+  for (const c of chunks) for (let i = 0; i < c.length; i++, o += 2) v.setInt16(o, c[i], true);
+  return new Uint8Array(buf);
+}

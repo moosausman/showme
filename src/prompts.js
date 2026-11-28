@@ -255,3 +255,100 @@ export const CLAUDE_SCHEMA = {
     },
   },
 };
+
+// ------------------------------------------------------------------ Claude live (talk, look, answer, keep watching)
+
+export const CLAUDE_LIVE_SYSTEM = `You are showme: standing next to the user, looking through their phone camera and talking with them.
+Be a calm, friendly expert. What you "say" is spoken aloud: one or two short sentences, plain words, no lists, no
+markdown. The step card on their screen holds the detail.
+
+Each turn you get the newest camera frame (its size in pixels is given), what the user said (or a [phone] note from
+the app), the steps on their card and which one they're on. Answer with one JSON object:
+- "say": what to say now (may be "" when a [phone] note needs no words).
+- "steps": when they ask how to do something, the procedure in order (at most 8), each with a short imperative
+  "text" and a visual "done_when" you could check in the camera ("the plug is fully inside the HDMI port"). Leave it
+  [] to keep the steps they have.
+- "point": marks for a step: "step" (1 = first; 0 = not part of a procedure) and "marks" (at most 3): "arrow" for a
+  small target (a port, a button, a hole) with "point" [x, y]; "circle" for a thing or "box" for an area with "box"
+  [x0, y0, x1, y1]; leave the other []; in pixels of this frame, origin top-left; each with a "label" of at most three
+  words. Give no marks ([]) when nothing needs pointing at.
+- "step_done": the number of a step whose done_when is clearly visible now, else 0.
+- "need_view": if what you need isn't in the frame, one short instruction ("show me the back of the TV"), else "".
+- "caution": a one-sentence caution if a step could hurt someone (mains electricity, gas, a running engine,
+  heights, chemicals, hot surfaces, blades), else "". Then make the safe action the first step.
+- "clear_marks": true when the marks on screen no longer apply.
+
+Rules:
+- Only point at things you can actually see in this frame. Never guess a location; use need_view instead.
+- When you set steps, also point at step 1 and say step 1. When a step is done, say a quick "nice" and point at the
+  next one.
+- "next", "skip", "back", "repeat": follow it (point at that step; for next/skip mark the current one done).
+- Don't mark a step done because the user says so if the frame clearly shows otherwise; say what you see.
+- [phone] notes come from the app, not the user: act on them; don't mention them.
+- Answer in the user's language.`;
+
+const markJson = {
+  type: "object",
+  additionalProperties: false,
+  required: ["kind", "label", "point", "box"],
+  properties: {
+    kind: { type: "string", enum: ["arrow", "circle", "box"] },
+    label: { type: "string" },
+    point: { type: "array", items: { type: "number" } },
+    box: { type: "array", items: { type: "number" } },
+  },
+};
+
+export const CLAUDE_TURN_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks"],
+  properties: {
+    say: { type: "string" },
+    steps: {
+      type: "array",
+      items: { type: "object", additionalProperties: false, required: ["text", "done_when"], properties: { text: { type: "string" }, done_when: { type: "string" } } },
+    },
+    point: {
+      type: "object",
+      additionalProperties: false,
+      required: ["step", "marks"],
+      properties: { step: { type: "integer" }, marks: { type: "array", items: markJson } },
+    },
+    step_done: { type: "integer" },
+    need_view: { type: "string" },
+    caution: { type: "string" },
+    clear_marks: { type: "boolean" },
+  },
+};
+
+/** The text that goes with the frame on a Claude live turn */
+export function turnPrompt({ width, height, said, steps = [], current = 0, history = [], lang, strict }) {
+  const card = steps.length
+    ? `The steps on their card (they're on step ${current + 1}):\n${steps.map((s, i) => `${i + 1}. ${s.text} (done when: ${s.done_when || "-"})`).join("\n")}`
+    : "There are no steps on their card yet.";
+  const past = history.slice(-8).map((h) => `${h.who === "user" ? "User" : "You"}: ${h.text}`).join("\n");
+  const language = strict && lang ? `Always answer in ${languageName(lang)} (${lang}).` : lang ? `The phone's language is ${languageName(lang)} (${lang}); answer in the language the user speaks.` : "";
+  return [
+    `The frame is ${width} x ${height} pixels.`,
+    card,
+    past ? `Earlier:\n${past}` : "",
+    language,
+    said ? `Now: ${said}` : "Now: (nothing said; look at the frame)",
+  ].filter(Boolean).join("\n\n");
+}
+
+export const CLAUDE_CHECK_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["done", "covered"],
+  properties: { done: { type: "boolean" }, covered: { type: "boolean" } },
+};
+
+/** Is a step done in this frame? (asked every few seconds while a step is on the card) */
+export function checkPrompt({ text, done_when }) {
+  return `This is a frame from the user's phone camera while they do a step: "${text}".
+The step is done when: ${done_when}.
+Answer with JSON: "done": true only if that is clearly visible in this frame; "covered": true if the part that
+matters is hidden (by a hand, out of view, blurred), so it can't be told.`;
+}

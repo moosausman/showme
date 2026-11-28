@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { claude, gemini, ProviderError } from "../../src/providers.js";
+import { claude, claudeTurn, gemini, ProviderError } from "../../src/providers.js";
 import { LIVE_TOOLS, liveSetup } from "../../src/prompts.js";
 import { allow, makeWorker, resetLimits, sameCode } from "../../src/worker.js";
 
@@ -29,7 +29,7 @@ test("access codes compare equal only when equal", () => {
 
 test("every /api route needs the access code", async () => {
   const w = makeWorker({ providers: { gemini: async () => ANSWER } });
-  for (const [path, method] of [["/api/session", "GET"], ["/api/ask", "POST"], ["/api/live-token", "POST"]]) {
+  for (const [path, method] of [["/api/session", "GET"], ["/api/ask", "POST"], ["/api/live-token", "POST"], ["/api/turn", "POST"], ["/api/check", "POST"], ["/api/say", "POST"], ["/api/listen", "POST"]]) {
     const none = await w.fetch(req(path, { method, code: null, body: method === "POST" ? {} : undefined }), ENV);
     assert.equal(none.status, 401, path);
     const wrong = await w.fetch(req(path, { method, code: "nope", body: method === "POST" ? {} : undefined }), ENV);
@@ -38,8 +38,13 @@ test("every /api route needs the access code", async () => {
   const ok = await w.fetch(req("/api/session", { method: "GET" }), ENV);
   assert.equal(ok.status, 200);
   const session = await ok.json();
-  assert.deepEqual({ ...session, voices: undefined }, { ok: true, live: true, providers: ["gemini", "claude"], sessionMs: 300000, voices: undefined });
+  assert.equal(session.ok, true);
+  assert.equal(session.live, true);
+  assert.equal(session.claude, true);
+  assert.equal(session.elevenlabs, false);
+  assert.deepEqual(session.providers, ["gemini", "claude"]);
   assert.ok(session.voices.includes("Puck"));
+  assert.ok(session.elevenVoices.length >= 3);
 });
 
 test("without ACCESS_CODE the API refuses everything", async () => {
@@ -250,4 +255,111 @@ test("claude(): structured output in pixels, normalised; a refusal or two bad an
   calls.length = 0;
   await claude({ CLAUDE_FALLBACKS: "off" }, { image: IMG, width: 400, height: 400 }, fake([good]));
   assert.ok(!("fallbacks" in calls[0]));
+});
+
+// ------------------------------------------------------------------ Claude live and ElevenLabs
+
+const fakeClaude = (reply) => {
+  const calls = [];
+  const create = async (p) => (calls.push(p), { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(reply) }] });
+  return { calls, messages: { create }, beta: { messages: { create } } };
+};
+
+test("claudeTurn: Claude's answer in pixels becomes the same tool calls Gemini Live makes", async () => {
+  const c = fakeClaude({
+    say: "Plug it in here.",
+    steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in" }, { text: "Press Input", done_when: "the menu shows" }],
+    point: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: [200, 300], box: [] }, { kind: "circle", label: "Input", point: [], box: [100, 100, 300, 200] }] },
+    step_done: 0, need_view: "", caution: "Unplug it first.", clear_marks: false,
+  });
+  const out = await claudeTurn({ CLAUDE_MODEL: "claude-sonnet-5-5" }, { image: IMG, width: 400, height: 400, said: "how do I connect this?", steps: [], current: 0, history: [] }, c);
+  assert.equal(out.say, "Plug it in here.");
+  assert.deepEqual(out.actions.map((a) => a.name), ["caution", "set_steps", "point_at"]);
+  const point = out.actions.find((a) => a.name === "point_at").args;
+  assert.equal(point.step, 1);
+  assert.deepEqual(point.marks[0], { kind: "arrow", label: "HDMI port", point: [750, 500] });
+  assert.deepEqual(point.marks[1], { kind: "circle", label: "Input", box: [250, 250, 500, 750] });
+  const p = c.calls[0];
+  assert.equal(p.output_config.format.type, "json_schema");
+  assert.match(p.system[0].text, /showme/);
+  assert.match(p.messages[0].content[1].text, /400 x 400 pixels[\s\S]*Now: how do I connect this\?/);
+  // a step done, a view needed, marks cleared
+  const c2 = fakeClaude({ say: "Nice.", steps: [], point: { step: 0, marks: [] }, step_done: 2, need_view: "Show me the TV", caution: "", clear_marks: true });
+  const out2 = await claudeTurn({}, { image: IMG, width: 10, height: 10, steps: [{ text: "a" }, { text: "b" }], current: 1 }, c2);
+  assert.deepEqual(out2.actions, [{ name: "step_done", args: { step: 2 } }, { name: "need_view", args: { instruction: "Show me the TV" } }, { name: "clear_marks", args: {} }]);
+});
+
+test("/api/turn and /api/check go to Claude with a cleaned request", async () => {
+  let got;
+  const w = makeWorker({
+    claudeTurn: async (env, r) => ((got = r), { say: "hi", actions: [] }),
+    claudeCheck: async (env, r) => ((got = r), { done: true, covered: false }),
+  });
+  const t = await w.fetch(req("/api/turn", { body: { image: IMG, width: 320, height: 640, said: "x".repeat(900), steps: [{ text: "s1", done_when: "d1" }, { bad: 1 }], current: 7, history: [{ who: "user", text: "q" }], lang: "fr-FR", strict: true } }), ENV);
+  assert.equal(t.status, 200);
+  assert.equal((await t.json()).say, "hi");
+  assert.equal(got.said.length, 500);
+  assert.deepEqual(got.steps, [{ text: "s1", done_when: "d1" }]);
+  assert.equal(got.current, 0);
+  assert.equal(got.strict, true);
+  const c = await w.fetch(req("/api/check", { body: { image: IMG, width: 320, height: 640, step: { text: "s1", done_when: "d1" } } }), ENV);
+  assert.deepEqual(await c.json(), { done: true, covered: false });
+  assert.equal((await w.fetch(req("/api/check", { body: { image: IMG, width: 320, height: 640, step: { text: "s1" } } }), ENV)).status, 400);
+  assert.equal((await w.fetch(req("/api/turn", { body: { image: IMG, width: 0, height: 1 } }), ENV)).status, 400);
+  assert.equal((await makeWorker().fetch(req("/api/turn", { body: { image: IMG, width: 1, height: 1 } }), { ...ENV, ANTHROPIC_API_KEY: "" })).status, 503);
+});
+
+test("/api/say streams ElevenLabs' MP3; /api/listen sends the clip and returns the words", async () => {
+  const sent = [];
+  const fetchStub = async (url, init) => {
+    sent.push({ url, init });
+    if (url.includes("text-to-speech")) return new Response(new Uint8Array([0xff, 0xfb, 1, 2]), { headers: { "content-type": "audio/mpeg" } });
+    return new Response(JSON.stringify({ text: " how do I connect this? ", language_code: "eng" }));
+  };
+  const w = makeWorker({ fetch: fetchStub });
+  const env = { ...ENV, ELEVENLABS_API_KEY: "el-key" };
+  const s1 = await w.fetch(req("/api/say", { body: { text: "Plug it in here.", voice: "JBFqnCBsd6RMkjVDRZzb" } }), env);
+  assert.equal(s1.status, 200);
+  assert.equal(s1.headers.get("content-type"), "audio/mpeg");
+  assert.equal((await s1.arrayBuffer()).byteLength, 4);
+  assert.match(sent[0].url, /\/v1\/text-to-speech\/JBFqnCBsd6RMkjVDRZzb\/stream\?output_format=mp3_44100_128$/);
+  assert.equal(sent[0].init.headers["xi-api-key"], "el-key");
+  assert.equal(JSON.parse(sent[0].init.body).model_id, "eleven_flash_v2_5");
+  // an unknown voice falls back to the first
+  await w.fetch(req("/api/say", { body: { text: "hi", voice: "../../admin" } }), env);
+  assert.match(sent[1].url, /21m00Tcm4TlvDq8ikWAM/);
+  const wav = new Uint8Array(44 + 3200);
+  const l1 = await w.fetch(new Request("https://showme.example/api/listen?lang=en-CA", { method: "POST", headers: { "x-access-code": "secret-code", "content-type": "audio/wav" }, body: wav }), env);
+  assert.deepEqual(await l1.json(), { text: "how do I connect this?", language: "eng" });
+  const form = sent[2].init.body;
+  assert.equal(form.get("model_id"), "scribe_v2");
+  assert.equal(form.get("language_code"), "en");
+  assert.equal((await form.get("file").arrayBuffer()).byteLength, wav.byteLength);
+  // without a key, or not audio
+  assert.equal((await w.fetch(req("/api/say", { body: { text: "hi" } }), ENV)).status, 503);
+  assert.equal((await w.fetch(new Request("https://showme.example/api/listen", { method: "POST", headers: { "x-access-code": "secret-code", "content-type": "text/plain" }, body: "x" }), env)).status, 415);
+});
+
+test("a chosen Claude model and effort reach Claude; anything else is ignored", async () => {
+  const c = fakeClaude({ say: "ok", steps: [], point: { step: 0, marks: [] }, step_done: 0, need_view: "", caution: "", clear_marks: false });
+  const w = makeWorker({ claude: c });
+  await w.fetch(req("/api/turn", { body: { image: IMG, width: 10, height: 10, said: "hi", model: "claude-opus-5-5", effort: "high" } }), ENV);
+  assert.equal(c.calls[0].model, "claude-opus-5-5");
+  assert.equal(c.calls[0].output_config.effort, "high");
+  await w.fetch(req("/api/turn", { body: { image: IMG, width: 10, height: 10, said: "hi", model: "gpt-5; drop", effort: "extreme" } }), { ...ENV, CLAUDE_MODEL: "claude-sonnet-5-5", CLAUDE_EFFORT: "medium" });
+  assert.equal(c.calls[1].model, "claude-sonnet-5-5");
+  assert.equal(c.calls[1].output_config.effort, "medium");
+  // the check uses the chosen model, always at low effort
+  const cc = fakeClaude({ done: true, covered: false });
+  await makeWorker({ claude: cc }).fetch(req("/api/check", { body: { image: IMG, width: 10, height: 10, step: { text: "a", done_when: "b" }, model: "claude-haiku-5-5", effort: "max" } }), ENV);
+  assert.equal(cc.calls[0].model, "claude-haiku-5-5");
+  assert.equal(cc.calls[0].output_config.effort, "low");
+  // snapshot answers too
+  const cs = fakeClaude({ say: "hi", caution: "", need_view: "", steps: [] });
+  let got;
+  const ws = makeWorker({ providers: { claude: (env, r) => ((got = r), claude(env, r, cs)) } });
+  await ws.fetch(req("/api/ask", { body: askBody({ provider: "claude", model: "claude-opus-5-5", effort: "xhigh" }) }), ENV);
+  assert.equal(cs.calls[0].model, "claude-opus-5-5");
+  assert.equal(cs.calls[0].output_config.effort, "xhigh");
+  assert.equal(got.model, "claude-opus-5-5");
 });

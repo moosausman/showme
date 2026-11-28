@@ -87,6 +87,25 @@ export class Sound {
     src.onended = () => this.sources.delete(src);
   }
 
+  /** Play encoded audio (an MP3 from ElevenLabs) through the same output; resolves when it's finished (or stopped) */
+  async playEncoded(bytes) {
+    if (!this.ctx) return;
+    const buf = await this.ctx.decodeAudioData(bytes.slice ? bytes.slice(0) : bytes);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.out);
+    const t = Math.max(this.ctx.currentTime + 0.02, this.next);
+    src.start(t);
+    this.next = t + buf.duration;
+    this.sources.add(src);
+    return new Promise((resolve) => {
+      src.onended = () => {
+        this.sources.delete(src);
+        resolve();
+      };
+    });
+  }
+
   /** Stop the model's voice now (the user talked over it) */
   flush() {
     for (const s of this.sources) {

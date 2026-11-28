@@ -240,6 +240,7 @@ button { cursor: pointer; }
 .field { display: grid; gap: 6px; margin: 10px 0 16px; font-size: 14px; color: var(--muted); font-weight: 600; }
 .field select { width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: #10141a; font-size: 16px; color: var(--text); }
 .field small { font-weight: 400; color: #7d8592; }
+.field input[type="text"] { width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: #10141a; font-size: 16px; color: var(--text); }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 4px; }
 .row-actions .btn { flex: 1; min-width: 120px; }
 .btn.danger { background: rgba(255, 93, 93, .16); color: #ffb4b4; }

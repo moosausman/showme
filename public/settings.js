@@ -37,7 +37,24 @@ export const VOICES = [
   ["Zephyr", "Zephyr · bright"],
 ];
 
-const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true };
+export const CLAUDE_MODELS = [
+  ["", "The server's default"],
+  ["claude-opus-5-5", "Claude Opus 5.5 · most capable"],
+  ["claude-sonnet-5-5", "Claude Sonnet 5.5 · balanced"],
+  ["claude-haiku-5-5", "Claude Haiku 5.5 · fastest"],
+  ["custom", "Another model…"],
+];
+export const EFFORTS = [
+  ["", "The server's default"],
+  ["low", "Low · quickest replies"],
+  ["medium", "Medium"],
+  ["high", "High"],
+  ["xhigh", "Extra high"],
+  ["max", "Max · slowest, most careful"],
+];
+const MODEL_RE = /^claude-[a-z0-9][a-z0-9.-]{2,60}$/;
+
+const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", claudeModel: "", claudeEffort: "" };
 
 export function loadSettings() {
   try {
@@ -48,6 +65,11 @@ export function loadSettings() {
       ...(VOICES.some(([v]) => v === s.voice) ? { voice: s.voice } : {}),
       ...(typeof s.speak === "boolean" ? { speak: s.speak } : {}),
       ...(typeof s.ar === "boolean" ? { ar: s.ar } : {}),
+      ...(s.engine === "claude" || s.engine === "gemini" ? { engine: s.engine } : {}),
+      ...(s.voiceOut === "elevenlabs" || s.voiceOut === "device" ? { voiceOut: s.voiceOut } : {}),
+      ...(typeof s.elVoice === "string" && /^[A-Za-z0-9]{10,40}$/.test(s.elVoice) ? { elVoice: s.elVoice } : {}),
+      ...(typeof s.claudeModel === "string" && MODEL_RE.test(s.claudeModel) ? { claudeModel: s.claudeModel } : {}),
+      ...(EFFORTS.some(([v]) => v && v === s.claudeEffort) ? { claudeEffort: s.claudeEffort } : {}),
     };
   } catch {
     return { ...DEFAULTS };
@@ -70,3 +92,11 @@ export function effectiveLang(s) {
 
 /** Whether a language is written right to left */
 export const isRtl = (lang) => /^(ar|ur|he|fa|ps|sd|ug|yi)\b/i.test(lang || "");
+
+/** Whether a typed model name looks like one */
+export const isModelName = (v) => MODEL_RE.test(v);
+
+/** The Claude model and effort to send with a request (nothing: the server's defaults) */
+export function claudeChoice(s) {
+  return { ...(s.claudeModel ? { model: s.claudeModel } : {}), ...(s.claudeEffort ? { effort: s.claudeEffort } : {}) };
+}

@@ -70,3 +70,26 @@ export function hush() {
     /* none */
   }
 }
+
+/** Say it and resolve when it's been said (or after a while, if the browser never says it ended) */
+export function sayAndWait(text, lang) {
+  if (!canSpeak() || !text) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, 1500 + text.length * 90);
+    try {
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      if (lang) u.lang = lang;
+      u.rate = 1.04;
+      u.onend = done;
+      u.onerror = done;
+      speechSynthesis.speak(u);
+    } catch {
+      done();
+    }
+  });
+}

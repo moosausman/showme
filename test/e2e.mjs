@@ -10,6 +10,7 @@
 //   5. the access code
 //   6. AR mode, with a stand-in WebXR device (test/fake-xr.js)
 //   7. history, the share card, a recorded clip, settings
+//   8. Claude live, with ElevenLabs (the server's answers stood in for)
 //
 // Screenshots and a report go to test/out/.   node test/e2e.mjs [--headed] [--only <part of a test's name>]
 import { spawn } from "node:child_process";
@@ -313,6 +314,85 @@ await test("snapshot: ask, marks on the frozen frame, steps, back to live with t
   const followed = await page.evaluate(() => window.__showme.marks.marks.map((m) => !!m.anchor));
   check(followed.length === 1 && followed[0], `marks not following the live video: ${followed}`);
   await shot(page, "snapshot-3-live");
+  await context.close();
+});
+
+// ---------------------------------------------------------------- 8. Claude live, with ElevenLabs
+
+/** A short WAV of silence (what the stand-in ElevenLabs "says") */
+function silentWav(ms = 300, rate = 16000) {
+  const n = Math.round((rate * ms) / 1000);
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVE", 8); b.write("fmt ", 12);
+  b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(n * 2, 40);
+  return b;
+}
+
+await test("Claude live: you ask, Claude points and talks (ElevenLabs), and moves on when the step is done", async () => {
+  const { context, page } = await phone();
+  await context.addInitScript(() => localStorage.setItem("showme:settings", JSON.stringify({ claudeModel: "claude-opus-5-5", claudeEffort: "medium" })));
+  const calls = { turn: [], check: 0, say: [], listen: [] };
+  await page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: true, providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [{ id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel" }] } }));
+  await page.route("**/api/turn", async (r) => {
+    const body = JSON.parse(r.request().postData());
+    calls.turn.push({ model: body.model, effort: body.effort, said: body.said, steps: body.steps.length, current: body.current, image: body.image.length, w: body.width, h: body.height, history: body.history.length });
+    const n = calls.turn.length;
+    const reply = n === 1
+      ? { say: "Plug the HDMI cable into this port.", actions: [
+          { name: "set_steps", args: { steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in the port" }, { text: "Press Input on the remote", done_when: "the input menu shows" }] } },
+          { name: "point_at", args: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: [600, 420] }] } }] }
+      : body.said.startsWith("[phone] Step 1 looks done")
+        ? { say: "Nice. Now press Input.", actions: [{ name: "step_done", args: { step: 1 } }, { name: "point_at", args: { step: 2, marks: [{ kind: "circle", label: "Input", box: [300, 500, 380, 640] }] } }] }
+        : { say: "It's the port on the side.", actions: [] };
+    await new Promise((res) => setTimeout(res, 400)); // (Claude thinking)
+    r.fulfill({ json: { ...reply, ms: 400 } });
+  });
+  await page.route("**/api/check", (r) => {
+    calls.check++;
+    r.fulfill({ json: { done: calls.check >= 2, covered: false } });
+  });
+  await page.route("**/api/say", (r) => {
+    calls.say.push(JSON.parse(r.request().postData()));
+    r.fulfill({ body: silentWav(), headers: { "content-type": "audio/mpeg" } });
+  });
+  await page.route("**/api/listen**", (r) => {
+    calls.listen.push({ type: r.request().headers()["content-type"], bytes: r.request().postDataBuffer().length });
+    r.fulfill({ json: { text: "Which one is it?", language: "eng" } });
+  });
+  await page.goto(`${BASE}/?code=test`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  check((await page.evaluate(() => window.__showme.S.engine)) === "claude", "not on the Claude engine");
+  await page.waitForTimeout(1300); // (a frame or two)
+  await page.evaluate(() => window.__showme.client.sendText("How do I connect this to the TV?"));
+  await page.waitForFunction(() => document.getElementById("step-count").textContent === "Step 1 of 2", null, { timeout: 6000 });
+  await page.waitForSelector("#overlay .mark-arrow", { timeout: 3000 });
+  await page.waitForTimeout(600);
+  await shot(page, "claude-1-pointing");
+  // a spoken question: half a second of "speech" and then quiet, through the voice detector → ElevenLabs → a turn
+  await page.evaluate(() => {
+    const c = window.__showme.client;
+    for (let k = 0; k < 40; k++) {
+      const pcm = new Int16Array(640);
+      if (k >= 5 && k < 20) for (let i = 0; i < 640; i++) pcm[i] = Math.round(9000 * Math.sin((2 * Math.PI * 220 * (k * 640 + i)) / 16000));
+      c.sendAudio(pcm);
+    }
+  });
+  await page.waitForFunction(() => document.getElementById("step-count").textContent === "Step 2 of 2", null, { timeout: 12000 });
+  await page.waitForSelector("#overlay .mark-circle", { timeout: 3000 });
+  await page.waitForTimeout(500);
+  await shot(page, "claude-2-next-step");
+  const responses = await page.evaluate(() => window.__showme.client.responses);
+  report.claude = { calls, responses };
+  check(calls.turn[0].said === "How do I connect this to the TV?" && calls.turn[0].image > 1000 && calls.turn[0].w > 0, `first turn: ${JSON.stringify(calls.turn[0])}`);
+  check(calls.turn.every((t) => t.model === "claude-opus-5-5" && t.effort === "medium"), "the chosen model and effort weren't sent");
+  check(calls.listen.length === 1 && calls.listen[0].type === "audio/wav" && calls.listen[0].bytes > 16000, `listen: ${JSON.stringify(calls.listen)}`);
+  check(calls.turn.some((t) => t.said === "Which one is it?" && t.steps === 2), "the spoken question didn't reach Claude with the steps");
+  check(calls.check >= 2, `checks: ${calls.check}`);
+  check(calls.turn.some((t) => t.said.startsWith("[phone] Step 1 looks done") && t.current === 0), "no turn after the step looked done");
+  check(calls.say.some((x) => x.text === "Plug the HDMI cable into this port." && x.voice === "21m00Tcm4TlvDq8ikWAM"), `say: ${JSON.stringify(calls.say)}`);
+  check(responses.some((r) => r.name === "point_at" && r.response.ok && r.response.frame_id > 0), "point_at wasn't placed on a frame");
   await context.close();
 });
 

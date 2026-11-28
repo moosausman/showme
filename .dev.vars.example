@@ -1,4 +1,7 @@
-# Copy to .dev.vars for `wrangler dev` (never commit .dev.vars)
-GEMINI_API_KEY=
+# Copy to .dev.vars for `npm run serve` or `wrangler dev` (never commit .dev.vars)
+# Claude runs everything (live and snapshot); ElevenLabs gives it a voice and ears (optional).
 ANTHROPIC_API_KEY=
+ELEVENLABS_API_KEY=
 ACCESS_CODE=pick-a-code
+# Optional: Gemini Live, the other live engine
+GEMINI_API_KEY=

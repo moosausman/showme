@@ -70,7 +70,7 @@ async function serveFile(dir, path) {
   }
 }
 
-const env = { ...(await tomlVars()), ...(await devVars()), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(GEMINI_|ANTHROPIC_|ACCESS_CODE|CLAUDE_|DEFAULT_PROVIDER|LIVE_)/.test(k))) };
+const env = { ...(await tomlVars()), ...(await devVars()), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(GEMINI_|ANTHROPIC_|ELEVENLABS_|ACCESS_CODE|CLAUDE_|DEFAULT_PROVIDER|LIVE_)/.test(k))) };
 if (fake) {
   env.GEMINI_API_KEY ||= "fake";
   env.ACCESS_CODE ||= "test";
@@ -110,7 +110,7 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(port, "127.0.0.1", () => {
-  const keys = ["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "ACCESS_CODE"].map((k) => `${k} ${env[k] ? "set" : "missing"}`).join(", ");
+  const keys = ["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "ACCESS_CODE"].map((k) => `${k} ${env[k] ? "set" : "missing"}`).join(", ");
   console.log(`showme on http://127.0.0.1:${port}  (${fake ? "fake providers; " : ""}${keys})`);
   console.log(`  demo with no keys:  http://127.0.0.1:${port}/?mock=live   or   ?mock=1`);
 });

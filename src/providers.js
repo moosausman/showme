@@ -1,8 +1,8 @@
 // Snapshot answers: one photo and a question in, one cleaned answer out (public/lib/norm.js). Gemini answers in its
 // own 0–1000 [y, x] convention; Claude in pixels of the photo. Both are normalised to the same shape.
 import Anthropic from "@anthropic-ai/sdk";
-import { normAnswer, parseLooseJson } from "../public/lib/norm.js";
-import { CLAUDE_SCHEMA, GEMINI_SCHEMA, snapshotPrompt } from "./prompts.js";
+import { normAnswer, normLiveSteps, normMarks, parseLooseJson } from "../public/lib/norm.js";
+import { CLAUDE_CHECK_SCHEMA, CLAUDE_LIVE_SYSTEM, CLAUDE_SCHEMA, CLAUDE_TURN_SCHEMA, checkPrompt, GEMINI_SCHEMA, snapshotPrompt, turnPrompt } from "./prompts.js";
 
 export class ProviderError extends Error {
   constructor(provider, message, status = 502) {
@@ -49,12 +49,12 @@ export async function gemini(env, req, fetchImpl = fetch) {
 export async function claude(env, req, clientImpl = null) {
   if (!env.ANTHROPIC_API_KEY && !clientImpl) throw new ProviderError("claude", "ANTHROPIC_API_KEY is not set", 503);
   const client = clientImpl ?? new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 25000 });
-  const model = env.CLAUDE_MODEL || "claude-sonnet-5-5";
+  const model = req.model || env.CLAUDE_MODEL || "claude-sonnet-5-5";
   const prompt = snapshotPrompt({ conv: "pixels", ...req });
   const params = {
     model,
     max_tokens: 4000,
-    output_config: { effort: env.CLAUDE_EFFORT || "low", format: { type: "json_schema", schema: CLAUDE_SCHEMA } },
+    output_config: { effort: req.effort || env.CLAUDE_EFFORT || "low", format: { type: "json_schema", schema: CLAUDE_SCHEMA } },
     messages: [
       {
         role: "user",
@@ -94,3 +94,87 @@ export async function claude(env, req, clientImpl = null) {
 }
 
 export const PROVIDERS = { gemini, claude };
+
+// ------------------------------------------------------------------ Claude live
+
+/** One structured Claude call with an image: the parsed JSON, retried once if it isn't JSON */
+async function claudeJson(env, clientImpl, { model, system, image, text, schema, effort = "low", maxTokens = 4000 }) {
+  if (!env.ANTHROPIC_API_KEY && !clientImpl) throw new ProviderError("claude", "ANTHROPIC_API_KEY is not set", 503);
+  const client = clientImpl ?? new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 25000 });
+  const params = {
+    model,
+    max_tokens: maxTokens,
+    ...(system ? { system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }] } : {}),
+    output_config: { effort, format: { type: "json_schema", schema } },
+    messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } }, { type: "text", text }] }],
+  };
+  const fallbacks = (env.CLAUDE_FALLBACKS || "default") !== "off";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let msg;
+    try {
+      msg = fallbacks
+        ? await client.beta.messages.create({ ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" })
+        : await client.messages.create(params);
+    } catch (err) {
+      if (err instanceof Anthropic.RateLimitError) throw new ProviderError("claude", "Claude is rate limited", 429);
+      if (err instanceof Anthropic.AuthenticationError) throw new ProviderError("claude", "Claude rejected the API key", 503);
+      if (err instanceof Anthropic.APIError) throw new ProviderError("claude", `Claude answered ${err.status}: ${err.message}`.slice(0, 300));
+      throw new ProviderError("claude", `Claude unreachable: ${err?.message || err}`);
+    }
+    if (msg.stop_reason === "refusal") throw new ProviderError("claude", "Claude declined to answer");
+    const raw = parseLooseJson((msg.content || []).filter((b) => b.type === "text").map((b) => b.text).join(""));
+    if (raw) return raw;
+  }
+  throw new ProviderError("claude", "Claude's answer wasn't JSON");
+}
+
+/** A live turn: what the user said and the newest frame → what to say, and what to do on screen, as the same tool
+ *  calls Gemini Live makes (so the phone handles both the same way; marks in Gemini's 0–1000 [y, x]) */
+export async function claudeTurn(env, req, clientImpl = null) {
+  const raw = await claudeJson(env, clientImpl, {
+    model: req.model || env.CLAUDE_MODEL || "claude-sonnet-5-5",
+    system: CLAUDE_LIVE_SYSTEM,
+    image: req.image,
+    text: turnPrompt(req),
+    schema: CLAUDE_TURN_SCHEMA,
+    effort: req.effort || env.CLAUDE_EFFORT || "low",
+  });
+  const actions = [];
+  const caution = typeof raw.caution === "string" ? raw.caution.trim() : "";
+  if (caution) actions.push({ name: "caution", args: { text: caution } });
+  const steps = normLiveSteps(raw.steps);
+  if (steps.length) actions.push({ name: "set_steps", args: { steps } });
+  const done = Math.round(Number(raw.step_done));
+  if (done > 0) actions.push({ name: "step_done", args: { step: done } });
+  const need = typeof raw.need_view === "string" ? raw.need_view.trim() : "";
+  if (need) actions.push({ name: "need_view", args: { instruction: need } });
+  if (raw.clear_marks === true) actions.push({ name: "clear_marks", args: {} });
+  const marks = normMarks(raw.point?.marks, "pixels", { width: req.width, height: req.height });
+  if (marks.length) {
+    const g = (v) => Math.round(v * 1000);
+    actions.push({
+      name: "point_at",
+      args: {
+        step: Math.max(0, Math.round(Number(raw.point.step)) || 0),
+        marks: marks.map((m) => (m.kind === "arrow"
+          ? { kind: m.kind, label: m.label, point: [g(m.y), g(m.x)] }
+          : { kind: m.kind, label: m.label, box: [g(m.y - m.h / 2), g(m.x - m.w / 2), g(m.y + m.h / 2), g(m.x + m.w / 2)] })),
+      },
+    });
+  }
+  return { say: typeof raw.say === "string" ? raw.say.trim().slice(0, 600) : "", actions };
+}
+
+/** Is the current step done in this frame? { done, covered } */
+export async function claudeCheck(env, req, clientImpl = null) {
+  const raw = await claudeJson(env, clientImpl, {
+    // (the quick "is it done?" check: a model set for it on the server, else the chosen one; always low effort)
+    model: env.CLAUDE_CHECK_MODEL || req.model || env.CLAUDE_MODEL || "claude-sonnet-5-5",
+    image: req.image,
+    text: checkPrompt(req.step),
+    schema: CLAUDE_CHECK_SCHEMA,
+    effort: "low",
+    maxTokens: 2000,
+  });
+  return { done: raw.done === true, covered: raw.covered === true };
+}

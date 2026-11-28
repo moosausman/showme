@@ -6,13 +6,19 @@
 //
 // The API keys never leave the Worker. Every /api route needs the access code (X-Access-Code) and is rate limited.
 import { LIVE_VOICES, liveSetup } from "./prompts.js";
-import { PROVIDERS, ProviderError } from "./providers.js";
+import { claudeCheck, claudeTurn, PROVIDERS, ProviderError } from "./providers.js";
+import { ELEVEN_VOICES, elevenListen, elevenSay, VoiceError } from "./voice.js";
 
 const MAX_IMAGE_BYTES = 1.5 * 1024 * 1024;
 const LIMITS = {
   ask: { max: 30, windowMs: 10 * 60 * 1000 },
   token: { max: 12, windowMs: 10 * 60 * 1000 },
   session: { max: 60, windowMs: 10 * 60 * 1000 },
+  // Claude live: a turn each time the user speaks, a check every few seconds while a step is open, the voice
+  turn: { max: 240, windowMs: 10 * 60 * 1000 },
+  check: { max: 400, windowMs: 10 * 60 * 1000 },
+  say: { max: 300, windowMs: 10 * 60 * 1000 },
+  listen: { max: 300, windowMs: 10 * 60 * 1000 },
 };
 
 const SECURITY_HEADERS = {
@@ -168,7 +174,7 @@ async function ask(request, env, deps) {
   if (!available.length) return fail(503, "no_provider", { message: "No model API key is set on the server." });
   const wanted = body.provider === "claude" || body.provider === "gemini" ? body.provider : env.DEFAULT_PROVIDER || "gemini";
   const order = [wanted, wanted === "gemini" ? "claude" : "gemini"].filter((p) => available.includes(p));
-  const req = { image, width, height, question, history, lang, strict: body.strict === true && !!lang };
+  const req = { image, width, height, question, history, lang, strict: body.strict === true && !!lang, ...claudeChoice(body) };
   const errors = [];
   for (const name of order) {
     const t0 = Date.now();
@@ -185,6 +191,96 @@ async function ask(request, env, deps) {
   return fail(status, "ask_failed", { message: errors.map((e) => `${e.provider}: ${e.message}`).join(" · ") });
 }
 
+const LANG_RE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+/** The Claude model and effort a request asks for (checked: a model name, one of the effort levels), else none */
+export function claudeChoice(body) {
+  const model = typeof body.model === "string" && /^claude-[a-z0-9][a-z0-9.-]{2,60}$/.test(body.model) ? body.model : undefined;
+  const effort = EFFORTS.includes(body.effort) ? body.effort : undefined;
+  return { model, effort };
+}
+
+/** A JPEG frame from a request body, or an error response */
+function frameOf(body) {
+  const image = typeof body.image === "string" ? body.image.replace(/^data:image\/\w+;base64,/, "") : "";
+  if (!image || !/^[A-Za-z0-9+/=\s]+$/.test(image.slice(0, 2000))) return { error: fail(400, "no_image") };
+  if (Math.floor((image.length * 3) / 4) > MAX_IMAGE_BYTES) return { error: fail(413, "too_large") };
+  const width = Math.round(Number(body.width)), height = Math.round(Number(body.height));
+  if (!(width > 0 && width <= 4096 && height > 0 && height <= 4096)) return { error: fail(400, "bad_size") };
+  return { image, width, height };
+}
+
+const cleanSteps = (list) => (Array.isArray(list) ? list : []).slice(0, 8).filter((x) => x && typeof x.text === "string")
+  .map((x) => ({ text: x.text.slice(0, 160), done_when: typeof x.done_when === "string" ? x.done_when.slice(0, 160) : "" }));
+
+/** POST /api/turn: Claude live, one turn */
+async function turn(request, env, deps) {
+  if (!env.ANTHROPIC_API_KEY && !deps.claude) return fail(503, "no_claude", { message: "ANTHROPIC_API_KEY is not set on the server." });
+  const { body, error } = await readJson(request, Math.ceil(MAX_IMAGE_BYTES * 1.4) + 32 * 1024);
+  if (error) return fail(error === "too_large" ? 413 : 400, error);
+  const f = frameOf(body);
+  if (f.error) return f.error;
+  const steps = cleanSteps(body.steps);
+  const history = (Array.isArray(body.history) ? body.history : []).slice(-8)
+    .filter((h) => h && typeof h.text === "string").map((h) => ({ who: h.who === "user" ? "user" : "you", text: h.text.slice(0, 400) }));
+  const lang = typeof body.lang === "string" && LANG_RE.test(body.lang) ? body.lang : "";
+  const req = { ...f, ...claudeChoice(body), said: typeof body.said === "string" ? body.said.slice(0, 500) : "", steps, current: Math.max(0, Math.min(steps.length - 1, Math.round(Number(body.current)) || 0)), history, lang, strict: body.strict === true && !!lang };
+  const t0 = Date.now();
+  try {
+    const out = await (deps.claudeTurn || claudeTurn)(env, req, deps.claude);
+    return json({ ...out, ms: Date.now() - t0 });
+  } catch (err) {
+    return fail(err.status === 429 ? 429 : 502, "turn_failed", { message: String(err?.message || err).slice(0, 300) });
+  }
+}
+
+/** POST /api/check: is the open step done in this frame? */
+async function check(request, env, deps) {
+  if (!env.ANTHROPIC_API_KEY && !deps.claude) return fail(503, "no_claude");
+  const { body, error } = await readJson(request, Math.ceil(MAX_IMAGE_BYTES * 1.4) + 8 * 1024);
+  if (error) return fail(error === "too_large" ? 413 : 400, error);
+  const f = frameOf(body);
+  if (f.error) return f.error;
+  const [step] = cleanSteps([body.step]);
+  if (!step?.done_when) return fail(400, "no_step");
+  try {
+    return json(await (deps.claudeCheck || claudeCheck)(env, { ...f, step, model: claudeChoice(body).model }, deps.claude));
+  } catch (err) {
+    return fail(err.status === 429 ? 429 : 502, "check_failed", { message: String(err?.message || err).slice(0, 300) });
+  }
+}
+
+/** POST /api/say: {text, voice} → spoken MP3 (ElevenLabs) */
+async function say(request, env, deps) {
+  const { body, error } = await readJson(request, 8 * 1024);
+  if (error) return fail(400, error);
+  const text = typeof body.text === "string" ? body.text.trim().slice(0, 600) : "";
+  if (!text) return fail(400, "no_text");
+  try {
+    const res = await elevenSay(env, { text, voice: body.voice }, deps.fetch);
+    return new Response(res.body, { headers: { "content-type": "audio/mpeg", ...SECURITY_HEADERS } });
+  } catch (err) {
+    return fail(err instanceof VoiceError ? err.status : 502, "say_failed", { message: String(err?.message || err).slice(0, 300) });
+  }
+}
+
+/** POST /api/listen?lang=…: a clip of speech (audio/wav) → its words (ElevenLabs) */
+async function listen(request, env, deps) {
+  const type = (request.headers.get("content-type") || "").split(";")[0];
+  if (!/^audio\/(wav|x-wav|webm|mp4|mpeg|ogg)$/.test(type)) return fail(415, "not_audio");
+  const len = Number(request.headers.get("content-length") || 0);
+  if (len > 2 * 1024 * 1024) return fail(413, "too_large");
+  const audio = await request.arrayBuffer();
+  if (!audio.byteLength || audio.byteLength > 2 * 1024 * 1024) return fail(audio.byteLength ? 413 : 400, audio.byteLength ? "too_large" : "no_audio");
+  const lang = new URL(request.url).searchParams.get("lang") || "";
+  try {
+    return json(await elevenListen(env, { audio, type, lang: LANG_RE.test(lang) ? lang : "" }, deps.fetch));
+  } catch (err) {
+    return fail(err instanceof VoiceError ? err.status : 502, "listen_failed", { message: String(err?.message || err).slice(0, 300) });
+  }
+}
+
 /** The Worker, with its outside calls injectable for tests */
 export function makeWorker(deps = {}) {
   const d = { fetch: (...a) => fetch(...a), providers: PROVIDERS, ...deps };
@@ -195,7 +291,7 @@ export function makeWorker(deps = {}) {
         if (env.ASSETS) return env.ASSETS.fetch(request);
         return new Response("Not found", { status: 404 });
       }
-      const route = { "/api/session": "session", "/api/live-token": "token", "/api/ask": "ask" }[url.pathname];
+      const route = { "/api/session": "session", "/api/live-token": "token", "/api/ask": "ask", "/api/turn": "turn", "/api/check": "check", "/api/say": "say", "/api/listen": "listen" }[url.pathname];
       if (!route) return fail(404, "not_found");
       const method = route === "session" ? "GET" : "POST";
       if (request.method !== method) return fail(405, "method_not_allowed", {}, { allow: method });
@@ -208,9 +304,24 @@ export function makeWorker(deps = {}) {
       if (!lim.ok) return fail(429, "rate_limited", { retryAfter: lim.retryAfter }, { "retry-after": String(lim.retryAfter) });
       try {
         if (route === "session") {
-          return json({ ok: true, live: !!env.GEMINI_API_KEY, providers: providersAvailable(env), sessionMs: sessionMinutes(env) * 60000, voices: LIVE_VOICES });
+          return json({
+            ok: true,
+            live: !!env.GEMINI_API_KEY, // Gemini Live
+            claude: !!env.ANTHROPIC_API_KEY, // Claude live
+            elevenlabs: !!env.ELEVENLABS_API_KEY,
+            providers: providersAvailable(env),
+            sessionMs: sessionMinutes(env) * 60000,
+            voices: LIVE_VOICES,
+            elevenVoices: ELEVEN_VOICES.map(([id, name]) => ({ id, name })),
+            claudeModel: env.CLAUDE_MODEL || "claude-sonnet-5-5",
+            claudeEffort: env.CLAUDE_EFFORT || "low",
+          });
         }
         if (route === "token") return await liveToken(request, env, d.fetch);
+        if (route === "turn") return await turn(request, env, d);
+        if (route === "check") return await check(request, env, d);
+        if (route === "say") return await say(request, env, d);
+        if (route === "listen") return await listen(request, env, d);
         return await ask(request, env, d);
       } catch (err) {
         return fail(500, "server_error", { message: String(err?.message || err).slice(0, 200) });

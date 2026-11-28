@@ -17,8 +17,10 @@ It's a web app, so it opens from a link with no App Store. The plan it was built
 iPhone size, and for AR a stand-in WebXR device. The model's side is scripted there; see [Testing](#testing).)*
 
 **What's in it**
-- **Live mode:** voice both ways, 1 frame a second to Gemini Live, marks that stick to the thing as you move, and
-  steps that move on by themselves when it sees you've done them.
+- **Live mode on Claude** (the default): you talk, Claude looks at the camera and answers out loud, draws marks that
+  stick to the thing as you move, and moves on by itself when it sees you've done a step. ElevenLabs is optional and
+  gives it a voice and ears. You choose the Claude model and effort in Settings.
+- **Live mode on Gemini Live** (optional): the same, with voice both ways in real time.
 - **AR mode (Android Chrome):** marks pinned in 3D on the real surface, so they stay put as you walk around.
 - **Snapshot mode:** a fallback using one photo and one answer, from Gemini or Claude.
 - **History:** your past tasks on the phone, each with its picture, plus "do it again".
@@ -76,6 +78,41 @@ Before deploying, **check the model names** in `wrangler.toml` against Google's 
 optional; without it, snapshot mode uses Gemini only.
 
 For `wrangler dev`, copy `.dev.vars.example` to `.dev.vars` and fill it in.
+
+## Running it with Claude (and ElevenLabs)
+
+Put your keys in `.dev.vars` (copy `.dev.vars.example`). For a deployed copy, use `wrangler secret put` instead.
+
+```
+ANTHROPIC_API_KEY=sk-ant-...
+ELEVENLABS_API_KEY=...          # optional: a natural voice, and hearing you on any phone
+ACCESS_CODE=pick-a-code
+GEMINI_API_KEY=                  # optional: Gemini Live as the other engine
+```
+
+Claude has no real-time voice-and-video API, so Claude live mode ([`public/claude-live.js`](public/claude-live.js))
+is built from turns:
+- **Ears:** a voice detector on the mic cuts out what you say, and ElevenLabs speech-to-text turns it into words
+  (`/api/listen`, `scribe_v2`). Without ElevenLabs, the browser's own speech recognition does it.
+- **Brain:** each thing you say goes to Claude with the newest camera frame, the steps and the conversation
+  (`/api/turn`, structured output). Claude answers with what to say and the same actions Gemini Live takes (steps,
+  marks, step done, need a view, caution). Claude saw exactly the frame it points in, so marks land without guessing
+  which frame it meant.
+- **Voice:** ElevenLabs text-to-speech (`/api/say`, `eleven_flash_v2_5`), or the phone's own voice. Talking over it
+  stops it.
+- **Watching:** while a step is open, every 2.5 s Claude is asked whether the step's `done_when` shows in the newest
+  frame (`/api/check`). When it does, Claude says "nice" and points at the next step.
+
+Expect a few seconds from the end of your question to the answer (hearing, Claude, then the voice); it's slower than
+Gemini Live's instant replies.
+
+**Settings → Claude model / Claude effort:**
+- **Model:** the server's default (`CLAUDE_MODEL` in `wrangler.toml`), Opus 5.5, Sonnet 5.5, Haiku 5.5, or any
+  `claude-…` name you type.
+- **Effort:** from low (quickest) to max.
+
+Both apply to live turns and snapshot answers. The "is it done?" check uses the same model at low effort, unless
+`CLAUDE_CHECK_MODEL` is set on the server.
 
 ## How it works
 
@@ -189,6 +226,8 @@ src/providers.js     snapshot: gemini(), claude() (Anthropic SDK, structured out
 src/prompts.js       the live system instruction and tool declarations; the snapshot prompt and schemas
 public/app.js        the state machine: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; error;
                      and the menu, sheets, history, share card and recording wiring
+public/claude-live.js  Claude live: voice detector, ElevenLabs or browser ears, turns, the "is it done?" watch
+src/voice.js         ElevenLabs text-to-speech and speech-to-text
 public/live.js       Gemini Live over WebSocket: setup, audio and frames out, audio, transcripts and tool calls in, resume
 public/mock-live.js  ?mock=live: the same interface, playing a script
 public/camera.js     camera and mic, every-frame callback, frames for the model (with their number and tracker reference)
@@ -250,10 +289,13 @@ These are the end-to-end tests in Chromium at iPhone size, with a fake camera:
 - **History, share card, clip and settings:** the task is kept, with its picture; the 1080 × 1350 card is saved; a
   clip is recorded, loads in a video element and saves; a task is deleted; the settings are kept. A chosen voice and
   language reach the live session's setup, and that's checked in the protocol test.
+- **Claude live:** the server's answers are stood in for. A typed question and a spoken one go through the voice
+  detector, become a WAV and go to `/api/listen`. The steps and marks appear, the ElevenLabs voice is asked for, the
+  "is it done?" check fires, and the card moves on to step 2. The chosen model and effort go with every turn.
 - **The rest:** live failing twice falls back to snapshot mode; snapshot mode (freeze, marks, Next/Back, back to live
   with the marks following); the access code.
 
-Latest run: 7/7 passed, plus 40/40 unit tests. Mark error as a share of the screen width (390 px), over about 50
+Latest run: 8/8 passed, plus 44/44 unit tests. Mark error as a share of the screen width (390 px), over about 50
 samples each:
 
 | mark | how it was placed | median | p90 | max |
@@ -284,7 +326,10 @@ same photos as single frames in a Live session. It runs against a server with re
   token… pass it in an `access_token` query parameter", so the URL and parameter are right. The Worker bundles with
   `wrangler deploy --dry-run`.
 - **Not verified:**
-  - **A real Gemini Live session or a real snapshot answer.** There was no API key here. The message shapes follow
+  - **A real Claude, Gemini or ElevenLabs call.** There were no API keys here. The Claude calls use the Anthropic
+    SDK with structured output. The ElevenLabs calls follow its official SDK (`@elevenlabs/elevenlabs-js`): the
+    `xi-api-key` header, `/v1/text-to-speech/{voice}/stream`, and `/v1/speech-to-text` as a multipart upload with
+    `model_id`. The message shapes follow
     Google's `@google/genai` SDK (3.6.1): `setup`, `realtimeInput.audio` / `video` / `text`, `toolResponse`,
     `sessionResumption`, `auth_tokens` with `bidiGenerateContentSetup`.
   - **AR mode on a real Android phone.** The geometry, hit tests, anchors and camera-image readback are tested

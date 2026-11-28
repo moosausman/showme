@@ -9,9 +9,10 @@ import { normAnswer, normLiveSteps, normMarks } from "./lib/norm.js";
 import { LiveClient } from "./live.js";
 import { MarkLayer } from "./marks.js";
 import { MockLive } from "./mock-live.js";
-import { canListen, hush, Listener, say } from "./speech.js";
+import { canListen, hush, Listener, say, sayAndWait } from "./speech.js";
+import { ClaudeLive } from "./claude-live.js";
 import { Tracker } from "./tracker.js";
-import { effectiveLang, LANGUAGES, loadSettings, saveSettings, VOICES } from "./settings.js";
+import { CLAUDE_MODELS, claudeChoice, EFFORTS, effectiveLang, isModelName, LANGUAGES, loadSettings, saveSettings, VOICES } from "./settings.js";
 import { ago, clearTasks, deleteTask, getTask, listTasks, newTaskId, saveTask } from "./history.js";
 import { renderCard as renderShareCard, shareFile, toBlob } from "./sharecard.js";
 import { canRecord, clipName, Recorder } from "./recorder.js";
@@ -112,7 +113,8 @@ function updateStatus() {
   if (S.phase === "connecting") [text, tone] = ["Connecting…", "busy"];
   else if (S.phase === "reconnecting") [text, tone] = ["Reconnecting…", "busy"];
   else if (S.phase === "live") {
-    if (sound.playing) [text, tone] = ["Talking", "talking"];
+    if (sound.playing || S.saying) [text, tone] = ["Talking", "talking"];
+    else if (S.thinking) [text, tone] = ["Thinking…", "busy"];
     else if (framesPaused()) [text, tone] = ["Paused", ""];
     else [text, tone] = [S.micMuted ? "Mic off" : "Listening", "live"];
   } else if (S.phase === "snapshot") [text, tone] = S.busy ? ["Looking…", "busy"] : ["Snapshot", ""];
@@ -123,7 +125,7 @@ function updateStatus() {
     el.dataset.text = text;
   }
   el.dataset.tone = tone;
-  buddy.setMode(S.busy ? "thinking" : sound.playing || S.mockTalking ? "talking" : S.speaking ? "listening" : "idle");
+  buddy.setMode(S.busy || S.thinking ? "thinking" : sound.playing || S.saying || S.mockTalking ? "talking" : S.speaking ? "listening" : "idle");
 }
 
 let toastTimer = 0;
@@ -360,12 +362,58 @@ async function getToken(handle) {
   return res;
 }
 
+/** Which live engine to use: the one chosen in Settings, or the other one when the server only has that */
+function liveEngine() {
+  const srv = S.server || {};
+  const want = S.settings.engine === "gemini" ? "gemini" : "claude";
+  if (want === "claude" && srv.claude) return "claude";
+  if (want === "gemini" && srv.live) return "gemini";
+  return srv.claude ? "claude" : srv.live ? "gemini" : null;
+}
+
+/** Say something: with ElevenLabs where the server has it (and it's chosen), else with the phone's own voice.
+ *  Resolves when it's been said. */
+async function speakText(text) {
+  if (!text) return;
+  const { lang } = effectiveLang(S.settings);
+  S.saying = true;
+  try {
+    if (S.server?.elevenlabs && S.settings.voiceOut !== "device" && !MOCK) {
+      try {
+        const res = await fetch("/api/say", { method: "POST", headers: { "content-type": "application/json", "x-access-code": code() || S.code || "" }, body: JSON.stringify({ text, voice: S.settings.elVoice }) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await sound.playEncoded(await res.arrayBuffer());
+        return;
+      } catch (err) {
+        console.warn("ElevenLabs voice failed, using the phone's:", err.message);
+      }
+    }
+    await sayAndWait(text, lang);
+  } finally {
+    S.saying = false;
+  }
+}
+const stopSpeaking = () => {
+  sound.flush();
+  hush();
+  S.saying = false;
+};
+
 async function startLive() {
   setMode("live");
   setPhase("connecting");
   banner(null);
-  client = MOCK === "live" ? new MockLive({ scriptUrl: safePath(params.get("script")) || "mock/live-script.json", speak: params.get("speak") !== "0" }) : new LiveClient({ getToken });
+  const engine = MOCK === "live" ? "mock" : liveEngine();
+  S.engine = engine;
+  if (!engine) return fallBack("Live mode needs a Claude or Gemini key on the server. Switched to snapshot mode.");
+  const ears = S.server?.elevenlabs ? "elevenlabs" : "browser";
+  client = engine === "mock"
+    ? new MockLive({ scriptUrl: safePath(params.get("script")) || "mock/live-script.json", speak: params.get("speak") !== "0" })
+    : engine === "claude"
+      ? new ClaudeLive({ api, apiRaw: api, speak: speakText, hush: stopSpeaking, state: () => ({ steps: S.steps, current: S.current, done: S.done }), lang: () => ({ ...effectiveLang(S.settings), ...claudeChoice(S.settings) }), ears })
+      : new LiveClient({ getToken });
   const c = client;
+  c.addEventListener("busy", (e) => client === c && (S.thinking = e.detail.on));
   c.addEventListener("open", (e) => {
     if (client !== c) return;
     setPhase("live");
@@ -442,7 +490,13 @@ async function startLive() {
     }
   }
   if (client !== c) return;
-  if (!MOCK && stream?.getAudioTracks().length) {
+  if (engine === "claude" && ears === "browser") {
+    for (const t of stream?.getAudioTracks() ?? []) {
+      t.stop();
+      stream.removeTrack(t);
+    }
+    if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) toast("This browser can't listen, so type your questions (⋯ → Switch to snapshot), or add an ElevenLabs key on the server.", 6000);
+  } else if (!MOCK && stream?.getAudioTracks().length) {
     sound.onChunk = onMicChunk;
     try {
       await sound.startMic(stream);
@@ -547,7 +601,7 @@ async function ask(question) {
   question = (question || "").trim();
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw) return toast("The camera isn't ready yet.");
-  hush();
+  stopSpeaking();
   S.busy = true;
   app.dataset.busy = "true";
   updateStatus();
@@ -575,7 +629,7 @@ async function ask(question) {
     } else {
       answer = await api("/api/ask", {
         method: "POST",
-        body: JSON.stringify({ image, width: shot.w, height: shot.h, question, history: S.history, ...effectiveLang(S.settings), provider: params.get("provider") || undefined }),
+        body: JSON.stringify({ image, width: shot.w, height: shot.h, question, history: S.history, ...effectiveLang(S.settings), ...claudeChoice(S.settings), provider: params.get("provider") || undefined }),
       });
     }
     showAnswer(answer, question);
@@ -596,7 +650,7 @@ function showAnswer(a, question) {
   if (S.history.length > 4) S.history.shift();
   if (a.say) {
     caption("model", a.say, false);
-    if (S.settings.speak) say(a.say, effectiveLang(S.settings).lang);
+    if (S.settings.speak) speakText(a.say);
   }
   S.caution = a.caution;
   if (a.need_view) {
@@ -739,8 +793,10 @@ async function start(mode) {
     keepAwake(true);
     $("code-row").hidden = true;
     if (!tracker.ready) toast("Tracking didn't load, so marks won't follow the camera.", 4000);
-    const live = mode === "live" && session.live !== false && !(s.micError && !MOCK);
-    if (mode === "live" && !live) toast(session.live === false ? "Live mode isn't set up on this server; using snapshot mode." : "Using snapshot mode.", 4000);
+    S.server = session;
+    const engineOk = MOCK || !!liveEngine();
+    const live = mode === "live" && engineOk && !(s.micError && !MOCK && liveEngine() === "gemini");
+    if (mode === "live" && !live) toast(!engineOk ? "Live mode isn't set up on this server; using snapshot mode." : "Using snapshot mode.", 4000);
     if (live) await startLive();
     else startSnapshot();
   } catch (err) {
@@ -779,6 +835,7 @@ async function startAR() {
   try {
     const [micStream, session] = await Promise.all([MOCK === "live" ? null : openMic(), MOCK ? { live: true } : api("/api/session"), unlocking]);
     stream = micStream;
+    S.server = session;
     S.ar = ar;
     marks.ar = ar;
     marks.gray = () => (ar.camera.width ? grayOf(ar.camera, ar.grabs) : null);
@@ -787,7 +844,7 @@ async function startAR() {
     ar.addEventListener("end", onAREnd);
     $("code-row").hidden = true;
     keepAwake(true);
-    if (session.live === false) {
+    if (!MOCK && !liveEngine()) {
       toast("Live mode isn't set up on this server.", 4000);
       return end();
     }
@@ -975,7 +1032,35 @@ const h = (tag, props = {}, ...kids) => {
   return n;
 };
 
-function settingsSheet() {
+/** Settings: which Claude model, and how hard it thinks */
+function claudeFields(st, select, changed) {
+  const known = CLAUDE_MODELS.some(([v]) => v && v !== "custom" && v === st.claudeModel);
+  const current = !st.claudeModel ? "" : known ? st.claudeModel : "custom";
+  const custom = h("input", {
+    id: "set-model-custom", type: "text", placeholder: "claude-…", value: known ? "" : st.claudeModel, autocapitalize: "off", spellcheck: "false",
+    on: { change: (e) => {
+      const v = e.target.value.trim();
+      if (!v || isModelName(v)) changed({ claudeModel: v }, "The model changes with the next thing you ask.");
+      else toast("That doesn't look like a Claude model name (claude-…).");
+    } },
+  });
+  const customRow = h("span", { class: "custom-model", ...(current === "custom" ? {} : { hidden: true }) }, custom);
+  const def = S.server?.claudeModel ? ` (${S.server.claudeModel}, effort ${S.server.claudeEffort})` : "";
+  return h("div", {},
+    h("label", { class: "field" }, "Claude model",
+      select("set-model", CLAUDE_MODELS.map(([v, l]) => [v, v === "" ? l + def : l]), current, (v) => {
+        customRow.hidden = v !== "custom";
+        if (v === "custom") return custom.focus();
+        changed({ claudeModel: v }, "The model changes with the next thing you ask.");
+      }),
+      customRow),
+    h("label", { class: "field" }, "Claude effort",
+      select("set-effort", EFFORTS, st.claudeEffort, (v) => changed({ claudeEffort: v })),
+      h("small", {}, "How hard Claude thinks before it answers. Higher is more careful but slower; live mode feels best on low. The \u201cis it done?\u201d check always runs on low.")));
+}
+
+async function settingsSheet() {
+  if (!S.server && !MOCK && code()) S.server = await api("/api/session").catch(() => null);
   openSheet("Settings", (body) => {
     const st = S.settings;
     const select = (id, options, value, onChange) =>
@@ -988,7 +1073,15 @@ function settingsSheet() {
     body.append(
       h("label", { class: "field" }, "Language", select("set-lang", LANGUAGES, st.lang, (v) => changed({ lang: v }, "The new language starts with the next session.")),
         h("small", {}, "What showme speaks and listens in. “Same as this phone” follows whatever language you speak.")),
-      h("label", { class: "field" }, "Live voice", select("set-voice", VOICES, st.voice, (v) => changed({ voice: v }, "The new voice starts with the next session."))),
+      h("label", { class: "field" }, "Live mode runs on", select("set-engine", [["claude", "Claude"], ["gemini", "Gemini Live"]], st.engine, (v) => changed({ engine: v }, "This starts with the next session.")),
+        h("small", {}, "Claude answers each thing you say, and checks every few seconds whether you've done the step. Gemini Live talks back instantly, but needs a Gemini key on the server.")),
+      claudeFields(st, select, changed),
+      h("label", { class: "field" }, "Voice (Claude and snapshot answers)",
+        select("set-voiceout", [...(S.server?.elevenlabs ? (S.server.elevenVoices || []).map((v) => [`el:${v.id}`, `ElevenLabs · ${v.name}`]) : []), ["device", "This phone's own voice"]],
+          st.voiceOut === "device" || !S.server?.elevenlabs ? "device" : `el:${st.elVoice}`,
+          (v) => changed(v === "device" ? { voiceOut: "device" } : { voiceOut: "elevenlabs", elVoice: v.slice(3) })),
+        h("small", {}, S.server?.elevenlabs ? "ElevenLabs also hears you in Claude live mode." : S.server ? "Add an ElevenLabs key on the server for a better voice, and for hearing you on any phone." : "Start once to see the voices the server has.")),
+      h("label", { class: "field" }, "Gemini Live voice", select("set-voice", VOICES, st.voice, (v) => changed({ voice: v }, "The new voice starts with the next session."))),
       h("label", { class: "field" }, "Read snapshot answers out loud",
         select("set-speak", [["on", "Yes"], ["off", "No"]], st.speak ? "on" : "off", (v) => changed({ speak: v === "on" }))),
     );
