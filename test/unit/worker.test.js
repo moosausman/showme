@@ -59,6 +59,10 @@ test("other origins, wrong methods and unknown routes are refused", async () => 
   assert.equal((await w.fetch(req("/api/ask", { method: "GET" }), ENV)).status, 405);
   assert.equal((await w.fetch(req("/api/nope", { method: "GET" }), ENV)).status, 404);
   assert.equal((await w.fetch(req("/api/ask", { body: askBody(), headers: { origin: "https://showme.example" } }), ENV)).status, 200);
+  // behind a tunnel: the page is https, the request arrives as http, the host is the same
+  const viaTunnel = new Request("http://showme.example/api/ask", { method: "POST", headers: { "content-type": "application/json", "x-access-code": "secret-code", origin: "https://showme.example" }, body: JSON.stringify(askBody()) });
+  assert.equal((await w.fetch(viaTunnel, ENV)).status, 200);
+  assert.equal((await w.fetch(req("/api/ask", { body: askBody(), headers: { origin: "not a url" } }), ENV)).status, 403);
 });
 
 test("non-API requests go to the static assets", async () => {

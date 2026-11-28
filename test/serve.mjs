@@ -89,7 +89,10 @@ const worker = makeWorker(deps);
 
 const server = createServer(async (req, res) => {
   try {
-    const url = new URL(req.url, `http://${req.headers.host}`);
+    // (behind a tunnel, the address the phone used: its scheme and host, as the tunnel passes them on)
+    const proto = String(req.headers["x-forwarded-proto"] || "http").split(",")[0].trim();
+    const host = String(req.headers["x-forwarded-host"] || req.headers.host).split(",")[0].trim();
+    const url = new URL(req.url, `${proto === "https" ? "https" : "http"}://${host}`);
     let response;
     if (url.pathname.startsWith("/__test/")) response = await serveFile(testDir, url.pathname.slice("/__test".length));
     else {
@@ -101,8 +104,20 @@ const server = createServer(async (req, res) => {
       const request = new Request(url, { method: req.method, headers, body: req.method === "GET" || req.method === "HEAD" ? undefined : body });
       response = await worker.fetch(request, env);
     }
+    const body = Buffer.from(await response.arrayBuffer());
+    // API errors, in this window (with what the API said), so they can be seen and fixed
+    if (url.pathname.startsWith("/api/") && response.status >= 400) {
+      let why = "";
+      try {
+        const j = JSON.parse(body.toString("utf8"));
+        why = [j.error, j.message, j.detail && String(j.detail).replace(/\s+/g, " ").slice(0, 200)].filter(Boolean).join(" · ");
+      } catch {
+        /* not JSON */
+      }
+      console.log(`${new Date().toLocaleTimeString()}  ${req.method} ${url.pathname} → ${response.status}  ${why}`);
+    }
     res.writeHead(response.status, Object.fromEntries(response.headers));
-    res.end(Buffer.from(await response.arrayBuffer()));
+    res.end(body);
   } catch (err) {
     res.writeHead(500, { "content-type": "text/plain" });
     res.end(String(err?.stack || err));

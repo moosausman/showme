@@ -281,6 +281,14 @@ async function listen(request, env, deps) {
   }
 }
 
+const hostOf = (origin) => {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return null;
+  }
+};
+
 /** The Worker, with its outside calls injectable for tests */
 export function makeWorker(deps = {}) {
   const d = { fetch: (...a) => fetch(...a), providers: PROVIDERS, ...deps };
@@ -295,9 +303,10 @@ export function makeWorker(deps = {}) {
       if (!route) return fail(404, "not_found");
       const method = route === "session" ? "GET" : "POST";
       if (request.method !== method) return fail(405, "method_not_allowed", {}, { allow: method });
-      // only from this site (a browser sends Origin on POSTs; none at all is a script, which still needs the code)
+      // only from this site (a browser sends Origin on POSTs; none at all is a script, which still needs the code).
+      // The host is what's compared: behind a tunnel or proxy the page is https while the request arrives as http.
       const origin = request.headers.get("origin");
-      if (origin && origin !== url.origin) return fail(403, "wrong_origin");
+      if (origin && hostOf(origin) !== url.host) return fail(403, "wrong_origin");
       if (!env.ACCESS_CODE) return fail(503, "not_configured", { message: "ACCESS_CODE is not set on the server." });
       if (!sameCode(request.headers.get("x-access-code") || "", env.ACCESS_CODE)) return fail(401, "bad_code");
       const lim = await limited(env, route, clientIp(request));
