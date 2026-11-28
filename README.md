@@ -100,6 +100,23 @@ At the end, a one-line recap: "3 steps, 1 fix". With Gemini Live, the model repo
   time to verdict on real photos and clips. It gates the speed work: at least 90% correct and zero false "done".
   [`test/checks/README.md`](test/checks/README.md) lists exactly what to record.
 
+## Demo mode (`?demo=1`)
+
+For recording the clip. Open `https://…/?code=YOUR_CODE&demo=1` on the phone:
+- no debug anything (even with the overlay on in Settings), no "demo" chip;
+- the best voice: ElevenLabs whenever the server has a key, whatever Settings says;
+- a bigger step card, captions and handwriting, easy to read in a video;
+- recording (● at the top) starts by itself when a task starts, and stops a few seconds after the recap is said; the
+  clip opens ready to share or save, with showme's voice in it.
+
+The flow it's built for: "how do I connect my laptop to the TV?" → it points at HDMI 1 and writes "the wide one" → you
+plug into HDMI 2 → it says exactly what's off, the card turns orange, the arrow points at HDMI 1 again → you plug into
+HDMI 1 → "nice", a green flash and a tick → "press Input" → "All done: 2 steps, 1 fix".
+
+To rehearse it with no keys at all: `?mock=live&demo=1` plays exactly that flow, scripted
+([`public/mock/demo-script.json`](public/mock/demo-script.json)). Tips for the real take: good light on the ports, the
+phone 30–50 cm away and fairly steady, and hold the plug still for a moment once it's in.
+
 ## The screen
 
 - **The camera fills it.** At the top, a slim status line (the engine, whether it's connected and what it's doing,
@@ -409,7 +426,8 @@ public/lib/          pure code shared with the tests (and norm.js with the Worke
 | `?mock=live` / `?mock=1` | the scripted live demo / snapshot with a canned answer (no server calls) |
 | `?mode=snapshot` | start in snapshot mode |
 | `?provider=claude` | snapshot mode asks Claude first |
-| `?debug` | tracker numbers and the last turn's and check's timings on screen |
+| `?debug` | tracker numbers, the last turn's, check's and pointing's timings, and the cost, on screen |
+| `?demo=1` | demo mode: no debug, the best voice, big card and captions, a clip from the task's start to its recap |
 | `?checkms=6000` | Claude live: the backup check timer, in ms (the tests make it quicker) |
 | `?stamp=0` | don't number the frames sent to the model |
 | `?lag=300` | how long after sending a frame the model can first have seen it, in ms (default 300) |

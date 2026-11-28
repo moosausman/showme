@@ -1,0 +1,28 @@
+{
+  "name": "The demo: the wrong port caught, the right port, nice, the recap (scripted; with ?mock=live&demo=1)",
+  "events": [
+    { "at": 600, "type": "user-text", "text": "How do I connect my laptop to the TV?" },
+    { "at": 1500, "type": "tool", "name": "set_steps", "args": { "steps": [
+      { "text": "Plug the HDMI cable into HDMI 1", "done_when": "the HDMI plug is pushed all the way into HDMI 1", "common_mistakes": ["the plug is in HDMI 2, the port next to it"], "action": "plug" },
+      { "text": "Press Input on the TV remote", "done_when": "the TV's input menu is open", "action": "press" }
+    ] } },
+    { "at": 1600, "type": "model-text", "text": "Two steps. First, plug the cable into HDMI 1, right here." },
+    { "at": 1800, "type": "tool", "name": "point_at", "seenAgo": 600, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI 1", "point": { "truth": "hdmi", "or": [560, 430] } }] } },
+    { "at": 1900, "type": "tool", "name": "write", "seenAgo": 600, "args": { "step": 1, "at": { "truth": "hdmi", "or": [560, 430] }, "text": "the wide one" } },
+    { "at": 3200, "type": "turn" },
+    { "at": 6500, "type": "check", "status": "wrong", "what_is_off": "That's HDMI 2. HDMI 1 is the one just to its left.", "confidence": 0.93, "step": 1 },
+    { "at": 11000, "type": "check", "status": "done", "confidence": 0.95, "step": 1 },
+    { "at": 12800, "type": "check", "status": "done", "confidence": 0.95, "step": 1 }
+  ],
+  "replies": {
+    "wrong": [
+      { "at": 300, "type": "tool", "name": "point_at", "seenAgo": 400, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI 1", "point": { "truth": "hdmi", "or": [560, 430] } }] } }
+    ],
+    "next": [
+      { "at": 300, "type": "model-text", "text": "Now press Input on the remote." },
+      { "at": 400, "type": "tool", "name": "point_at", "seenAgo": 500, "args": { "step": 2, "marks": [{ "kind": "circle", "label": "Input", "box": { "truth": "input", "or": [330, 600, 400, 720] } }] } },
+      { "at": 3600, "type": "check", "status": "done", "confidence": 0.96, "step": 2 },
+      { "at": 5400, "type": "check", "status": "done", "confidence": 0.96, "step": 2 }
+    ]
+  }
+}

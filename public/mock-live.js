@@ -70,12 +70,14 @@ export class MockLive extends EventTarget {
       const args = structuredClone(ev.args || {});
       const now = performance.now();
       const seen = this.seenFrame(now - (ev.seenAgo ?? 900));
-      if (args.marks && seen) {
+      if (args.marks) {
         for (const m of args.marks) {
           for (const key of ["point", "box"]) {
             if (m[key] && typeof m[key] === "object" && !Array.isArray(m[key]) && m[key].truth) {
-              const t = seen.truth?.[m[key].truth];
+              const t = seen?.truth?.[m[key].truth];
+              // (no truth to go by, on a real camera: the fixed spot given with it, if there is one)
               if (t) m[key] = key === "point" ? t.point : t.box;
+              else if (m[key].or) m[key] = m[key].or;
               else delete m[key];
             }
           }
@@ -85,7 +87,7 @@ export class MockLive extends EventTarget {
       const truthPoint = (q) => {
         const t = seen?.truth?.[q.truth];
         const p = t?.point || (t?.box ? [(t.box[0] + t.box[2]) / 2, (t.box[1] + t.box[3]) / 2] : null);
-        return p ? [p[0] + (q.dy || 0), p[1] + (q.dx || 0)] : null;
+        return p ? [p[0] + (q.dy || 0), p[1] + (q.dx || 0)] : q.or || null;
       };
       if (args.at?.truth) args.at = truthPoint(args.at) || [500, 500];
       for (const sh of args.shapes || []) sh.points = (sh.points || []).map((q) => (q?.truth ? truthPoint(q) || [500, 500] : q));

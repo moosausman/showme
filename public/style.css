@@ -483,3 +483,14 @@ html.ar, html.ar body, html.ar #app { background: transparent !important; }
   .a-ring, .eye svg, .eye .iris { animation: none; }
   .flash.on { animation-duration: 1ms; }
 }
+
+/* ---------------------------------------------------------------- ?demo=1: big enough to read in a clip */
+#app[data-demo] .step-text { font-size: 27px; line-height: 1.2; }
+#app[data-demo] .step-count { font-size: 15px; }
+#app[data-demo] .step-when { font-size: 15.5px; }
+#app[data-demo] .step-note { font-size: 18px; }
+#app[data-demo] .cap.model { font-size: 24px; line-height: 1.28; max-width: min(94vw, 620px); }
+#app[data-demo] .cap.user { font-size: 17px; }
+#app[data-demo] .pill.hand { font-size: 26px; }
+#app[data-demo] .pill.hand.note { font-size: 27px; }
+#app[data-demo] .debug { display: none !important; }

@@ -26,7 +26,10 @@ import { isSmall } from "./lib/pointing.js";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const MOCK = params.get("mock"); // "1" (snapshot answers) or "live" (a scripted live session)
-const DEBUG = params.has("debug") || (!params.has("demo") && loadSettings().debug);
+// ?demo=1: the demo (for the clip): no debug anything, the best voice, a big card and captions, and a clip recorded
+// from the task's start to its recap
+const DEMO = params.has("demo");
+const DEBUG = !DEMO && (params.has("debug") || loadSettings().debug);
 const LAG_MS = Number(params.get("lag")) || 300; // a frame is only "seen" this long after it's sent
 const FRAME_MS = 1000; // one frame a second to the model (its limit)
 const IDLE_PAUSE_MS = 20000; // nothing happening this long: stop sending frames and checking
@@ -609,6 +612,8 @@ function finishTask() {
   renderCard();
   if (S.engine === "gemini") client?.sendText(`[phone] done: That was the last step. Say a short "well done" and nothing else.`);
   else tell(`All done: ${S.recap}.`);
+  // (the demo's clip ends a moment after the recap's been said)
+  if (DEMO && recorder.recording) setTimeout(() => recorder.recording && stopRecording(), 3500);
 }
 
 /** The tracker lost a mark: find it again (with the pointing model when there is one, else ask the live model) */
@@ -716,7 +721,7 @@ function liveEngine() {
 /** Say something: with ElevenLabs where the server has it (and it's chosen), else with the phone's own voice.
  *  Resolves when it's been said. */
 /** Whether showme speaks with ElevenLabs (the server has a key, and it's chosen) */
-const usesEleven = () => !!S.server?.elevenlabs && S.settings.voiceOut !== "device" && !MOCK;
+const usesEleven = () => !!S.server?.elevenlabs && (S.settings.voiceOut !== "device" || DEMO) && !MOCK;
 
 /** ElevenLabs speech as raw PCM, each piece played as it arrives; resolves with the bytes once all have arrived */
 async function streamSpeech(text) {
@@ -811,7 +816,7 @@ async function startLive() {
   if (!engine) return fallBack("Live mode needs a Claude or Gemini key on the server. Switched to snapshot mode.");
   const ears = S.server?.elevenlabs ? "elevenlabs" : "browser";
   client = engine === "mock"
-    ? new MockLive({ scriptUrl: safePath(params.get("script")) || (/^[a-z_]+$/.test(params.get("scenario") || "") ? `mock/scenario-${params.get("scenario")}.json` : "mock/live-script.json"), speak: params.get("speak") !== "0" })
+    ? new MockLive({ scriptUrl: safePath(params.get("script")) || (/^[a-z_]+$/.test(params.get("scenario") || "") ? `mock/scenario-${params.get("scenario")}.json` : DEMO ? "mock/demo-script.json" : "mock/live-script.json"), speak: params.get("speak") !== "0" })
     : engine === "claude"
       ? new ClaudeLive({
           api, apiRaw: api, stream: apiStream, speak: speakText, hush: stopSpeaking, playing: () => sound.playing,
@@ -1588,6 +1593,8 @@ function startTask({ mode, question, steps, say: said = "", shot = null }) {
     shot,
     costFrom: meter.dollars,
   };
+  // (the demo: a clip of the whole task)
+  if (DEMO && S.mode === "live" && canRecord() && !recorder.recording) startRecording();
   keepTask();
 }
 
@@ -2139,7 +2146,12 @@ function showIntro() {
   sound.muted = !S.settings.sounds;
   // the first time: three quick cards, and what the browser's about to ask
   if (!MOCK && !params.has("demo") && !introSeen()) showIntro();
-  $("status").dataset.demo = MOCK ? "true" : "";
+  $("status").dataset.demo = MOCK && !DEMO ? "true" : "";
+  if (DEMO) {
+    app.dataset.demo = "true";
+    // (the demo shows the card and captions whatever the settings say)
+    $("captions").hidden = false;
+  }
   setMode(S.mode);
   setPhase("idle");
   if (MOCK) $("btn-start").textContent = MOCK === "live" ? "Start the live demo" : "Start the snapshot demo";

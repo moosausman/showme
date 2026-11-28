@@ -866,6 +866,40 @@ await test("battery and limits: frames and tracking rest when nothing's happenin
   await lim.context.close();
 });
 
+await test("demo: ?demo=1: no debug, a big card and captions, a clip from the task's start to its recap; wrong port caught → right port → nice → recap", async () => {
+  const { context, page } = await phone();
+  // (even with the debug overlay turned on in settings, the demo hides it)
+  await context.addInitScript(() => localStorage.setItem("showme:settings", JSON.stringify({ debug: true })));
+  await page.goto(`${BASE}/?mock=live&demo=1&speak=0`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  check(await page.isHidden("#debug") && (await page.getAttribute("#status", "data-demo")) === "" && (await page.getAttribute("#app", "data-demo")) === "true", "debug UI or the demo chip is showing");
+  // the task starts: recording starts with it
+  await page.waitForFunction(() => document.getElementById("btn-rec").getAttribute("aria-pressed") === "true", null, { timeout: 6000 });
+  await page.waitForFunction(() => window.__showme.marks.marks.some((m) => m.kind === "note" && m.drawn), null, { timeout: 8000 });
+  await shot(page, "demo-1-pointing");
+  const big = await page.evaluate(() => ({ step: parseFloat(getComputedStyle(document.getElementById("step-text")).fontSize), cap: parseFloat(getComputedStyle(document.getElementById("cap-model")).fontSize) }));
+  check(big.step >= 26 && big.cap >= 23, `the card or captions aren't big: ${JSON.stringify(big)}`);
+  // the wrong port: caught, said, orange, pointed again
+  await page.waitForFunction(() => document.getElementById("card").classList.contains("wrong"), null, { timeout: 9000 });
+  await page.waitForTimeout(700);
+  check(/HDMI 2/.test(await page.textContent("#step-note")) && /HDMI 2/.test(await page.textContent("#cap-model")), "what's off wasn't said and shown");
+  await shot(page, "demo-2-wrong");
+  // the right port: nice, the next step; then all done with the recap
+  await page.waitForFunction(() => document.getElementById("step-count").textContent === "Step 2 of 2", null, { timeout: 9000 });
+  check(!(await page.evaluate(() => document.getElementById("card").classList.contains("wrong"))), "still orange after the fix");
+  await page.waitForFunction(() => document.getElementById("step-count").textContent === "All done", null, { timeout: 9000 });
+  check((await page.textContent("#step-text")) === "2 steps, 1 fix", `recap: ${await page.textContent("#step-text")}`);
+  await page.waitForTimeout(300);
+  await shot(page, "demo-3-recap");
+  // the clip stops a moment after the recap, and is offered to share
+  await page.waitForFunction(() => document.getElementById("sheet-title")?.textContent === "Your clip" && !document.getElementById("sheet").hidden, null, { timeout: 8000 });
+  const clip = await page.evaluate(() => ({ size: window.__showme.lastClip?.blob?.size || 0, ms: window.__showme.lastClip?.ms || 0 }));
+  check(clip.size > 10000 && clip.ms > 8000, `the clip: ${JSON.stringify(clip)}`);
+  await shot(page, "demo-4-clip");
+  await context.close();
+});
+
 await test("checks: 'done' waits for a second unsure done, then moves on and recaps", async () => {
   const { context, page, seen, last, texts } = await scenario("done", (x) => x.count === "All done", 20000);
   const firstStep2 = seen.findIndex((x) => x.count === "Step 2 of 2");
