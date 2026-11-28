@@ -1,0 +1,179 @@
+// Cleaning what a model says it wants drawn. Shared by the Worker (snapshot answers from Gemini or Claude) and the
+// phone (live tool calls), so both end up with the same shape:
+//
+//   mark  = { kind: "arrow" | "circle" | "box", x, y, w, h, label }   x, y = the target's centre, 0–1 of the frame
+//   step  = { text, done_when, marks: [mark] }
+//   answer = { say, caution, need_view, steps: [step] }
+//
+// Coordinate conventions coming in:
+//   "gemini": point [y, x], box [ymin, xmin, ymax, xmax], normalised 0–1000 (Gemini's own convention)
+//   "pixels": point [x, y], box [x0, y0, x1, y1], in pixels of an image `size.width` × `size.height` (Claude)
+
+export const LIMITS = {
+  steps: 6, // snapshot answers
+  liveSteps: 8, // a live procedure
+  marks: 3,
+  label: 24,
+  labelWords: 3,
+  text: 140,
+  doneWhen: 140,
+  say: 600,
+  caution: 220,
+  needView: 140,
+};
+export const KINDS = ["arrow", "circle", "box"];
+
+const clamp01 = (n) => Math.min(1, Math.max(0, n));
+const num = (v) => {
+  if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+  if (typeof v === "string" && v.trim() !== "") return Number.isFinite(+v) ? +v : NaN;
+  return NaN;
+};
+
+/** A string with its whitespace collapsed, at most `max` characters (cut at a word, with an ellipsis) */
+export function cleanText(s, max) {
+  if (typeof s !== "string") return "";
+  s = s.replace(/\s+/g, " ").trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max - 1);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > max * 0.5 ? cut.slice(0, sp) : cut).replace(/[\s,.;:–-]+$/, "") + "…";
+}
+
+/** A label for a pill: at most three words and 24 characters, no trailing punctuation */
+export function cleanLabel(s) {
+  if (typeof s !== "string") return "";
+  const words = s.replace(/\s+/g, " ").trim().split(" ").filter(Boolean).slice(0, LIMITS.labelWords);
+  let out = words.join(" ").replace(/[.,;:!?]+$/, "");
+  if (out.length > LIMITS.label) out = out.slice(0, LIMITS.label).trimEnd();
+  return out;
+}
+
+/** Numbers from an array, or from an object with the named keys */
+function pick(v, keys) {
+  if (Array.isArray(v)) return v.map(num);
+  if (v && typeof v === "object") return keys.map((k) => num(v[k]));
+  return [];
+}
+
+/** A point as [x, y] in 0–1, or null */
+function readPoint(p, conv, size) {
+  if (conv === "gemini") {
+    const [y, x] = pick(p, ["y", "x"]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return [clamp01(x / 1000), clamp01(y / 1000)];
+  }
+  const [x, y] = pick(p, ["x", "y"]);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !size?.width || !size?.height) return null;
+  return [clamp01(x / size.width), clamp01(y / size.height)];
+}
+
+/** A box as [x0, y0, x1, y1] in 0–1 (sorted), or null */
+function readBox(b, conv, size) {
+  let x0, y0, x1, y1;
+  if (conv === "gemini") {
+    const v = pick(b, ["ymin", "xmin", "ymax", "xmax"]);
+    [y0, x0, y1, x1] = v.map((n) => n / 1000);
+  } else {
+    if (!size?.width || !size?.height) return null;
+    const v = pick(b, ["x0", "y0", "x1", "y1"]);
+    [x0, y0, x1, y1] = [v[0] / size.width, v[1] / size.height, v[2] / size.width, v[3] / size.height];
+  }
+  if (![x0, y0, x1, y1].every(Number.isFinite)) return null;
+  [x0, x1] = [clamp01(Math.min(x0, x1)), clamp01(Math.max(x0, x1))];
+  [y0, y1] = [clamp01(Math.min(y0, y1)), clamp01(Math.max(y0, y1))];
+  return [x0, y0, x1, y1];
+}
+
+/** One mark, cleaned; null when it has nowhere to go */
+export function normMark(m, conv = "gemini", size = null) {
+  if (!m || typeof m !== "object") return null;
+  const point = m.point != null ? readPoint(m.point, conv, size) : null;
+  const box = m.box != null ? readBox(m.box, conv, size) : null;
+  if (!point && !box) return null;
+  let kind = typeof m.kind === "string" ? m.kind.toLowerCase().trim() : "";
+  if (kind === "rect" || kind === "rectangle" || kind === "square") kind = "box";
+  if (kind === "ellipse" || kind === "oval" || kind === "ring") kind = "circle";
+  if (kind === "pointer" || kind === "point") kind = "arrow";
+  if (!KINDS.includes(kind)) kind = box ? "circle" : "arrow";
+  let x, y, w = 0, h = 0;
+  if (box) {
+    x = (box[0] + box[2]) / 2;
+    y = (box[1] + box[3]) / 2;
+    w = box[2] - box[0];
+    h = box[3] - box[1];
+  } else {
+    [x, y] = point;
+  }
+  if (kind !== "arrow") {
+    // a circle or box needs a size; a point alone gets a small one
+    if (w < 0.01) w = 0.07;
+    if (h < 0.01) h = 0.07;
+  } else if (!box) {
+    w = 0;
+    h = 0;
+  }
+  const r = (n) => Math.round(n * 10000) / 10000;
+  return { kind, x: r(x), y: r(y), w: r(w), h: r(h), label: cleanLabel(m.label) };
+}
+
+/** Up to three marks */
+export function normMarks(list, conv, size) {
+  if (!Array.isArray(list)) return [];
+  return list.map((m) => normMark(m, conv, size)).filter(Boolean).slice(0, LIMITS.marks);
+}
+
+/** Steps for a live procedure (set_steps): text and done_when, no marks */
+export function normLiveSteps(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((s) => (typeof s === "string" ? { text: s } : s))
+    .filter((s) => s && typeof s === "object")
+    .map((s) => ({ text: cleanText(s.text, LIMITS.text), done_when: cleanText(s.done_when ?? s.doneWhen, LIMITS.doneWhen) }))
+    .filter((s) => s.text)
+    .slice(0, LIMITS.liveSteps);
+}
+
+/** A whole snapshot answer, cleaned and clamped */
+export function normAnswer(raw, conv = "gemini", size = null) {
+  const o = raw && typeof raw === "object" ? raw : {};
+  const steps = (Array.isArray(o.steps) ? o.steps : [])
+    .filter((s) => s && typeof s === "object")
+    .map((s) => ({
+      text: cleanText(s.text, LIMITS.text),
+      done_when: cleanText(s.done_when ?? s.doneWhen, LIMITS.doneWhen),
+      marks: normMarks(s.marks, conv, size),
+    }))
+    .filter((s) => s.text)
+    .slice(0, LIMITS.steps);
+  const nullable = (v, max) => {
+    const t = cleanText(v, max);
+    return t ? t : null;
+  };
+  return {
+    say: cleanText(o.say, LIMITS.say),
+    caution: nullable(o.caution, LIMITS.caution),
+    need_view: nullable(o.need_view ?? o.needView, LIMITS.needView),
+    steps,
+  };
+}
+
+/** The first JSON object in a model's text (it may be fenced, or have words around it) */
+export function parseLooseJson(text) {
+  if (typeof text !== "string") return null;
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const body = fenced ? fenced[1] : text;
+  try {
+    return JSON.parse(body);
+  } catch {
+    /* look for the outermost braces */
+  }
+  const a = body.indexOf("{");
+  const b = body.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  try {
+    return JSON.parse(body.slice(a, b + 1));
+  } catch {
+    return null;
+  }
+}

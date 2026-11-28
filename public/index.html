@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>showme</title>
+  <meta name="description" content="Point your camera at anything and ask out loud. It talks back and draws on the live video.">
+  <meta name="theme-color" content="#0b0d10">
+  <meta name="color-scheme" content="dark">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="showme">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app" data-phase="idle" data-mode="live">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="frozen" hidden></canvas>
+    <svg id="overlay" aria-hidden="true"></svg>
+    <div id="labels" aria-hidden="true"></div>
+
+    <header id="top">
+      <div id="status" class="status" role="status" aria-live="polite">
+        <span class="status-dot"></span><span id="status-text">Ready</span>
+      </div>
+      <div class="top-actions">
+        <button id="btn-mode" class="chip" type="button" title="Switch between live and snapshot">Snapshot</button>
+        <button id="btn-mic" class="round" type="button" aria-label="Mute the mic" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/><path class="slash" d="M4 4l16 16" /></svg>
+        </button>
+        <button id="btn-end" class="round" type="button" aria-label="End">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="banner" class="banner" role="alert" hidden>
+      <span class="banner-icon" aria-hidden="true"></span>
+      <span id="banner-text"></span>
+    </div>
+
+    <div id="captions" aria-live="polite">
+      <p id="cap-user" class="cap user"></p>
+      <p id="cap-model" class="cap model"></p>
+    </div>
+
+    <section id="card" class="card" hidden aria-live="polite">
+      <div class="card-top">
+        <span id="step-count" class="step-count"></span>
+        <div id="dots" class="dots" aria-hidden="true"></div>
+        <span id="caution-chip" class="caution-chip" hidden>Careful</span>
+      </div>
+      <p id="step-text" class="step-text"></p>
+      <p id="step-when" class="step-when" hidden></p>
+      <div class="card-actions">
+        <button id="btn-back" class="btn ghost" type="button">Back</button>
+        <button id="btn-live" class="btn ghost" type="button" hidden>Live view</button>
+        <button id="btn-next" class="btn" type="button">Next</button>
+      </div>
+      <div class="check" aria-hidden="true"><svg viewBox="0 0 52 52"><path d="M14 27l8 8 16-17"/></svg></div>
+    </section>
+
+    <form id="askbar" class="askbar" hidden autocomplete="off">
+      <button id="btn-hold" class="round big" type="button" aria-label="Hold to talk">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+      </button>
+      <input id="ask-input" type="text" enterkeyhint="send" placeholder="Ask about what you see…" aria-label="Your question" maxlength="400">
+      <button id="btn-send" class="round big accent" type="submit" aria-label="Ask">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2-6-8-2Z"/></svg>
+      </button>
+    </form>
+
+    <section id="start" class="start">
+      <div class="start-inner">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="-12 -4 24 22"><path d="M0 0L5.6 15L0 12.4L-5.6 15Z"/></svg>
+        </div>
+        <h1>showme</h1>
+        <p class="tagline">Point your camera at anything and ask out loud. It answers, draws on what you see, and moves on when you've done each step.</p>
+        <label id="code-row" class="code-row" hidden>
+          <span>Access code</span>
+          <input id="code-input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="from the link you were sent">
+        </label>
+        <button id="btn-start" class="btn start-btn" type="button">Start</button>
+        <p id="start-error" class="start-error" role="alert" hidden></p>
+        <p class="start-mode">
+          <button id="btn-start-snapshot" class="link" type="button">Or use snapshot mode</button>
+        </p>
+        <p class="fine">Uses your camera and microphone. While a session is on, video and audio go to Google's Gemini; in snapshot mode, the photo goes to Gemini or Claude. Nothing is kept by showme.</p>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+    <pre id="debug" class="debug" hidden></pre>
+  </main>
+  <script src="vendor/jsfeat.min.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

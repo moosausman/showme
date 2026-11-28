@@ -1,0 +1,30 @@
+name = "showme"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+
+# Files in public/ are served directly; any other request (the /api routes) runs the Worker.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+[vars]
+# Model names change often, the Live ones especially: check the Gemini Live API docs before deploying.
+GEMINI_LIVE_MODEL = "gemini-3.1-flash-live-preview"
+GEMINI_MODEL = "gemini-3.7-flash"
+CLAUDE_MODEL = "claude-sonnet-5-5"
+DEFAULT_PROVIDER = "gemini"
+LIVE_VOICE = "Puck"
+LIVE_SESSION_MINUTES = "5"
+
+# Secrets (never in this file):
+#   wrangler secret put GEMINI_API_KEY
+#   wrangler secret put ANTHROPIC_API_KEY
+#   wrangler secret put ACCESS_CODE
+# For `wrangler dev`, put them in .dev.vars instead (see .dev.vars.example).
+
+# Optional: a hard rate limit shared by every isolate (the Worker also keeps a per-isolate one).
+# [[ratelimits]]
+# name = "RATE_LIMITER"
+# namespace_id = "1001"
+# simple = { limit = 30, period = 60 }

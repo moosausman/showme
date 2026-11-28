@@ -1,0 +1,22 @@
+{
+  "say": "That's an HDMI port on the side of the laptop. Plug the cable in there, then set the TV's input to HDMI.",
+  "caution": "",
+  "need_view": "",
+  "steps": [
+    {
+      "text": "Plug the HDMI cable into this port",
+      "done_when": "the plug is fully inside the HDMI port",
+      "marks": [{ "kind": "arrow", "label": "HDMI port", "point": [560, 430], "box": [] }]
+    },
+    {
+      "text": "Press Input on the TV remote and pick HDMI 1",
+      "done_when": "the TV shows the laptop's screen",
+      "marks": [{ "kind": "circle", "label": "Input", "point": [], "box": [300, 640, 420, 760] }]
+    },
+    {
+      "text": "Check the TV shows your laptop's screen",
+      "done_when": "the laptop's desktop is on the TV",
+      "marks": [{ "kind": "box", "label": "TV screen", "point": [], "box": [120, 180, 520, 820] }]
+    }
+  ]
+}

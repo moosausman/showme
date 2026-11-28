@@ -1,0 +1,4 @@
+# Copy to .dev.vars for `wrangler dev` (never commit .dev.vars)
+GEMINI_API_KEY=
+ANTHROPIC_API_KEY=
+ACCESS_CODE=pick-a-code

@@ -1,0 +1,26 @@
+{
+  "name": "showme",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Point your phone camera at anything, ask out loud, and it talks back and draws on the live video.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "serve": "node test/serve.mjs",
+    "deploy": "wrangler deploy",
+    "test": "node --test \"test/unit/*.test.js\"",
+    "video": "node test/make-video.mjs",
+    "test:e2e": "node test/e2e.mjs",
+    "icons": "node test/make-icons.mjs",
+    "eval": "node test/eval-pointing.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.169.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

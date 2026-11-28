@@ -1,0 +1,220 @@
+// showme's Worker. Files in public/ are served directly by the assets binding; everything else comes here.
+//
+//   GET  /api/session      is this access code good, and what's available (live? which snapshot providers?)
+//   POST /api/live-token   a short-lived Gemini Live token, with the session's setup locked into it
+//   POST /api/ask          snapshot mode: a photo and a question → steps and marks
+//
+// The API keys never leave the Worker. Every /api route needs the access code (X-Access-Code) and is rate limited.
+import { liveSetup } from "./prompts.js";
+import { PROVIDERS, ProviderError } from "./providers.js";
+
+const MAX_IMAGE_BYTES = 1.5 * 1024 * 1024;
+const LIMITS = {
+  ask: { max: 30, windowMs: 10 * 60 * 1000 },
+  token: { max: 12, windowMs: 10 * 60 * 1000 },
+  session: { max: 60, windowMs: 10 * 60 * 1000 },
+};
+
+const SECURITY_HEADERS = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+};
+
+function json(data, status = 200, extra = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...SECURITY_HEADERS, ...extra },
+  });
+}
+const fail = (status, error, extra = {}, headers = {}) => json({ error, ...extra }, status, headers);
+
+/** Equal strings, compared in time that doesn't depend on where they differ */
+export function sameCode(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const enc = new TextEncoder();
+  const x = enc.encode(a), y = enc.encode(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+// A sliding window per route and client, kept in this isolate. Best effort: Cloudflare may run several isolates, so
+// for a hard limit bind a Rate Limiting namespace as RATE_LIMITER (see wrangler.toml) and it's used as well.
+const hits = new Map();
+export function allow(key, { max, windowMs }, now = Date.now()) {
+  const list = (hits.get(key) || []).filter((t) => now - t < windowMs);
+  if (list.length >= max) {
+    hits.set(key, list);
+    return { ok: false, retryAfter: Math.ceil((windowMs - (now - list[0])) / 1000) };
+  }
+  list.push(now);
+  hits.set(key, list);
+  if (hits.size > 5000) hits.delete(hits.keys().next().value);
+  return { ok: true };
+}
+export function resetLimits() {
+  hits.clear();
+}
+
+async function limited(env, route, ip) {
+  const local = allow(`${route}:${ip}`, LIMITS[route]);
+  if (!local.ok) return local;
+  if (env.RATE_LIMITER?.limit) {
+    try {
+      const { success } = await env.RATE_LIMITER.limit({ key: `${route}:${ip}` });
+      if (!success) return { ok: false, retryAfter: 60 };
+    } catch {
+      /* the binding is optional */
+    }
+  }
+  return { ok: true };
+}
+
+const clientIp = (request) =>
+  request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
+
+async function readJson(request, maxBytes) {
+  const len = Number(request.headers.get("content-length") || 0);
+  if (len > maxBytes) return { error: "too_large" };
+  const text = await request.text();
+  if (text.length > maxBytes) return { error: "too_large" };
+  try {
+    return { body: JSON.parse(text || "{}") };
+  } catch {
+    return { error: "bad_json" };
+  }
+}
+
+const liveModel = (env) => env.GEMINI_LIVE_MODEL || "gemini-3.1-flash-live-preview";
+const sessionMinutes = (env) => Math.min(15, Math.max(1, Number(env.LIVE_SESSION_MINUTES) || 5));
+
+function providersAvailable(env) {
+  const out = [];
+  if (env.GEMINI_API_KEY) out.push("gemini");
+  if (env.ANTHROPIC_API_KEY) out.push("claude");
+  return out;
+}
+
+/** POST /api/live-token: mint a one-use token for a Live session whose whole setup is locked into it */
+async function liveToken(request, env, fetchImpl) {
+  if (!env.GEMINI_API_KEY) return fail(503, "live_unavailable", { message: "GEMINI_API_KEY is not set" });
+  const { body, error } = await readJson(request, 8 * 1024);
+  if (error) return fail(400, error);
+  const handle = typeof body.handle === "string" && /^[\w\-.:/+=]{1,512}$/.test(body.handle) ? body.handle : undefined;
+  const lang = typeof body.lang === "string" && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(body.lang) ? body.lang : undefined;
+  const model = liveModel(env);
+  const setup = liveSetup({ model, voice: env.LIVE_VOICE, handle, lang });
+  const now = Date.now();
+  const minutes = sessionMinutes(env);
+  const tokenBody = {
+    uses: 1,
+    // the token (and so the session) ends a little after the phone's own session cap
+    expireTime: new Date(now + (minutes + 5) * 60 * 1000).toISOString(),
+    // a session has to start within a minute of minting
+    newSessionExpireTime: new Date(now + 60 * 1000).toISOString(),
+    // everything is locked: a leaked token can only run this app's session
+    bidiGenerateContentSetup: setup,
+  };
+  let res;
+  try {
+    res = await fetchImpl("https://generativelanguage.googleapis.com/v1alpha/auth_tokens", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+      body: JSON.stringify(tokenBody),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err) {
+    return fail(502, "token_failed", { message: `Couldn't reach Gemini: ${err?.message || err}` });
+  }
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => "")).slice(0, 300);
+    return fail(502, "token_failed", { message: `Gemini answered ${res.status}`, detail });
+  }
+  const data = await res.json();
+  if (!data?.name) return fail(502, "token_failed", { message: "Gemini returned no token" });
+  return json({
+    token: data.name,
+    wsUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained",
+    model,
+    setup,
+    sessionMs: minutes * 60 * 1000,
+    expiresAt: tokenBody.expireTime,
+  });
+}
+
+/** POST /api/ask: one photo and a question → a normalised answer */
+async function ask(request, env, deps) {
+  const { body, error } = await readJson(request, Math.ceil(MAX_IMAGE_BYTES * 1.4) + 32 * 1024);
+  if (error === "too_large") return fail(413, "too_large", { message: "The photo is too big (1.5 MB at most)." });
+  if (error) return fail(400, error);
+  const image = typeof body.image === "string" ? body.image.replace(/^data:image\/\w+;base64,/, "") : "";
+  if (!image || !/^[A-Za-z0-9+/=\s]+$/.test(image.slice(0, 2000))) return fail(400, "no_image");
+  if (Math.floor((image.length * 3) / 4) > MAX_IMAGE_BYTES) return fail(413, "too_large", { message: "The photo is too big (1.5 MB at most)." });
+  const width = Math.round(Number(body.width));
+  const height = Math.round(Number(body.height));
+  if (!(width > 0 && width <= 4096 && height > 0 && height <= 4096)) return fail(400, "bad_size");
+  const question = typeof body.question === "string" ? body.question.slice(0, 500) : "";
+  const history = Array.isArray(body.history)
+    ? body.history
+        .slice(-4)
+        .filter((h) => h && typeof h.q === "string" && typeof h.a === "string")
+        .map((h) => ({ q: h.q.slice(0, 300), a: h.a.slice(0, 600) }))
+    : [];
+  const lang = typeof body.lang === "string" && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(body.lang) ? body.lang : "";
+  const available = providersAvailable(env);
+  if (!available.length) return fail(503, "no_provider", { message: "No model API key is set on the server." });
+  const wanted = body.provider === "claude" || body.provider === "gemini" ? body.provider : env.DEFAULT_PROVIDER || "gemini";
+  const order = [wanted, wanted === "gemini" ? "claude" : "gemini"].filter((p) => available.includes(p));
+  const req = { image, width, height, question, history, lang };
+  const errors = [];
+  for (const name of order) {
+    const t0 = Date.now();
+    try {
+      const answer = await deps.providers[name](env, req);
+      return json({ ...answer, provider: name, ms: Date.now() - t0, ...(errors.length ? { fellBackFrom: errors[0].provider } : {}) });
+    } catch (err) {
+      const e = err instanceof ProviderError ? err : new ProviderError(name, String(err?.message || err));
+      errors.push({ provider: e.provider, message: e.message, status: e.status });
+      // on an error, try the other provider once
+    }
+  }
+  const status = errors.every((e) => e.status === 429) ? 429 : 502;
+  return fail(status, "ask_failed", { message: errors.map((e) => `${e.provider}: ${e.message}`).join(" · ") });
+}
+
+/** The Worker, with its outside calls injectable for tests */
+export function makeWorker(deps = {}) {
+  const d = { fetch: (...a) => fetch(...a), providers: PROVIDERS, ...deps };
+  return {
+    async fetch(request, env) {
+      const url = new URL(request.url);
+      if (!url.pathname.startsWith("/api/")) {
+        if (env.ASSETS) return env.ASSETS.fetch(request);
+        return new Response("Not found", { status: 404 });
+      }
+      const route = { "/api/session": "session", "/api/live-token": "token", "/api/ask": "ask" }[url.pathname];
+      if (!route) return fail(404, "not_found");
+      const method = route === "session" ? "GET" : "POST";
+      if (request.method !== method) return fail(405, "method_not_allowed", {}, { allow: method });
+      // only from this site (a browser sends Origin on POSTs; none at all is a script, which still needs the code)
+      const origin = request.headers.get("origin");
+      if (origin && origin !== url.origin) return fail(403, "wrong_origin");
+      if (!env.ACCESS_CODE) return fail(503, "not_configured", { message: "ACCESS_CODE is not set on the server." });
+      if (!sameCode(request.headers.get("x-access-code") || "", env.ACCESS_CODE)) return fail(401, "bad_code");
+      const lim = await limited(env, route, clientIp(request));
+      if (!lim.ok) return fail(429, "rate_limited", { retryAfter: lim.retryAfter }, { "retry-after": String(lim.retryAfter) });
+      try {
+        if (route === "session") {
+          return json({ ok: true, live: !!env.GEMINI_API_KEY, providers: providersAvailable(env), sessionMs: sessionMinutes(env) * 60000 });
+        }
+        if (route === "token") return await liveToken(request, env, d.fetch);
+        return await ask(request, env, d);
+      } catch (err) {
+        return fail(500, "server_error", { message: String(err?.message || err).slice(0, 200) });
+      }
+    },
+  };
+}
+
+export default makeWorker();

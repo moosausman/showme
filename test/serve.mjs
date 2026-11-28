@@ -1,0 +1,116 @@
+// A local server without wrangler: the Worker (src/worker.js) on /api/*, public/ for everything else, and test/
+// under /__test/ (fake-camera truth, test scripts). Secrets come from .dev.vars or the environment.
+//
+//   node test/serve.mjs [--port 8787] [--fake-providers]
+//
+// --fake-providers answers /api/ask with public/mock/mock-response.json and /api/live-token with a fake token, so the
+// server routes, the access code and the rate limits can be tried with no API keys.
+import { readFile, stat } from "node:fs/promises";
+import { createServer } from "node:http";
+import { extname, join, normalize, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { makeWorker } from "../src/worker.js";
+import { normAnswer } from "../public/lib/norm.js";
+
+const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const args = process.argv.slice(2);
+const port = Number(args[args.indexOf("--port") + 1]) || Number(process.env.PORT) || 8787;
+const fake = args.includes("--fake-providers");
+
+const TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".y4m": "application/octet-stream",
+};
+
+async function devVars() {
+  const env = {};
+  try {
+    const text = await readFile(join(root, ".dev.vars"), "utf8");
+    for (const line of text.split("\n")) {
+      const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/.exec(line);
+      if (m && !line.trim().startsWith("#")) env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+    }
+  } catch {
+    /* none */
+  }
+  return env;
+}
+
+// the [vars] from wrangler.toml
+async function tomlVars() {
+  const env = {};
+  const text = await readFile(join(root, "wrangler.toml"), "utf8");
+  const block = text.split("[vars]")[1]?.split(/\n\[/)[0] ?? "";
+  for (const line of block.split("\n")) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*"([^"]*)"/.exec(line);
+    if (m) env[m[1]] = m[2];
+  }
+  return env;
+}
+
+async function serveFile(dir, path) {
+  const p = normalize(join(dir, decodeURIComponent(path)));
+  if (!p.startsWith(dir)) return new Response("Forbidden", { status: 403 });
+  let file = p;
+  try {
+    const s = await stat(file);
+    if (s.isDirectory()) file = join(file, "index.html");
+    const body = await readFile(file);
+    return new Response(body, { headers: { "content-type": TYPES[extname(file)] || "application/octet-stream", "cache-control": "no-store" } });
+  } catch {
+    return new Response("Not found", { status: 404 });
+  }
+}
+
+const env = { ...(await tomlVars()), ...(await devVars()), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(GEMINI_|ANTHROPIC_|ACCESS_CODE|CLAUDE_|DEFAULT_PROVIDER|LIVE_)/.test(k))) };
+if (fake) {
+  env.GEMINI_API_KEY ||= "fake";
+  env.ACCESS_CODE ||= "test";
+}
+const publicDir = join(root, "public");
+const testDir = join(root, "test");
+env.ASSETS = { fetch: (req) => serveFile(publicDir, new URL(req.url).pathname) };
+
+const deps = {};
+if (fake) {
+  const mock = JSON.parse(await readFile(join(publicDir, "mock/mock-response.json"), "utf8"));
+  deps.providers = { gemini: async () => normAnswer(mock, "gemini"), claude: async () => normAnswer(mock, "gemini") };
+  deps.fetch = async () => new Response(JSON.stringify({ name: "auth_tokens/fake" }), { headers: { "content-type": "application/json" } });
+}
+const worker = makeWorker(deps);
+
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    let response;
+    if (url.pathname.startsWith("/__test/")) response = await serveFile(testDir, url.pathname.slice("/__test".length));
+    else {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = chunks.length ? Buffer.concat(chunks) : undefined;
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
+      const request = new Request(url, { method: req.method, headers, body: req.method === "GET" || req.method === "HEAD" ? undefined : body });
+      response = await worker.fetch(request, env);
+    }
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(Buffer.from(await response.arrayBuffer()));
+  } catch (err) {
+    res.writeHead(500, { "content-type": "text/plain" });
+    res.end(String(err?.stack || err));
+  }
+});
+
+server.listen(port, "127.0.0.1", () => {
+  const keys = ["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "ACCESS_CODE"].map((k) => `${k} ${env[k] ? "set" : "missing"}`).join(", ");
+  console.log(`showme on http://127.0.0.1:${port}  (${fake ? "fake providers; " : ""}${keys})`);
+  console.log(`  demo with no keys:  http://127.0.0.1:${port}/?mock=live   or   ?mock=1`);
+});

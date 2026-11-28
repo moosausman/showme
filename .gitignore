@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.dev.vars
+test/videos/*.y4m
+test/videos/*.json
+test/out/
+test/photos/*
+!test/photos/.gitkeep
+!test/photos/labels.example.json
+.DS_Store
