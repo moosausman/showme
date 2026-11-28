@@ -38,6 +38,18 @@ ffmpeg -i clip-right.mov -vf "fps=2,scale=768:-1" test/checks/hdmi/clip-right/%0
 
 If the moments are at other times than 3 s and 4 s, change `changes_at` in `labels.json` to match.
 
+## Mark where the target is (recommended)
+
+The phone doesn't send the whole frame for a check: it sends a 384 px close-up round the target and a small picture
+of the whole frame. For the eval to send the same, give each task (or each photo, if it moved) the target's box,
+`"box": [x0, y0, x1, y1]` in 0–1 of the photo (x across from the left, y down from the top):
+
+```json
+"hdmi": { "target": "HDMI 1 port", "box": [0.42, 0.55, 0.47, 0.61], "step": { … } }
+```
+
+Without a box (or with `--full`), the whole photo is sent. Run it both ways to see whether the close-up helps.
+
 ## Shrink the photos
 
 The check sends 768-pixel frames, and the server takes 1.5 MB at most. On a Mac:

@@ -416,70 +416,77 @@ public/lib/          pure code shared with the tests (and norm.js with the Worke
 
 ## Testing
 
+Everything runs without API keys: the models, ElevenLabs and Gemini Live are stood in for. Three evals and a
+checklist need the real things.
+
 ```bash
 npm test
 ```
 
-These are unit tests for the cover mapping (portrait and landscape, on a grid), homographies, cleaning model output,
-the hand-drawn strokes, the Worker's routes (access code, origin, rate limits, photo checks, provider fallback, the
-token request's exact body) and both providers against stand-ins.
+83 unit tests: the cover mapping, homographies, cleaning model output (marks with a box and a point, notes,
+sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
+the check rules and sensitivity, push to talk, the streamed "say first" parser, the models for each job, pointing
+(the close-up's crop and mapping back, hits), prices, the evals' scoring, and the Worker's routes: access codes,
+origin, rate limits, the daily spending cap per code, photo checks, provider fallback, the streamed turn with its
+audio, `/api/check`, `/api/point` (Gemini's 0–1000 [y, x] and Claude's pixels), ElevenLabs, the Live token's exact
+body.
 
 ```bash
-node test/make-video.mjs && node test/e2e.mjs
+node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-These are the end-to-end tests in Chromium at iPhone size, with a fake camera:
-- **The video.** `make-video.mjs` generates a 12 s portrait video of a desk, a laptop's side and a TV remote. The
-  camera pans, zooms and tilts, a hand passes over the HDMI port, and then a plug goes in. Every frame carries its
-  number as a barcode, and `truth.json` says where the port and the remote's Input button are in every frame.
-- **Live, scripted** (`test/live-hdmi.json`). The stand-in "model" reads the barcode of the frame it saw and points at
-  the true port position for that frame, with a model's latency (0.7–1.4 s). The test measures how far each drawn mark
-  is from the real port as the camera moves. It also checks step 1 → step 2 → done.
-- **Live, protocol.** The real `LiveClient` runs against a stand-in Gemini Live WebSocket. It checks the setup, 1
-  frame a second, mic audio, the model's audio and tool calls, the tool responses, a GoAway, and a reconnect that
-  resumes with the handle.
-- **AR mode** ([`test/fake-xr.js`](test/fake-xr.js)), with a stand-in WebXR device. The camera wanders in front of
-  a wall with a red button on it. The hit tests are real ray–wall intersections, there are anchors, and the camera
-  image is a real WebGL texture. The stand-in "model" finds the red button in a frame sent 1.2 s earlier. The test
-  checks that the pinned mark stays on the button's true screen position as the camera moves.
-- **History, share card, clip and settings:** the task is kept, with its picture; the 1080 × 1350 card is saved; a
-  clip is recorded, loads in a video element and saves; a task is deleted; the settings are kept. A chosen voice and
-  language reach the live session's setup, and that's checked in the protocol test.
-- **Claude live:** the server's streamed answers are stood in for. A typed question, a spoken one streamed to a
-  stand-in realtime speech-to-text socket, and a spoken one sent as a WAV to `/api/listen` (realtime refused). The
-  steps and marks appear; the first answer's audio comes in the stream and isn't asked for again; the others are
-  spoken through `/api/say` as PCM; the quick clips are made. The check sends a 384 px close-up and a thumbnail with
-  its own model, and the card moves on to step 2. The planning model and effort go with every turn, the button
-  warms the connection, and the `?debug=1` overlay shows the timings.
-- **The rest:** live failing twice falls back to snapshot mode; snapshot mode (freeze, marks, Next/Back, back to live
-  with the marks following); the access code.
+18 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
+frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
+each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
+- **Live, scripted:** marks stay on the port as the camera moves (error as a share of the screen width), step 1 →
+  step 2 → done, the task in History.
+- **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (nine tools), a frame a second,
+  mic audio only while the button's held, tool calls and responses, GoAway, a resumed reconnect.
+- **Falling back** to snapshot mode when live fails twice; **snapshot mode** (freeze, marks, steps, back to live).
+- **Claude live:** a typed question, a spoken one streamed to a stand-in realtime speech-to-text socket, one sent as
+  a WAV after realtime is refused; the streamed turn's words lit in the caption as its audio plays; close-up checks
+  on their own model; the quick clips; the connection warmed on press; the timings and the cost in the overlay; the
+  eye while checking.
+- **Pointing:** a rough point gets a close-up second look (52 → about 10 px off); Not there draws a red X on the
+  wrong spot, asks again and moves the mark (about 220 → 10 px off); "can't find it" is said.
+- **Drawings:** the buddy flies to each mark and draws it on the pen's tip, a stroke at a time; labels written a
+  letter at a time; circled numbers; a note with its arrow; a sketch; the spotlight on the target; the plug arrow
+  nudging, the press ring pulsing, the rotate arc; orange on a mistake, green when done; labels clear of the card;
+  reduced motion.
+- **First launch** (the three cards, the camera explained, then started; not shown again) and **the screen** (every
+  control 48 px or more, the card and the mic in thumb reach, portrait and landscape).
+- **Battery and limits:** frames and tracking rest when nothing's happening and wake on talk; the camera stops in the
+  background; the daily cap ends a session, saying so.
+- **The four check states** (mock scenarios): done waits for a second unsure "done"; wrong says what's off, turns
+  the card orange and counts the fix in the recap; not yet stays quiet and gives one hint after ~20 s; can't see
+  asks to be shown.
+- **Push to talk** (tap mode), **History, the share card, a recorded clip and settings**, **AR mode** (a mark pinned
+  in 3D from a frame seen 1.2 s earlier stays on the button, with a stand-in WebXR device), **the access code**.
 
-Latest run: 8/8 passed, plus 44/44 unit tests. Mark error as a share of the screen width (390 px), over about 50
-samples each:
+Latest full run: 18/18 and 83/83. Marks on the moving camera: the port's arrow median 2.4%, p90 4.4%; the Input
+button's circle median 1.8%, p90 2.5% of the screen's width; in AR, median 1.1%. One test is known to be flaky: in
+about one run in four, "live, scripted" fails its p90 limit (7%) after a re-point from a frame seen 1.4 s earlier,
+during the hand's pass; it did so before this round of work too (checked against the earlier commit).
 
-| mark | how it was placed | median | p90 | max |
-|---|---|---|---|---|
-| arrow on the port | frame not named, model latency 0.7 s | 3.0% | 4.7% | 5.8% |
-| arrow on the port | frame named, latency 1.4 s | 3.8% | 6.2% | 6.7% |
-| arrow on the port | frame not named, latency 1.4 s (learnt) | 2.4% | 3.6% | 4.4% |
-| circle on Input | frame named, latency 0.9 s | 1.7% | 2.2% | 2.5% |
-| **AR:** arrow on the button | frame named, latency 1.2 s, camera moving | 0.8% | 1.2% | — |
-
-The plan's target was under 5%. The 2D numbers vary from run to run (the test starts at a different point of the
-video each time). Over the last five runs the medians were between 1.5% and 3.8%, including while the hand covered the
-port; the run above was the worst of them. Before the per-mark patch learnt to spot a hand, the hand dragged a mark 11% off. Before the app learnt the model's
-latency, a mark placed from the wrong frame was 17% off.
+**The evals (with real keys; every call is paid):**
 
 ```bash
+node test/eval-checks.mjs --code YOUR_CODE --models claude-haiku-5-5,claude-sonnet-5-5
 node test/eval-pointing.mjs --code YOUR_CODE
+node test/bench-latency.mjs --code YOUR_CODE
 ```
 
-This is the pointing eval: your own photos in `test/pointing/`, with each target labelled in
-`test/pointing/labels.json` (see [`test/pointing/README.md`](test/pointing/README.md)). For each approach (Claude's
-plan turn, snapshot mode, Claude Haiku and Sonnet, Gemini if the server has its key, each with and without the
-close-up second pass) it reports the hit rate (overall and on small targets), how well the box fits, the median and
-p90 latency, and the cost per photo, then names the best (and the server settings for it). It runs against a server
-with real keys, so it costs money.
+- **The check loop** ([`test/checks/README.md`](test/checks/README.md) says exactly what to record: 3 tasks × 4
+  states, and 3 clips): accuracy, false "done" (must be 0), time to verdict, for each model; sent as the phone sends
+  it (a close-up and a thumbnail) when the target's box is labelled.
+- **Pointing** ([`test/pointing/README.md`](test/pointing/README.md)): hit rate, latency and cost for each model and
+  one or two passes, and which to use.
+- **Latency:** let go → first word, and action → verdict, the old way against the new.
+
+**On a real phone:** [`docs/real-phone-checklist.md`](docs/real-phone-checklist.md): the mistake test, no early
+"nice", pointing on five objects, speed, tracking, voice, safety and the cost of a session, in a browser tab and from
+the home-screen icon.
 
 ## What's verified and what isn't
 
@@ -488,10 +495,13 @@ with real keys, so it costs money.
   token… pass it in an `access_token` query parameter", so the URL and parameter are right. The Worker bundles with
   `wrangler deploy --dry-run`.
 - **Not verified:**
-  - **A real Claude, Gemini or ElevenLabs call.** There were no API keys here. The Claude calls use the Anthropic
-    SDK with structured output. The ElevenLabs calls follow its official SDK (`@elevenlabs/elevenlabs-js`): the
-    `xi-api-key` header, `/v1/text-to-speech/{voice}/stream`, and `/v1/speech-to-text` as a multipart upload with
-    `model_id`. The message shapes follow
+  - **A real Claude, Gemini or ElevenLabs call.** There were no API keys here, so the latency, check-loop and
+    pointing numbers have to come from running the evals with yours. The Claude calls use the Anthropic SDK
+    (streaming, structured output, prompt caching, refusal fallback). The ElevenLabs calls follow its official SDK
+    (`@elevenlabs/elevenlabs-js`): the `xi-api-key` header, `/v1/text-to-speech/{voice}/stream` (PCM for the
+    streamed voice), `/v1/speech-to-text` as a multipart upload with `model_id`, and realtime speech-to-text over a
+    WebSocket with a single-use token. Gemini's coordinates follow its documented 0–1000 `[y, x]` and `box_2d`
+    conventions. The message shapes follow
     Google's `@google/genai` SDK (3.6.1): `setup`, `realtimeInput.audio` / `video` / `text`, `toolResponse`,
     `sessionResumption`, `auth_tokens` with `bidiGenerateContentSetup`.
   - **AR mode on a real Android phone.** The geometry, hit tests, anchors and camera-image readback are tested
@@ -503,8 +513,10 @@ with real keys, so it costs money.
   - **How well the real model picks `done_when` moments and frame numbers.** That needs a phone and real tasks.
   - **iPhone Safari, the home-screen app, Android, AirPods.** Live mode has its own echo guard: while showme talks,
     quiet mic input is sent as silence, so its own voice doesn't interrupt it.
-- **To do first with real keys:** confirm the model names, run a session, and run `test/eval-pointing.mjs`
-  (then set `POINT_PROVIDER`, `POINT_PASSES` and `CLAUDE_POINT_MODEL` to what it picks).
+- **To do first with real keys:** confirm the model names, run a session, run the three evals (then set
+  `POINT_PROVIDER`, `POINT_PASSES` and `CLAUDE_POINT_MODEL` to what the pointing eval picks, and `CLAUDE_CHECK_MODEL`
+  to Sonnet 5.5 if Haiku does worse on the check loop), and go through
+  [`docs/real-phone-checklist.md`](docs/real-phone-checklist.md).
 
 ## Cost, battery and limits
 

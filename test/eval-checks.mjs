@@ -13,6 +13,7 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { judge, newJudge, RULES } from "../public/lib/verdict.js";
+import { checkCrop, imager } from "./imager.mjs";
 
 const argDir = process.argv.includes("--dir") ? process.argv[process.argv.indexOf("--dir") + 1] : null;
 const dir = argDir ? `${argDir.replace(/\/?$/, "/")}` : fileURLToPath(new URL("./checks/", import.meta.url));
@@ -106,10 +107,27 @@ async function main() {
     console.log("No test/checks/labels.json yet. See test/checks/README.md for what to record.");
     process.exit(1);
   }
-  const image = async (path) => {
+  // (with the target's box labelled, a check is sent as the phone sends it: a 384 px close-up round the target and a
+  // 256 px thumbnail of the whole photo; --full sends the whole photo instead, to compare)
+  const full = process.argv.includes("--full");
+  let img = null;
+  if (!full && labels.items.some((x) => x.box || labels.tasks[x.task]?.box)) {
+    try {
+      img = await imager();
+    } catch (err) {
+      console.log(`${err.message}\n(without Playwright: whole photos)`);
+    }
+  }
+  const image = async (path, box) => {
     const buf = await readFile(`${dir}${path}`);
     const size = jpegSize(buf);
     if (!size) throw new Error(`${path} isn't a JPEG`);
+    if (img && box) {
+      const { width, height } = await img.load(buf);
+      const crop = await img.crop(checkCrop(box, width, height), 384, 0.8);
+      const thumb = await img.full(256);
+      return { b64: crop.image, width: 384, height: 384, thumb: thumb.image, closeUp: true };
+    }
     if (buf.length > 1.5 * 1024 * 1024) throw new Error(`${path} is over 1.5 MB: shrink it (see README)`);
     return { b64: buf.toString("base64"), ...size };
   };
@@ -118,7 +136,7 @@ async function main() {
     const res = await fetch(`${URL_BASE}/api/check`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-access-code": CODE },
-      body: JSON.stringify({ image: img.b64, width: img.width, height: img.height, step: task.step, target: task.target || "", model }),
+      body: JSON.stringify({ image: img.b64, width: img.width, height: img.height, ...(img.thumb ? { thumb: img.thumb } : {}), step: task.step, target: task.target || "", model }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${data.message || data.error || ""}`);
@@ -133,14 +151,14 @@ async function main() {
       if (!task) throw new Error(`no task "${item.task}" in labels.json`);
       try {
         if (item.file) {
-          const v = await check(model, task, await image(item.file));
+          const v = await check(model, task, await image(item.file, item.box || task.box));
           rows.push({ id: item.file, expect: item.expect, got: [v.status], ms: [v.ms], confidence: v.confidence, what_is_off: v.what_is_off, ...scorePhoto(item.expect, v) });
         } else if (item.frames) {
           const fps = item.fps || 2;
           const files = (await readdir(`${dir}${item.frames}`)).filter((f) => /\.jpe?g$/i.test(f)).sort();
           const verdicts = [];
           for (let i = 0; i < files.length; i++) {
-            const v = await check(model, task, await image(`${item.frames.replace(/\/?$/, "/")}${files[i]}`));
+            const v = await check(model, task, await image(`${item.frames.replace(/\/?$/, "/")}${files[i]}`, item.box || task.box));
             verdicts.push({ ...v, at: i / fps });
             // (a clip stops being checked once the phone would have acted on it)
             if (scoreClip(item, verdicts).decision) break;
@@ -160,6 +178,7 @@ async function main() {
     console.log(`${model}: ${(s.accuracy * 100).toFixed(0)}% correct over ${s.items} · false done ${s.falseDone} · check ${s.medianCheckMs} ms median (p90 ${s.p90CheckMs}) · time to verdict ${s.medianTimeToVerdictS ?? "-"} s · GATE ${s.gate ? "PASS" : "FAIL"}`);
     for (const [state, b] of Object.entries(s.byState)) console.log(`   ${state.padEnd(8)} ${b.correct}/${b.n}  (got ${Object.entries(b.got).map(([k, v]) => `${k}×${v}`).join(", ")})`);
   }
+  await img?.close();
   await mkdir(out, { recursive: true });
   await writeFile(`${out}checks-eval.json`, JSON.stringify(report, null, 2));
   process.exit(Object.values(report).some((r) => r.summary.gate) ? 0 : 1);
