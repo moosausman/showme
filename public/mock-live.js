@@ -82,6 +82,7 @@ export class MockLive extends EventTarget {
         }
       }
       if (ev.withFrame && seen) args.frame = seen.id;
+      if (ev.name === "point_at") (this.pointed ||= {})[args.step] = ev;
       this.emit("tool", { id: `mock-${this.nextId++}`, name: ev.name, args });
     }
   }
@@ -119,6 +120,11 @@ export class MockLive extends EventTarget {
     const reply = key && this.script?.replies?.[key];
     if (Array.isArray(reply) && this.ready) {
       for (const ev of reply) this.timers.push(setTimeout(() => this.play(ev), Math.max(0, ev.at || 0)));
+    } else if (key === "not_there" && this.ready) {
+      // (no scripted answer: point at that step's target again, from a newer frame)
+      const step = Number(/step (\d+)/.exec(text)?.[1]);
+      const last = this.pointed?.[step];
+      if (last) this.timers.push(setTimeout(() => this.play({ ...last, seenAgo: 300 }), 700));
     }
     return true;
   }

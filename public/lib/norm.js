@@ -1,7 +1,9 @@
 // Cleaning what a model says it wants drawn. Shared by the Worker (snapshot answers from Gemini or Claude) and the
 // phone (live tool calls), so both end up with the same shape:
 //
-//   mark  = { kind: "arrow" | "circle" | "box", x, y, w, h, label }   x, y = the target's centre, 0–1 of the frame
+//   mark  = { kind: "arrow" | "circle" | "box", x, y, w, h, label, point, box }   0–1 of the frame: x, y where it's
+//           drawn (an arrow's tip on the point, a circle round the box's centre), w, h the box's size; point [x, y] the
+//           exact spot to act on, box [x0, y0, x1, y1] the tight box round the target (null when none was given)
 //   step  = { text, done_when, marks: [mark] }
 //   answer = { say, caution, need_view, steps: [step] }
 //
@@ -96,25 +98,24 @@ export function normMark(m, conv = "gemini", size = null) {
   if (kind === "ellipse" || kind === "oval" || kind === "ring") kind = "circle";
   if (kind === "pointer" || kind === "point") kind = "arrow";
   if (!KINDS.includes(kind)) kind = box ? "circle" : "arrow";
+  // every mark has a box (what to highlight) and a point (the exact spot to act on): an arrow sits on the point, a
+  // circle or box round the box. With only one of them, the other is made from it.
+  const centre = box ? [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2] : null;
+  const at = point ?? centre;
   let x, y, w = 0, h = 0;
   if (box) {
-    x = (box[0] + box[2]) / 2;
-    y = (box[1] + box[3]) / 2;
     w = box[2] - box[0];
     h = box[3] - box[1];
-  } else {
-    [x, y] = point;
   }
-  if (kind !== "arrow") {
+  if (kind === "arrow") [x, y] = at;
+  else {
+    [x, y] = centre ?? at;
     // a circle or box needs a size; a point alone gets a small one
     if (w < 0.01) w = 0.07;
     if (h < 0.01) h = 0.07;
-  } else if (!box) {
-    w = 0;
-    h = 0;
   }
   const r = (n) => Math.round(n * 10000) / 10000;
-  return { kind, x: r(x), y: r(y), w: r(w), h: r(h), label: cleanLabel(m.label) };
+  return { kind, x: r(x), y: r(y), w: r(w), h: r(h), label: cleanLabel(m.label), point: at.map(r), box: box ? box.map(r) : null };
 }
 
 /** Up to three marks */

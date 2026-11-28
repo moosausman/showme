@@ -19,6 +19,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { loadPlaywright } from "./pw.mjs";
+import { cropAround } from "../public/lib/pointing.js";
 
 const { chromium } = await loadPlaywright();
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -513,6 +514,132 @@ async function scenario(name, until, ms) {
   const texts = await page.evaluate(() => window.__showme.client?.texts ?? []);
   return { context, page, seen, last: seen[seen.length - 1], texts };
 }
+
+await test("pointing: a small target gets a close-up second look; Not there points again, with a red X where it isn't", async () => {
+  const { context, page } = await phone();
+  const calls = { point: [], turn: 0 };
+  const VW = 360, VH = 640; // (the fake camera's size: the frames kept for close-ups are at full size)
+  // the test's eyes: which frame of the video a picture is (from its barcode), and a pixel's colour in it
+  const look = (b64, at) => page.evaluate(async ({ b64, at }) => {
+    const img = new Image();
+    img.src = `data:image/jpeg;base64,${b64}`;
+    await img.decode();
+    const f = window.__decodeFrame(img, img.width, img.height);
+    let rgb = null;
+    if (at) {
+      const c = document.createElement("canvas");
+      [c.width, c.height] = [img.width, img.height];
+      const g = c.getContext("2d");
+      g.drawImage(img, 0, 0);
+      rgb = [...g.getImageData(Math.round(at[0] * img.width), Math.round(at[1] * img.height), 1, 1).data].slice(0, 3);
+    }
+    return { f, w: img.width, h: img.height, rgb };
+  }, { b64, at });
+  let seen = null; // { f, point, box }: the last whole-frame answer, which a close-up is round
+  let wrongPlaced = false;
+  await page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: false, providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [], pointing: { provider: "claude", passes: "two" } } }));
+  await page.route("**/api/check", (r) => r.fulfill({ json: { status: "not_yet", what_is_off: "", confidence: 0.9 } }));
+  await page.route("**/api/turn", async (r) => {
+    const body = JSON.parse(r.request().postData());
+    calls.turn++;
+    const { f } = await look(body.image);
+    const t = truth.truth[f];
+    const g = (n) => Math.round(n * 1000);
+    let reply;
+    if (calls.turn === 1) {
+      // a rough point, off the port by about 10% of the frame's width
+      const [u, v] = [t.hdmi[0] + 0.1, t.hdmi[1] + 0.03];
+      seen = { f, point: [u, v], box: [u - 0.03, v - 0.02, u + 0.03, v + 0.02] };
+      reply = { say: "Plug it in here.", actions: [
+        { name: "set_steps", args: { steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in the port" }] } },
+        { name: "point_at", args: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: [g(v), g(u)], box: [g(v - 0.02), g(u - 0.03), g(v + 0.02), g(u + 0.03)] }] } }] };
+    } else {
+      // on the wrong thing (the remote's Input button), with a big box: no second look
+      wrongPlaced = true;
+      const [u, v] = t.input;
+      reply = { say: "It's this one.", actions: [{ name: "point_at", args: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: [g(v), g(u)], box: [g(v - 0.15), g(u - 0.15), g(v + 0.15), g(u + 0.15)] }] } }] };
+    }
+    const lines = [{ t: "say", text: reply.say }, { t: "actions", actions: reply.actions }, { t: "end", say: reply.say }];
+    r.fulfill({ body: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", headers: { "content-type": "application/x-ndjson" } });
+  });
+  await page.route("**/api/point", async (r) => {
+    const body = JSON.parse(r.request().postData());
+    const call = { refine: body.refine, notHere: body.not_here, w: body.width, h: body.height, label: body.label, step: body.step };
+    calls.point.push(call);
+    await new Promise((res) => setTimeout(res, 500)); // (the model looking)
+    const answer = (json) => r.fulfill({ json: { provider: "claude", model: "claude-haiku-5-5", ms: 500, ...json } });
+    if (!body.refine) {
+      // a fresh look at the whole frame: where the port really is (or, the second time, nothing)
+      const { f } = await look(body.image);
+      call.f = f;
+      if (wrongPlaced) call.rgb = (await look(body.image, truth.truth[f].input)).rgb;
+      if (calls.point.filter((c) => !c.refine).length >= 2) return answer({ found: false, point: null, box: null, confidence: 0.2 });
+      const [u, v] = truth.truth[f].hdmi;
+      seen = { f, point: [u, v], box: [u - 0.02, v - 0.012, u + 0.02, v + 0.012] };
+      return answer({ found: true, point: seen.point, box: seen.box, confidence: 0.9 });
+    }
+    // a close-up round the last answer: the port's true position in the crop
+    const crop = cropAround(seen.point[0], seen.point[1], seen.box, VW, VH);
+    const [tu, tv] = truth.truth[seen.f].hdmi;
+    const cu = (tu * VW - crop.x0) / crop.side, cv = (tv * VH - crop.y0) / crop.side;
+    call.crop = crop;
+    answer({ found: true, point: [cu, cv], box: [cu - 0.05, cv - 0.04, cu + 0.05, cv + 0.04], confidence: 0.9 });
+  });
+  const err = async () => {
+    const s = await page.evaluate(() => window.__measure());
+    const m = s?.marks.find((x) => x.kind === "arrow");
+    return m && !s.covered ? Math.hypot(m.sx - s.hdmi[0], m.sy - s.hdmi[1]) : null;
+  };
+  const errs = async (ms) => {
+    const out = [];
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await page.waitForTimeout(80)) {
+      const e = await err();
+      if (e != null) out.push(e);
+    }
+    out.sort((a, b) => a - b);
+    return out.length ? out[out.length >> 1] : null;
+  };
+  await page.goto(`${BASE}/?code=test&debug=1`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await page.waitForTimeout(1300);
+  await page.evaluate(() => window.__showme.client.sendText("How do I connect this to the TV?"));
+  await page.waitForSelector("#overlay .mark-arrow", { timeout: 6000 });
+  // the rough point, before the close-up's answer arrives
+  await page.waitForTimeout(250);
+  const before = await errs(300);
+  await page.waitForFunction(() => document.querySelector("#overlay .mark-arrow")?.dataset.moved === "1", null, { timeout: 6000 });
+  await page.waitForTimeout(450);
+  const after = await errs(1200);
+  await shot(page, "pointing-1-refined");
+  const first = calls.point[0];
+  check(first?.refine === true && first.w === 512 && first.h === 512 && first.label === "HDMI port" && /HDMI/.test(first.step), `the second look wasn't a close-up: ${JSON.stringify(first)}`);
+  check(before > 30 && after < 20, `the close-up didn't fix the mark: ${before?.toFixed(1)} px off before, ${after?.toFixed(1)} after`);
+  // now on the wrong thing; "Not there"
+  await page.evaluate(() => window.__showme.client.sendText("Where is it?"));
+  await page.waitForFunction(() => window.__showme.client.history.some((h) => h.text === "It's this one."), null, { timeout: 6000 });
+  await page.waitForTimeout(900);
+  const onWrong = await errs(300);
+  await page.click("#btn-notthere");
+  await page.waitForFunction(() => document.querySelector("#overlay .mark-arrow:not(.leaving)")?.dataset.moved === "1", null, { timeout: 8000 });
+  await page.waitForTimeout(450);
+  const fixed = await errs(1200);
+  await shot(page, "pointing-2-not-there");
+  const fresh = calls.point.find((c) => !c.refine);
+  const second = calls.point[calls.point.indexOf(fresh) + 1];
+  check(fresh && fresh.notHere === 1 && Math.max(fresh.w, fresh.h) === Math.min(768, VH), `"Not there" didn't ask afresh with the wrong spot: ${JSON.stringify(fresh)}`);
+  check(fresh.rgb && fresh.rgb[0] > 150 && fresh.rgb[1] < 110, `no red X on the wrong spot: ${JSON.stringify(fresh.rgb)}`);
+  check(second?.refine === true, "a small target found afresh didn't get a close-up too");
+  check(onWrong > 60 && fixed < 20, `"Not there" didn't move the mark onto the port: ${onWrong?.toFixed(1)} px off before, ${fixed?.toFixed(1)} after`);
+  // and when it can't be found at all, it says so
+  await page.click("#btn-notthere");
+  await page.waitForFunction(() => /can't find the HDMI port/i.test(document.getElementById("banner").textContent), null, { timeout: 6000 });
+  const overlayText = await page.textContent("#debug");
+  check(/point \(claude/.test(overlayText), `the overlay doesn't show the pointing: ${overlayText}`);
+  report.pointing = { before, after, onWrong, fixed, calls: calls.point };
+  console.log(`     close-up: ${before.toFixed(0)} → ${after.toFixed(0)} px off; not there: ${onWrong.toFixed(0)} → ${fixed.toFixed(0)} px off`);
+  await context.close();
+});
 
 await test("checks: 'done' waits for a second unsure done, then moves on and recaps", async () => {
   const { context, page, seen, last, texts } = await scenario("done", (x) => x.count === "All done", 20000);

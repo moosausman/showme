@@ -6,7 +6,7 @@ import { cleanVerdict } from "../public/lib/verdict.js";
 import { modelFor, thinkingOff } from "./models.js";
 import { SayParser } from "./saystream.js";
 import { elevenSay } from "./voice.js";
-import { CHECK_SYSTEM, checkUserText, CLAUDE_CHECK_SCHEMA, CLAUDE_LIVE_SYSTEM, CLAUDE_SCHEMA, CLAUDE_STREAM_SYSTEM, CLAUDE_TURN_SCHEMA, GEMINI_SCHEMA, snapshotPrompt, turnPrompt } from "./prompts.js";
+import { CHECK_SYSTEM, checkUserText, CLAUDE_CHECK_SCHEMA, CLAUDE_LIVE_SYSTEM, CLAUDE_SCHEMA, CLAUDE_STREAM_SYSTEM, CLAUDE_TURN_SCHEMA, GEMINI_POINT_SCHEMA, GEMINI_SCHEMA, POINT_SCHEMA, POINT_SYSTEM, pointUserText, snapshotPrompt, turnPrompt } from "./prompts.js";
 
 export class ProviderError extends Error {
   constructor(provider, message, status = 502) {
@@ -169,9 +169,13 @@ export function turnActions(raw, req) {
       name: "point_at",
       args: {
         step: Math.max(0, Math.round(Number(raw.point.step)) || 0),
-        marks: marks.map((m) => (m.kind === "arrow"
-          ? { kind: m.kind, label: m.label, point: [g(m.y), g(m.x)] }
-          : { kind: m.kind, label: m.label, box: [g(m.y - m.h / 2), g(m.x - m.w / 2), g(m.y + m.h / 2), g(m.x + m.w / 2)] })),
+        // (each with its point and, when Claude gave one, its box)
+        marks: marks.map((m) => ({
+          kind: m.kind,
+          label: m.label,
+          point: [g(m.point[1]), g(m.point[0])],
+          ...(m.box ? { box: [g(m.box[1]), g(m.box[0]), g(m.box[3]), g(m.box[2])] } : {}),
+        })),
       },
     });
   }
@@ -338,4 +342,91 @@ export async function claudeCheck(env, req, clientImpl = null) {
     maxTokens: thinking ? 300 : 2000,
   });
   return { ...cleanVerdict(raw), model, usage };
+}
+
+// ------------------------------------------------------------------ pointing: one target, precisely
+
+/** Which model finds things in pictures: Gemini (trained to give coordinates) when there's a key for it, else Claude.
+ *  POINT_PROVIDER on the server, or the request (the eval), can choose. */
+export function pointProvider(env, asked = "") {
+  const want = asked || env.POINT_PROVIDER || "auto";
+  if (want === "claude") return env.ANTHROPIC_API_KEY ? "claude" : null;
+  if (want === "gemini") return env.GEMINI_API_KEY ? "gemini" : null;
+  return env.GEMINI_API_KEY ? "gemini" : env.ANTHROPIC_API_KEY ? "claude" : null;
+}
+
+const clean01 = (v, n) => (Array.isArray(v) && v.length === n && v.every((x) => Number.isFinite(Number(x))) ? v.map((x) => Math.min(1, Math.max(0, Number(x)))) : null);
+
+/** A pointing answer, whichever way it came, as {found, point: [x, y], box: [x0, y0, x1, y1], confidence}, 0–1 */
+export function cleanPoint(raw, conv, size) {
+  let point = null, box = null;
+  if (conv === "gemini") {
+    const p = Array.isArray(raw.point) ? raw.point.map(Number) : [];
+    const b = Array.isArray(raw.box_2d) ? raw.box_2d.map(Number) : Array.isArray(raw.box) ? raw.box.map(Number) : [];
+    if (p.length === 2) point = clean01([p[1] / 1000, p[0] / 1000], 2);
+    if (b.length === 4) box = clean01([b[1] / 1000, b[0] / 1000, b[3] / 1000, b[2] / 1000], 4);
+  } else {
+    const p = Array.isArray(raw.point) ? raw.point.map(Number) : [];
+    const b = Array.isArray(raw.box) ? raw.box.map(Number) : [];
+    if (p.length === 2) point = clean01([p[0] / size.width, p[1] / size.height], 2);
+    if (b.length === 4) box = clean01([b[0] / size.width, b[1] / size.height, b[2] / size.width, b[3] / size.height], 4);
+  }
+  if (box) box = [Math.min(box[0], box[2]), Math.min(box[1], box[3]), Math.max(box[0], box[2]), Math.max(box[1], box[3])];
+  if (!point && box) point = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
+  const found = raw.found !== false && !!point;
+  const confidence = Math.min(1, Math.max(0, Number(raw.confidence) || 0));
+  return { found, point: found ? point : null, box: found ? box : null, confidence };
+}
+
+/** Find one target with Claude (Haiku by default: the pointing job; no extended thinking) */
+export async function pointClaude(env, req, clientImpl = null) {
+  const { model } = modelFor("point", env, { model: req.model });
+  const thinking = thinkingOff(model);
+  const { raw, usage } = await claudeJson(env, clientImpl, {
+    model,
+    system: POINT_SYSTEM,
+    images: [req.image],
+    text: pointUserText({ ...req, conv: "pixels" }),
+    schema: POINT_SCHEMA,
+    effort: "low",
+    thinking,
+    maxTokens: thinking ? 400 : 2000,
+  });
+  return { ...cleanPoint(raw, "pixels", req), provider: "claude", model, usage };
+}
+
+/** Find one target with Gemini, in its own 0–1000 [y, x] convention */
+export async function pointGemini(env, req, fetchImpl = fetch) {
+  if (!env.GEMINI_API_KEY) throw new ProviderError("gemini", "GEMINI_API_KEY is not set", 503);
+  const model = env.GEMINI_POINT_MODEL || "gemini-3.7-flash";
+  const body = {
+    systemInstruction: { parts: [{ text: POINT_SYSTEM }] },
+    contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/jpeg", data: req.image } }, { text: pointUserText({ ...req, conv: "gemini" }) }] }],
+    generationConfig: { responseMimeType: "application/json", responseSchema: GEMINI_POINT_SCHEMA, temperature: 0 },
+  };
+  const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => "")).slice(0, 300);
+    throw new ProviderError("gemini", `Gemini answered ${res.status}: ${detail}`, res.status === 429 ? 429 : 502);
+  }
+  const data = await res.json();
+  const parts = data?.candidates?.[0]?.content?.parts ?? [];
+  const raw = parseLooseJson(parts.filter((p) => typeof p.text === "string" && !p.thought).map((p) => p.text).join(""));
+  if (!raw) throw new ProviderError("gemini", "Gemini's answer wasn't JSON");
+  const u = data.usageMetadata || {};
+  const usage = { input_tokens: u.promptTokenCount || 0, output_tokens: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0) };
+  return { ...cleanPoint(raw, "gemini"), provider: "gemini", model, usage };
+}
+
+/** Find one target: {image, width, height, label, step?, refine?, notHere?, hint?, provider?, model?} */
+export async function pointAt(env, req, { fetchImpl = fetch, client = null } = {}) {
+  const provider = pointProvider(env, req.provider);
+  if (!provider) throw new ProviderError("point", "no model to point with (set ANTHROPIC_API_KEY or GEMINI_API_KEY)", 503);
+  if (provider === "gemini") return pointGemini(env, req, fetchImpl);
+  return pointClaude(env, req, client);
 }

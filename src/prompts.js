@@ -9,9 +9,10 @@ When they ask how to do something:
    check in the camera (e.g. "the plug is fully inside the HDMI port", "the TV shows the laptop's screen"), and
    "common_mistakes": the one to three mistakes people typically make on it, as you'd see them in the camera (e.g.
    "the plug is in the USB-C port next to the HDMI port").
-2. Say step 1 out loud and call point_at for it, using coordinates in the latest frame you saw: points as [y, x],
-   boxes as [ymin, xmin, ymax, xmax], normalized 0-1000, origin top-left. Use "arrow" for a small target (a port, a
-   button, a hole), "circle" for a thing, "box" for an area. Give each mark a label of at most three words.
+2. Say step 1 out loud and call point_at for it, using coordinates in the latest frame you saw. Every mark has a
+   tight "box" round the target, [ymin, xmin, ymax, xmax], and a "point", [y, x], on the exact spot to act on (the
+   port's opening, the button's centre), normalized 0-1000, origin top-left. Use "arrow" for a small target (a port,
+   a button, a hole), "circle" for a thing, "box" for an area. Give each mark a label of at most three words.
 3. Watch the camera and check their work. Call step_check when you can tell how the current step is going:
    - "done" when done_when is clearly visible (say nothing yet: the phone tells you when to move on);
    - "wrong" when they've made a mistake (one of the common mistakes, or another), with "what_is_off": one short
@@ -76,10 +77,10 @@ export const LIVE_TOOLS = [
             properties: {
               kind: S("STRING", { enum: ["arrow", "circle", "box"], description: "arrow for a small target, circle for a thing, box for an area." }),
               label: S("STRING", { description: "At most three words, e.g. 'HDMI port'." }),
-              point: S("ARRAY", { items: S("NUMBER"), description: "[y, x] of the target, 0-1000. Use for arrows." }),
-              box: S("ARRAY", { items: S("NUMBER"), description: "[ymin, xmin, ymax, xmax], 0-1000. Use for circles and boxes." }),
+              point: S("ARRAY", { items: S("NUMBER"), description: "[y, x] of the exact spot to act on, 0-1000." }),
+              box: S("ARRAY", { items: S("NUMBER"), description: "[ymin, xmin, ymax, xmax] tight round the target, 0-1000." }),
             },
-            required: ["kind"],
+            required: ["kind", "point", "box"],
           }),
         }),
       },
@@ -184,8 +185,8 @@ Rules: only mark things you can actually see. Never guess a location. Keep label
 export function snapshotPrompt({ conv, width, height, question, history, lang, strict = false }) {
   const coords =
     conv === "gemini"
-      ? `Coordinates: each mark has "point": [y, x] (the target) and "box": [ymin, xmin, ymax, xmax], normalized 0-1000 with the origin at the top-left. Give "point" for arrows and "box" for circles and boxes; leave the other as [].`
-      : `The photo is ${width} x ${height} pixels. Coordinates are in those pixels, origin top-left: each mark has "point": [x, y] (the target) and "box": [x0, y0, x1, y1]. Give "point" for arrows and "box" for circles and boxes; leave the other as [].`;
+      ? `Coordinates: each mark has a tight "box": [ymin, xmin, ymax, xmax] round the target and a "point": [y, x] on the exact spot to act on, normalized 0-1000 with the origin at the top-left. Give both.`
+      : `The photo is ${width} x ${height} pixels. Coordinates are in those pixels, origin top-left: each mark has a tight "box": [x0, y0, x1, y1] round the target and a "point": [x, y] on the exact spot to act on. Give both.`;
   const past = (history || [])
     .slice(-4)
     .map((h) => `Q: ${h.q}\nA: ${h.a}`)
@@ -294,10 +295,11 @@ the app), the steps on their card and which one they're on. Answer with one JSON
   "text", a visual "done_when" you could check in the camera ("the plug is fully inside the HDMI port") and
   "common_mistakes": the one to three mistakes people typically make on it, as the camera would show them ("the plug
   is in the USB-C port next to HDMI"). Leave it [] to keep the steps they have.
-- "point": marks for a step: "step" (1 = first; 0 = not part of a procedure) and "marks" (at most 3): "arrow" for a
-  small target (a port, a button, a hole) with "point" [x, y]; "circle" for a thing or "box" for an area with "box"
-  [x0, y0, x1, y1]; leave the other []; in pixels of this frame, origin top-left; each with a "label" of at most three
-  words. Give no marks ([]) when nothing needs pointing at.
+- "point": marks for a step: "step" (1 = first; 0 = not part of a procedure) and "marks" (at most 3). Every mark has
+  a tight "box" [x0, y0, x1, y1] round the target and a "point" [x, y] on the exact spot to act on (the port's
+  opening, the button's centre), in pixels of this frame, origin top-left; a "kind": "arrow" for a small target (a
+  port, a button, a hole), "circle" for a thing, "box" for an area; and a "label" of at most three words. Give no
+  marks ([]) when nothing needs pointing at.
 - "step_done": only when the user says "next" or "skip": the number of the step they're leaving, else 0. (Whether a
   step is done is checked separately, from the camera.)
 - "need_view": if what you need isn't in the frame, one short instruction ("show me the back of the TV"), else "".
@@ -415,7 +417,7 @@ Write the <say> part first and quickly: it's spoken while you write the rest. Th
 
 The JSON's shape, exactly:
 {"steps": [{"text": "...", "done_when": "...", "common_mistakes": ["..."]}],
- "point": {"step": 1, "marks": [{"kind": "arrow", "label": "...", "point": [x, y], "box": []}]},
+ "point": {"step": 1, "marks": [{"kind": "arrow", "label": "...", "point": [x, y], "box": [x0, y0, x1, y1]}]},
  "step_done": 0, "need_view": "", "caution": "", "clear_marks": false}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
@@ -431,4 +433,56 @@ Be strict: a plug near the port, half in or at an angle is "not_yet", not "done"
 
 export function checkUserText({ text, done_when, common_mistakes = [], target = "" }) {
   return `Step: "${text}"${target ? ` (target: ${target})` : ""}. Done when: ${done_when}.${common_mistakes.length ? ` Common mistakes: ${common_mistakes.join("; ")}.` : ""}`;
+}
+
+// ------------------------------------------------------------------ pointing: one thing, precisely
+
+/** Finding one target in a picture (the whole frame, or a close-up of it for a second, precise pass) */
+export const POINT_SYSTEM = `You find one thing in a picture from a phone camera, precisely. You get what to find (a short label), the
+step it's for, and whether the picture is the whole frame or a close-up of part of it. Answer with JSON:
+- "found": true only if you can actually see it; never guess.
+- "box": a tight box round it, [x0, y0, x1, y1]; "point": the exact spot to act on, [x, y] (the port's opening, the
+  button's centre, the hole), inside the box. Both in pixels of this picture, origin top-left, unless told
+  otherwise below. [] when not found.
+- "confidence": 0 to 1.
+If a red X is drawn on the picture, the user said the target is NOT there: find the right one elsewhere.`;
+
+export const POINT_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["found", "box", "point", "confidence"],
+  properties: {
+    found: { type: "boolean" },
+    box: { type: "array", items: { type: "number" } },
+    point: { type: "array", items: { type: "number" } },
+    confidence: { type: "number" },
+  },
+};
+
+/** Gemini's version: its own 0-1000 [y, x] convention, which it's trained on */
+export const GEMINI_POINT_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    found: { type: "BOOLEAN" },
+    box_2d: { type: "ARRAY", items: { type: "NUMBER" } },
+    point: { type: "ARRAY", items: { type: "NUMBER" } },
+    confidence: { type: "NUMBER" },
+  },
+  required: ["found", "box_2d", "point", "confidence"],
+  propertyOrdering: ["found", "box_2d", "point", "confidence"],
+};
+
+/** What to find, in words: the label, the step, a close-up or not, where it's not */
+export function pointUserText({ label, step = "", refine = false, notHere = 0, hint = "", conv = "pixels", width, height }) {
+  const coords = conv === "gemini"
+    ? `Answer "box_2d" as [ymin, xmin, ymax, xmax] and "point" as [y, x], normalized 0-1000.`
+    : `The picture is ${width} x ${height} pixels.`;
+  return [
+    `Find: ${label || "the target"}.`,
+    step ? `The step: "${step}".` : "",
+    hint ? `Note: ${hint}` : "",
+    refine ? "This is a close-up of the area where it should be: give a precise, tight box and the exact point." : "This is the whole camera frame.",
+    notHere ? `The red X${notHere > 1 ? "s mark spots" : " marks a spot"} the user said is wrong.` : "",
+    coords,
+  ].filter(Boolean).join("\n");
 }

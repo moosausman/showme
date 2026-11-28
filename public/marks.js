@@ -88,6 +88,38 @@ export class MarkLayer {
     return m;
   }
 
+  /** Move a mark to a better spot (a second, closer look; "Not there"; found again), given in the frame `ref` was
+   *  taken at. It glides there from where it is, rather than popping. */
+  move(m, spec, ref = null) {
+    if (!this.marks.includes(m)) return false;
+    m.spec = { ...spec, kind: m.kind };
+    if (m.label !== (spec.label || m.label)) {
+      m.label = spec.label;
+      if (m.pill) m.pill.textContent = m.label;
+    }
+    if (m.pin) return false; // (AR pins stay put)
+    if (m.anchor) {
+      this.tracker.drop(m.anchor);
+      m.anchor = null;
+    }
+    if (this.tracker?.ready && this.tracker.tw && ref) {
+      m.anchor = this.tracker.anchor(ref, spec.x, spec.y);
+      const a = m.anchor ? this.tracker.get(m.anchor) : null;
+      if (a) {
+        m.u = a.u;
+        m.v = a.v;
+        m.conf = a.conf;
+      }
+    } else {
+      m.u = spec.x;
+      m.v = spec.y;
+    }
+    m.lostSince = 0;
+    m.moved = (m.moved || 0) + 1;
+    m.g.dataset.moved = String(m.moved);
+    return true;
+  }
+
   /** Follow marks that were put on a frozen frame, from the frame `ref` was taken at (back to the live video) */
   follow(ref) {
     if (!this.tracker?.ready) return;
@@ -117,6 +149,7 @@ export class MarkLayer {
         continue;
       }
       if (m.anchor) this.tracker?.drop(m.anchor);
+      for (const id of m.wrongSpots || []) this.tracker?.drop(id);
       if (m.pin) this.ar?.drop(m.pin);
       m.g.classList.add("leaving");
       m.pill?.classList.add("leaving");

@@ -4,7 +4,19 @@ import { cleanLabel, cleanText, LIMITS, normAnswer, normLiveSteps, normMark, nor
 
 test("Gemini points are [y, x] in 0–1000", () => {
   const m = normMark({ kind: "arrow", point: [250, 750], label: "HDMI port" }, "gemini");
-  assert.deepEqual(m, { kind: "arrow", x: 0.75, y: 0.25, w: 0, h: 0, label: "HDMI port" });
+  assert.deepEqual(m, { kind: "arrow", x: 0.75, y: 0.25, w: 0, h: 0, label: "HDMI port", point: [0.75, 0.25], box: null });
+});
+
+test("a mark has a tight box and an exact point: an arrow sits on the point, a circle round the box", () => {
+  const a = normMark({ kind: "arrow", point: [300, 420], box: [280, 400, 320, 460], label: "HDMI" }, "gemini");
+  assert.deepEqual([a.x, a.y], [0.42, 0.3]); // (the point, not the box's centre)
+  assert.deepEqual(a.box, [0.4, 0.28, 0.46, 0.32]);
+  assert.equal(a.w, 0.06);
+  const c = normMark({ kind: "circle", point: [300, 420], box: [280, 400, 320, 460] }, "gemini");
+  assert.deepEqual([c.x, c.y], [0.43, 0.3]); // (the box's centre)
+  assert.deepEqual(c.point, [0.42, 0.3]);
+  // a box alone: its centre is the point
+  assert.deepEqual(normMark({ kind: "box", box: [0, 0, 500, 500] }, "gemini").point, [0.25, 0.25]);
 });
 
 test("Gemini boxes are [ymin, xmin, ymax, xmax]; a circle sits at the box's centre", () => {

@@ -1,0 +1,22 @@
+[
+  {
+    "file": "router-back.jpg",
+    "question": "Where's the reset hole?",
+    "label": "reset hole",
+    "box": [0.42, 0.55, 0.47, 0.61],
+    "small": true
+  },
+  {
+    "file": "laptop-side.jpg",
+    "question": "Which port is HDMI?",
+    "label": "HDMI port",
+    "box": [0.31, 0.48, 0.40, 0.56],
+    "small": true
+  },
+  {
+    "file": "coffee-machine.jpg",
+    "question": "Where does the water go?",
+    "label": "water tank",
+    "box": [0.10, 0.20, 0.45, 0.80]
+  }
+]

@@ -19,6 +19,8 @@ import { canRecord, clipName, Recorder } from "./recorder.js";
 import { ARView, arSupported } from "./xr.js";
 import { cleanVerdict, judge, newJudge, recap } from "./lib/verdict.js";
 import { Talk } from "./talk.js";
+import { Pointer } from "./pointing.js";
+import { isSmall } from "./lib/pointing.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -78,6 +80,13 @@ const sound = new Sound();
 const tracker = new Tracker();
 const grabber = new FrameGrabber({ stamp: params.get("stamp") !== "0" });
 const snapGrabber = new FrameGrabber({ longSide: 1024, quality: 0.8, stamp: false });
+// finding targets precisely: a second, close-up look at small ones; "Not there"; a lost mark found again
+const pointer = new Pointer({
+  api: (path, opts) => api(path, opts),
+  provider: () => (MOCK || S.ar ? null : S.server?.pointing?.provider || null),
+  choice: () => claudeChoice(S.settings, "point"),
+});
+pointer.onPassed = (t) => (S.timings.point = t);
 
 const bounds = () => {
   const r = overlay.getBoundingClientRect();
@@ -321,8 +330,9 @@ function runTool(name, args) {
         renderCard();
       }
       marks.clear((m) => m.step === step || m.step === 0 || step === 0);
-      for (const spec of specs) marks.add(spec, { ref: frame?.ref ?? null, step });
+      const placed = specs.map((spec) => marks.add(spec, { ref: frame?.ref ?? null, step }));
       marks.setDim(false);
+      if (frame) lookAgain(placed, frame.id);
       if (S.task && !S.task.shot && specs.length) setTimeout(() => takeShot().then((shot) => S.task && !S.task.shot && shot && ((S.task.shot = shot), keepTask())), 600);
       if ($("banner").dataset.kind === "need_view") banner(null);
       return { ok: true, frame_id: frame?.id ?? null, placed: specs.length, ...(specs.length < (args.marks?.length || 0) ? { note: "some marks had no valid point or box" } : {}) };
@@ -449,7 +459,9 @@ function onCheck(v) {
     else {
       if (S.engine === "claude") playClip("wrong");
       tell(d.text);
-      client?.sendText(`[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Call point_at for the right target again. Say nothing.`);
+      const m = currentMark();
+      if (S.engine === "claude" && pointer.ready && m?.label) findAgain(m, { hint: `The user made a mistake: ${d.text} Point at the right target.` });
+      else client?.sendText(`[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Call point_at for the right target again. Say nothing.`);
     }
   } else if (d.action === "hint") {
     client?.sendText(`[phone] hint: The user has been on step ${n} for a while without progress. Give one short, useful hint, no new steps.`);
@@ -475,11 +487,73 @@ function finishTask() {
   else tell(`All done: ${S.recap}.`);
 }
 
-/** The tracker lost a mark: ask the model to point again */
+/** The tracker lost a mark: find it again (with the pointing model when there is one, else ask the live model) */
 function repoint(m) {
   if (S.mode !== "live" || !client?.ready) return;
   const step = m.step || S.current + 1;
+  if (pointer.ready && m.label && S.engine === "claude") return findAgain(m, {});
   client.sendText(`[phone] Re-point step ${step}: I lost track of "${m.label || "the target"}". Call point_at again from the newest frame (or need_view if you can't see it).`);
+}
+
+/** After marks are placed from a frame: a second look. Small targets get a close-up pass. With Gemini to point and
+ *  Claude to talk, every target also gets Gemini's own coordinates (it's trained for them), on the whole frame. */
+function lookAgain(placed, frameId) {
+  const p = S.server?.pointing;
+  if (!pointer.ready || !p) return;
+  const claudeTalks = S.engine === "claude";
+  const aspect = (video.videoWidth || 16) / (video.videoHeight || 9);
+  for (const m of placed) {
+    if (!m.label) continue;
+    const small = isSmall(m.spec, aspect);
+    const full = p.provider === "gemini" && claudeTalks;
+    if (!full && (!small || p.passes === "one")) continue;
+    const step = S.steps[(m.step || S.current + 1) - 1]?.text || "";
+    m.g.dataset.refining = "1";
+    pointer.refine(m.spec, frameId, { full, step }).then((out) => {
+      delete m.g.dataset.refining;
+      if (out?.spec) marks.move(m, out.spec, out.ref);
+    });
+  }
+}
+
+/** Find a mark's target afresh in the current frame; `notHere` spots are where the user said it isn't */
+async function findAgain(m, { hint = "", notHere = [] } = {}) {
+  if (m.finding) return;
+  m.finding = true;
+  m.g.dataset.refining = "1";
+  try {
+    const step = S.steps[(m.step || S.current + 1) - 1]?.text || "";
+    const out = await pointer.find(m.label, { kind: m.kind, step, hint, notHere });
+    if (out?.spec) marks.move(m, out.spec, out.ref);
+    return out;
+  } finally {
+    m.finding = false;
+    delete m.g?.dataset.refining;
+  }
+}
+
+/** "Not there": the mark's on the wrong thing. Point again, telling the model where it isn't. */
+async function notThere() {
+  const m = currentMark() || marks.marks.find((x) => x.state !== "off");
+  if (!m) return;
+  navigator.vibrate?.(20);
+  // (each wrong spot is tracked, so it can be shown where it is now, a red X on the picture the model's sent)
+  m.wrongSpots = [...(m.wrongSpots || []), tracker.tw ? tracker.anchor(tracker.ref(), m.u, m.v) : null].filter(Boolean).slice(-3);
+  const spots = m.wrongSpots.map((id) => tracker.get(id)).filter(Boolean).map((a) => [a.u, a.v]);
+  if (!spots.length) spots.push([m.u, m.v]);
+  if (pointer.ready && m.label) {
+    toast("Looking again…", 1500);
+    const out = await findAgain(m, { notHere: spots });
+    if (out?.notFound) {
+      const text = `I can't find the ${m.label}. Show me more of it.`;
+      banner("need_view", text, 6000);
+      tell(text, "show");
+    }
+    return;
+  }
+  // (no pointing model: ask the live model)
+  const [u, v] = spots[spots.length - 1];
+  client?.sendText(`[phone] not_there: The user says the mark for "${m.label || "the target"}" on step ${m.step || S.current + 1} (at [${Math.round(v * 1000)}, ${Math.round(u * 1000)}] in the newest frame, [y, x] 0-1000) is on the wrong thing. Look again and call point_at for the right spot. Say nothing.`);
 }
 
 // ------------------------------------------------------------------ live mode
@@ -823,6 +897,7 @@ function onFrame() {
   S.frameNo = (S.frameNo || 0) + 1;
   S.trackMs = (S.trackMs ?? 8) * 0.95 + (tracker.stats.ms || 0) * 0.05;
   if (S.trackMs < 24 || S.frameNo % 2 === 0) tracker.process(video, vw, vh);
+  if (pointer.waiting.length) pointer.take(video, tracker.ref());
   if (S.mode !== "live" || S.phase !== "live" || !client?.ready) return;
   const now = performance.now();
   if (S.engine === "claude") maybeCheck(vw, vh, now);
@@ -832,6 +907,7 @@ function onFrame() {
   S.lastFrameAt = now;
   const frame = grabber.grab(video, vw, vh, tracker.ref());
   const c = client;
+  if (pointer.ready) pointer.keep(frame.id, video, frame.ref);
   grabber.jpeg().then((b64) => c === client && c.sendFrame(b64, frame));
 }
 
@@ -922,9 +998,10 @@ async function ask(question) {
   S.busy = true;
   app.dataset.busy = "true";
   updateStatus();
-  // freeze the frame being asked about
+  // freeze the frame being asked about (and keep it at full resolution, for close-ups of small targets)
   const ref = tracker.ref();
   const shot = snapGrabber.grab(video, vw, vh, ref);
+  const still = pointer.ready && typeof createImageBitmap === "function" ? createImageBitmap(video).catch(() => null) : null;
   frozen.width = shot.w;
   frozen.height = shot.h;
   frozen.getContext("2d").drawImage(shot.canvas, 0, 0);
@@ -950,6 +1027,7 @@ async function ask(question) {
       });
     }
     showAnswer(answer, question);
+    if (still) lookCloser(await still, ref);
   } catch (err) {
     if (err.status === 401) return codeRejected();
     const msg = err.status === 429 ? `Too many questions for now. Try again in ${Math.ceil((err.retryAfter || 60) / 60)} min.` : err.status === 413 ? "That photo was too big." : `Couldn't get an answer: ${err.message}`;
@@ -984,6 +1062,27 @@ function showAnswer(a, question) {
   if (!S.steps.length || a.need_view) unfreeze();
   showSnapshotMarks();
   renderCard();
+}
+
+/** Snapshot mode: a close-up look at each small target in the answer, on the frozen frame (the marks on screen move) */
+async function lookCloser(bitmap, ref) {
+  if (!bitmap) return;
+  const f = { bitmap, ref, w: bitmap.width, h: bitmap.height };
+  const steps = S.steps;
+  try {
+    for (const [i, step] of steps.entries()) {
+      for (const [j, spec] of (step.marks || []).entries()) {
+        if (!spec.label || !isSmall(spec, f.w / f.h)) continue;
+        const out = await pointer.look(f, spec, { full: false, step: step.text });
+        if (S.steps !== steps || !out?.spec) continue;
+        step.marks[j] = out.spec;
+        const m = marks.marks.find((x) => x.spec === spec);
+        if (m && i === S.current) marks.move(m, out.spec, S.frozen ? null : ref);
+      }
+    }
+  } finally {
+    bitmap.close?.();
+  }
 }
 
 /** In snapshot mode, the current step's marks (on the frozen frame, or followed on the live video) */
@@ -1631,6 +1730,7 @@ $("btn-back").addEventListener("click", () => {
   else goToStep(S.current - 1, { tellModel: true, why: "tapped Back" });
 });
 $("btn-live").addEventListener("click", unfreeze);
+$("btn-notthere").addEventListener("click", notThere);
 const talkBtn = $("btn-talk");
 talkBtn.addEventListener("pointerdown", pressTalk);
 talkBtn.addEventListener("pointerup", releaseTalk);
@@ -1712,6 +1812,8 @@ function timingText() {
     if (t.server) out.push(`  server: ${Object.entries(t.server).map(([k, v]) => `${k} ${Math.round(v)}`).join(" ")}`);
     if (t.frameAge != null) out.push(`  frame age ${Math.round(t.frameAge)}`);
   }
+  const p = S.timings.point;
+  if (p) out.push(`point (${p.passes.map((x) => `${x.provider} ${Math.round(x.ms || 0)}${x.found ? "" : " ✗"}`).join(" → ") || "-"}): ${Math.round(p.ms)} ms${p.found ? "" : ", not found"}`);
   if (c) {
     out.push(`check (${c.reason || "-"}, ${c.model || "?"}${c.cropped ? ", close-up" : ""}): ${c.status}`);
     out.push(`  capture→verdict ${c.capture != null ? Math.round(c.verdict - c.capture) : "–"}  request ${Math.round(c.verdict - c.sent)}`);
@@ -1729,6 +1831,8 @@ function drawOnce(now) {
   buddy.frame(S.phase === "idle" ? null : marks.lead(), now);
   updateStatus();
   drawWave();
+  const showNotThere = !S.done && S.phase !== "idle" && marks.marks.some((m) => m.state !== "off");
+  if ($("btn-notthere").hidden === showNotThere) $("btn-notthere").hidden = !showNotThere;
   if (DEBUG) {
     const t = tracker.stats;
     const head = S.ar ? `AR ${S.ar.tracking ? "tracking" : "lost"} · pins ${S.ar.pins.size} · ${JSON.stringify(S.ar.features)}` : `pts ${t.points} good ${t.good} in ${t.inliers} q ${(t.quality || 0).toFixed(2)} ${(t.ms || 0).toFixed(1)}ms fails ${t.fails}`;

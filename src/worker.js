@@ -3,10 +3,12 @@
 //   GET  /api/session      is this access code good, and what's available (live? which snapshot providers?)
 //   POST /api/live-token   a short-lived Gemini Live token, with the session's setup locked into it
 //   POST /api/ask          snapshot mode: a photo and a question → steps and marks
+//   POST /api/turn, /api/check, /api/say, /api/listen, /api/stt-token, /api/ping   Claude live (see each below)
+//   POST /api/point        find one target precisely (Gemini when there's a key for it, else Claude)
 //
 // The API keys never leave the Worker. Every /api route needs the access code (X-Access-Code) and is rate limited.
 import { LIVE_VOICES, liveSetup } from "./prompts.js";
-import { claudeCheck, claudeTurn, claudeTurnStream, PROVIDERS, ProviderError } from "./providers.js";
+import { claudeCheck, claudeTurn, claudeTurnStream, pointAt, pointProvider, PROVIDERS, ProviderError } from "./providers.js";
 import { ELEVEN_VOICES, elevenListen, elevenSay, elevenSttToken, VoiceError } from "./voice.js";
 import { JOB_DEFAULTS, modelFor } from "./models.js";
 
@@ -22,6 +24,8 @@ const LIMITS = {
   listen: { max: 300, windowMs: 10 * 60 * 1000 },
   stt: { max: 120, windowMs: 10 * 60 * 1000 },
   ping: { max: 600, windowMs: 10 * 60 * 1000 },
+  // finding a target again (a second, close-up pass; "Not there"; a lost mark)
+  point: { max: 300, windowMs: 10 * 60 * 1000 },
 };
 
 const SECURITY_HEADERS = {
@@ -292,6 +296,36 @@ async function check(request, env, deps) {
   }
 }
 
+/** POST /api/point: {image, width, height, label, step?, refine?, not_here?, hint?, provider?, model?} → one target,
+ *  found or not: {found, point: [x, y], box: [x0, y0, x1, y1] (0–1 of the picture), confidence, provider, model} */
+async function point(request, env, deps) {
+  const { body, error } = await readJson(request, Math.ceil(MAX_IMAGE_BYTES * 1.4) + 8 * 1024);
+  if (error) return fail(error === "too_large" ? 413 : 400, error);
+  const f = frameOf(body);
+  if (f.error) return f.error;
+  const str = (v, n) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
+  const label = str(body.label, 40);
+  if (!label) return fail(400, "no_label");
+  const req = {
+    ...f,
+    label,
+    step: str(body.step, 160),
+    hint: str(body.hint, 200),
+    refine: body.refine === true,
+    notHere: Math.max(0, Math.min(5, Math.round(Number(body.not_here)) || 0)),
+    provider: body.provider === "gemini" || body.provider === "claude" ? body.provider : "",
+    model: claudeChoice(body).model,
+  };
+  const t0 = Date.now();
+  try {
+    const out = await (deps.pointAt || pointAt)(env, req, { fetchImpl: deps.fetch, client: deps.claude });
+    return json({ ...out, ms: Date.now() - t0 });
+  } catch (err) {
+    const status = err.status === 429 ? 429 : err.status === 503 ? 503 : 502;
+    return fail(status, "point_failed", { message: String(err?.message || err).slice(0, 300) });
+  }
+}
+
 /** POST /api/say: {text, voice} → spoken MP3 (ElevenLabs) */
 async function say(request, env, deps) {
   const { body, error } = await readJson(request, 8 * 1024);
@@ -350,7 +384,7 @@ export function makeWorker(deps = {}) {
         if (env.ASSETS) return env.ASSETS.fetch(request);
         return new Response("Not found", { status: 404 });
       }
-      const route = { "/api/session": "session", "/api/live-token": "token", "/api/ask": "ask", "/api/turn": "turn", "/api/check": "check", "/api/say": "say", "/api/listen": "listen", "/api/stt-token": "stt", "/api/ping": "ping" }[url.pathname];
+      const route = { "/api/session": "session", "/api/live-token": "token", "/api/ask": "ask", "/api/turn": "turn", "/api/check": "check", "/api/say": "say", "/api/listen": "listen", "/api/stt-token": "stt", "/api/ping": "ping", "/api/point": "point" }[url.pathname];
       if (!route) return fail(404, "not_found");
       const method = route === "session" ? "GET" : "POST";
       if (request.method !== method) return fail(405, "method_not_allowed", {}, { allow: method });
@@ -376,6 +410,8 @@ export function makeWorker(deps = {}) {
             claudeModel: modelFor("plan", env).model,
             claudeEffort: modelFor("plan", env).effort,
             jobs: Object.fromEntries(Object.keys(JOB_DEFAULTS).map((job) => [job, modelFor(job, env)])),
+            // what finds targets precisely, and when it's asked
+            pointing: { provider: pointProvider(env), passes: env.POINT_PASSES === "one" ? "one" : "two" },
           });
         }
         if (route === "token") return await liveToken(request, env, d.fetch);
@@ -384,6 +420,7 @@ export function makeWorker(deps = {}) {
         if (route === "say") return await say(request, env, d);
         if (route === "listen") return await listen(request, env, d);
         if (route === "stt") return await sttToken(env, d);
+        if (route === "point") return await point(request, env, d);
         // (warms the connection the moment the talk button's pressed)
         if (route === "ping") return json({ ok: true });
         return await ask(request, env, d);

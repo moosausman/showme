@@ -222,7 +222,7 @@ test("gemini(): asks for JSON in its own convention and normalises it", async ()
   assert.equal(sent.init.headers["x-goog-api-key"], "k");
   assert.equal(sent.body.generationConfig.responseMimeType, "application/json");
   assert.equal(sent.body.contents[0].parts[0].inlineData.data, IMG);
-  assert.deepEqual(a.steps[0].marks[0], { kind: "arrow", x: 0.25, y: 0.5, w: 0, h: 0, label: "HDMI" });
+  assert.deepEqual(a.steps[0].marks[0], { kind: "arrow", x: 0.25, y: 0.5, w: 0, h: 0, label: "HDMI", point: [0.25, 0.5], box: null });
   assert.equal(a.caution, null);
   await assert.rejects(gemini({ GEMINI_API_KEY: "k" }, { image: IMG }, async () => new Response("no", { status: 500 })), ProviderError);
 });
@@ -239,7 +239,7 @@ test("claude(): structured output in pixels, normalised; a refusal or two bad an
   };
   const good = { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ say: "ok", caution: "", need_view: "", steps: [{ text: "Press", done_when: "", marks: [{ kind: "circle", label: "Reset", point: [], box: [100, 100, 300, 200] }] }] }) }] };
   const a = await claude({ CLAUDE_SNAPSHOT_MODEL: "claude-sonnet-5-5" }, { image: IMG, width: 400, height: 400, question: "q" }, fake([good]));
-  assert.deepEqual(a.steps[0].marks[0], { kind: "circle", x: 0.5, y: 0.375, w: 0.5, h: 0.25, label: "Reset" });
+  assert.deepEqual(a.steps[0].marks[0], { kind: "circle", x: 0.5, y: 0.375, w: 0.5, h: 0.25, label: "Reset", point: [0.5, 0.375], box: [0.25, 0.25, 0.75, 0.5] });
   const p = calls[0];
   assert.equal(p.model, "claude-sonnet-5-5");
   assert.equal(p.output_config.format.type, "json_schema");
@@ -282,7 +282,7 @@ test("claudeTurn: Claude's answer in pixels becomes the same tool calls Gemini L
   const point = out.actions.find((a) => a.name === "point_at").args;
   assert.equal(point.step, 1);
   assert.deepEqual(point.marks[0], { kind: "arrow", label: "HDMI port", point: [750, 500] });
-  assert.deepEqual(point.marks[1], { kind: "circle", label: "Input", box: [250, 250, 500, 750] });
+  assert.deepEqual(point.marks[1], { kind: "circle", label: "Input", point: [375, 500], box: [250, 250, 500, 750] });
   const p = c.calls[0];
   assert.equal(p.output_config.format.type, "json_schema");
   assert.match(p.system[0].text, /showme/);
@@ -506,4 +506,51 @@ test("/api/say as PCM, /api/stt-token, /api/ping", async () => {
   assert.match(urls[1], /\/v1\/single-use-token\/realtime_scribe$/);
   assert.equal((await w.fetch(req("/api/stt-token", { body: {} }), ENV)).status, 503);
   assert.deepEqual(await (await w.fetch(req("/api/ping", { body: {} }), ENV)).json(), { ok: true });
+});
+
+// ------------------------------------------------------------------ pointing
+
+test("/api/point: Gemini (when there's a key) in its 0–1000 [y, x]; else Claude in pixels; both come back 0–1", async () => {
+  let sent = null;
+  const gFetch = async (url, init) => {
+    sent = { url, body: JSON.parse(init.body) };
+    const text = JSON.stringify({ found: true, box_2d: [400, 200, 600, 300], point: [500, 250], confidence: 0.9 });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }], usageMetadata: { promptTokenCount: 300, candidatesTokenCount: 20 } }));
+  };
+  const w = makeWorker({ fetch: gFetch });
+  const body = { image: IMG, width: 512, height: 512, label: "HDMI port", step: "Plug it in", refine: true, not_here: 1 };
+  const g = await (await w.fetch(req("/api/point", { body }), { ...ENV, GEMINI_API_KEY: "g" })).json();
+  assert.equal(g.provider, "gemini");
+  assert.match(sent.url, /models\/gemini-3\.7-flash:generateContent$/);
+  assert.match(sent.body.contents[0].parts[1].text, /Find: HDMI port[\s\S]*close-up[\s\S]*red X marks a spot[\s\S]*0-1000/);
+  assert.deepEqual(g.point, [0.25, 0.5]);
+  assert.deepEqual(g.box, [0.2, 0.4, 0.3, 0.6]);
+  assert.deepEqual(g.usage, { input_tokens: 300, output_tokens: 20 });
+
+  // Claude: Haiku, no extended thinking, pixels of the picture
+  const c = fakeClaude({ found: true, box: [100, 200, 140, 260], point: [120, 230], confidence: 0.8 });
+  const w2 = makeWorker({ claude: c });
+  const noGemini = { ...ENV, GEMINI_API_KEY: "" };
+  const r = await (await w2.fetch(req("/api/point", { body }), noGemini)).json();
+  assert.equal(r.provider, "claude");
+  assert.deepEqual(r.point, [120 / 512, 230 / 512]);
+  assert.equal(c.calls[0].model, "claude-haiku-5-5");
+  assert.deepEqual(c.calls[0].thinking, { type: "disabled" });
+  assert.match(c.calls[0].messages[0].content[1].text, /512 x 512 pixels/);
+  // the request can ask for Claude even with a Gemini key (the eval does)
+  const r2 = await (await w2.fetch(req("/api/point", { body: { ...body, provider: "claude" } }), { ...ENV, GEMINI_API_KEY: "g" })).json();
+  assert.equal(r2.provider, "claude");
+  // not found; a label is needed
+  const nf = makeWorker({ claude: fakeClaude({ found: false, box: [], point: [], confidence: 0.2 }) });
+  const n = await (await nf.fetch(req("/api/point", { body }), noGemini)).json();
+  assert.deepEqual([n.found, n.point, n.box], [false, null, null]);
+  assert.equal((await w2.fetch(req("/api/point", { body: { ...body, label: "" } }), ENV)).status, 400);
+});
+
+test("the session says what points, and how many passes", async () => {
+  const w = makeWorker();
+  const s = await (await w.fetch(req("/api/session", { method: "GET" }), { ...ENV, GEMINI_API_KEY: "g" })).json();
+  assert.deepEqual(s.pointing, { provider: "gemini", passes: "two" });
+  const s2 = await (await w.fetch(req("/api/session", { method: "GET" }), { ...ENV, GEMINI_API_KEY: "", POINT_PASSES: "one" })).json();
+  assert.deepEqual(s2.pointing, { provider: "claude", passes: "one" });
 });

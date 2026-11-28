@@ -89,6 +89,8 @@ if (fake) {
   // (Claude live stand-ins: a check that always says "not yet", a turn that says hello)
   deps.claudeCheck = async () => ({ status: "not_yet", what_is_off: "", confidence: 0.5 });
   deps.claudeTurn = async () => ({ say: "Hello from the stand-in.", actions: [] });
+  // (pointing: always the middle of the picture)
+  deps.pointAt = async () => ({ found: true, point: [0.5, 0.5], box: [0.45, 0.45, 0.55, 0.55], confidence: 0.5, provider: "claude", model: "claude-haiku-5-5", usage: { input_tokens: 400, output_tokens: 30 } });
   deps.claudeTurnStream = async (env, req, { write, tts }) => {
     write({ t: "time", stage: "ttft", ms: 5 });
     write({ t: "sayd", text: "Hello from the stand-in." });

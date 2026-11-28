@@ -4,9 +4,9 @@ node_modules/
 test/videos/*.y4m
 test/videos/*.json
 test/out/
-test/photos/*
-!test/photos/.gitkeep
-!test/photos/labels.example.json
+test/pointing/*
+!test/pointing/labels.example.json
+!test/pointing/README.md
 .DS_Store
 test/checks/*/
 test/checks/labels.json

@@ -172,7 +172,7 @@ button { cursor: pointer; }
 .step-when::before { content: "Moves on when "; color: #7d8592; }
 #app[data-mode="snapshot"] .step-when::before { content: "Done when "; }
 .card-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
-.btn { border: 0; border-radius: 14px; padding: 10px 18px; font-weight: 700; background: var(--ink); color: #161200; min-height: 44px; }
+.btn { border: 0; border-radius: 14px; padding: 10px 18px; font-weight: 700; background: var(--ink); color: #161200; min-height: 44px; white-space: nowrap; }
 .btn.ghost { background: rgba(255, 255, 255, .1); color: var(--text); }
 .btn:disabled { opacity: .35; }
 /* something's off: the card turns orange, shakes once, and says what */

@@ -210,6 +210,29 @@ SNAPSHOT (fallback)
 - **Fallback:** if the live connection fails twice, or replies keep taking more than 3 seconds, it switches to
   snapshot mode and says so.
 
+### Pointing precisely ([`public/pointing.js`](public/pointing.js), [`public/lib/pointing.js`](public/lib/pointing.js))
+
+- **A box and a point.** Every mark comes with a tight box round the target (what to highlight) and a point on the
+  exact spot to act on (the port's opening, the button's centre). Arrows sit on the point; circles and boxes go round
+  the box.
+- **Two passes for small targets.** When a target's box is under 12% of the frame (ports, holes, buttons, switches),
+  the phone crops a square round it from the full-resolution frame the model saw (a quarter of the frame wide, or
+  three times the target), sends it to `/api/point` for a precise box and point, maps that back to the frame, and the
+  mark glides there. The phone keeps the last six frames it sent, at full resolution, for this.
+- **Correcting for lag.** Each answer is about a frame the phone sent a moment ago, and the phone has moved since. The
+  frame's tracker reference goes with it, so the mark is placed where that spot is *now* (the tracker's history
+  carries it from that frame to the current one), and then follows it.
+- **Gemini for coordinates.** With a Gemini key on the server, `/api/point` uses `gemini-3.7-flash`
+  (`GEMINI_POINT_MODEL`), which is trained to give `[y, x]` and `[ymin, xmin, ymax, xmax]` in 0–1000, and every
+  target Claude points at gets Gemini's own look too. Claude still plans and talks. Without a Gemini key, Claude Haiku
+  5.5 does the pointing. `POINT_PROVIDER` (`gemini` / `claude`) and `POINT_PASSES` (`two` / `one`) override it.
+- **"Not there".** When a mark is on the wrong thing, tap Not there on the card. The phone draws a red X on each spot
+  it was told is wrong, asks again on the current frame (with the close-up pass for a small target) and moves the
+  mark. If it can't find it, it asks you to show more.
+- **Found again.** A mark the tracker has lost, or a target after a mistake, is found the same way (no words needed),
+  instead of a whole Claude turn.
+- **Snapshot mode** gives small targets the same close-up look on the frozen photo.
+
 ### Making the arrows stick ([`public/tracker.js`](public/tracker.js))
 
 The model sees about one frame a second, and its answer arrives up to a second or more after the frame it looked at.
@@ -293,6 +316,9 @@ src/worker.js        routes, access code, rate limits, /api/session, /api/live-t
 src/providers.js     snapshot: gemini(), claude() (Anthropic SDK, structured output, server-side refusal fallback);
                      Claude live: the streamed turn (words, then speech, then actions), the quick check
 src/models.js        which Claude model and effort each job uses
+public/pointing.js   the close-up second pass, "Not there", finding a mark again (POST /api/point)
+public/lib/pointing.js  the close-up's crop, mapping it back, hit and overlap (shared with the pointing eval)
+public/lib/prices.js the prices (Claude, Gemini, ElevenLabs), in one place
 src/saystream.js     picks the spoken part out of Claude's streamed answer, sentence by sentence
 src/prompts.js       the live system instruction and tool declarations; the snapshot prompt and schemas
 public/app.js        the state machine: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; error;
@@ -387,12 +413,15 @@ port; the run above was the worst of them. Before the per-mark patch learnt to s
 latency, a mark placed from the wrong frame was 17% off.
 
 ```bash
-node test/eval-pointing.mjs --live
+node test/eval-pointing.mjs --code YOUR_CODE
 ```
 
-This is the pointing eval: your own photos, with targets labelled in `test/photos/labels.json` (see
-`labels.example.json`). It reports the hit rate for Gemini against Claude in snapshot mode, and with `--live` for the
-same photos as single frames in a Live session. It runs against a server with real keys, so it costs money.
+This is the pointing eval: your own photos in `test/pointing/`, with each target labelled in
+`test/pointing/labels.json` (see [`test/pointing/README.md`](test/pointing/README.md)). For each approach (Claude's
+plan turn, snapshot mode, Claude Haiku and Sonnet, Gemini if the server has its key, each with and without the
+close-up second pass) it reports the hit rate (overall and on small targets), how well the box fits, the median and
+p90 latency, and the cost per photo, then names the best (and the server settings for it). It runs against a server
+with real keys, so it costs money.
 
 ## What's verified and what isn't
 
@@ -416,7 +445,8 @@ same photos as single frames in a Live session. It runs against a server with re
   - **How well the real model picks `done_when` moments and frame numbers.** That needs a phone and real tasks.
   - **iPhone Safari, the home-screen app, Android, AirPods.** Live mode has its own echo guard: while showme talks,
     quiet mic input is sent as silence, so its own voice doesn't interrupt it.
-- **To do first with real keys:** confirm the model names, run a session, and run `test/eval-pointing.mjs`.
+- **To do first with real keys:** confirm the model names, run a session, and run `test/eval-pointing.mjs`
+  (then set `POINT_PROVIDER`, `POINT_PASSES` and `CLAUDE_POINT_MODEL` to what it picks).
 
 ## Cost and abuse
 
