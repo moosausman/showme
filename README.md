@@ -100,6 +100,27 @@ At the end, a one-line recap: "3 steps, 1 fix". With Gemini Live, the model repo
   time to verdict on real photos and clips. It gates the speed work: at least 90% correct and zero false "done".
   [`test/checks/README.md`](test/checks/README.md) lists exactly what to record.
 
+## Push to talk
+
+The mic is **off** until you hold the big button at the bottom ([`public/talk.js`](public/talk.js)). Or, with
+Settings → Talking → Tap, tap to start; it stops by itself after ~1.2 s of quiet.
+- **The mic:** asked for with its own `getUserMedia`, separate from the camera, with echo cancellation, noise
+  suppression and auto gain. Its track is stopped the moment you let go, so the phone's mic light goes off.
+- **Accidental taps:** in hold mode, a press under ~250 ms sends nothing.
+- **Talking over it:** pressing while showme is talking stops its voice at once, then listens.
+- **Without the mic:** the camera check loop keeps running, so steps still move on by themselves. Back, Repeat and
+  Next are on the card.
+- **The button shows the state:**
+  - idle: dimmed;
+  - listening: it glows, with a live waveform and live words where the engine gives them;
+  - thinking: three dots;
+  - speaking: a speaker.
+- **Gemini Live:** automatic voice detection is off in the session setup
+  (`realtimeInputConfig.automaticActivityDetection.disabled`). The phone sends `activityStart` when you press and
+  `activityEnd` when you let go.
+- **Claude:** what you said while holding goes to ElevenLabs speech-to-text, or to the browser's own recognition.
+- **On a computer:** hold the space bar.
+
 ## Running it with Claude (and ElevenLabs)
 
 Put your keys in `.dev.vars` (copy `.dev.vars.example`). For a deployed copy, use `wrangler secret put` instead.
@@ -113,14 +134,14 @@ GEMINI_API_KEY=                  # optional: Gemini Live as the other engine
 
 Claude has no real-time voice-and-video API, so Claude live mode ([`public/claude-live.js`](public/claude-live.js))
 is built from turns:
-- **Ears:** a voice detector on the mic cuts out what you say, and ElevenLabs speech-to-text turns it into words
-  (`/api/listen`, `scribe_v2`). Without ElevenLabs, the browser's own speech recognition does it.
+- **Ears:** what you say while holding the talk button goes to ElevenLabs speech-to-text (`/api/listen`,
+  `scribe_v2`). Without ElevenLabs, the browser's own speech recognition does it.
 - **Brain:** each thing you say goes to Claude with the newest camera frame, the steps and the conversation
   (`/api/turn`, structured output). Claude answers with what to say and the same actions Gemini Live takes (steps,
   marks, step done, need a view, caution). Claude saw exactly the frame it points in, so marks land without guessing
   which frame it meant.
-- **Voice:** ElevenLabs text-to-speech (`/api/say`, `eleven_flash_v2_5`), or the phone's own voice. Talking over it
-  stops it.
+- **Voice:** ElevenLabs text-to-speech (`/api/say`, `eleven_flash_v2_5`), or the phone's own voice. Pressing the
+  talk button stops it.
 - **Watching:** while a step is open, every 2.5 s Claude is asked whether the step's `done_when` shows in the newest
   frame (`/api/check`). When it does, Claude says "nice" and points at the next step.
 

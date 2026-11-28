@@ -212,7 +212,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   await context.addInitScript(() => localStorage.setItem("showme:settings", JSON.stringify({ voice: "Kore", lang: "fr-FR" })));
   const conns = [];
   await page.routeWebSocket(/generativelanguage\.googleapis\.com/, (ws) => {
-    const c = { url: ws.url(), setup: null, frames: 0, audio: 0, texts: [], responses: [] };
+    const c = { url: ws.url(), setup: null, frames: 0, audio: 0, texts: [], responses: [], events: [] };
     conns.push(c);
     ws.onMessage((raw) => {
       const msg = JSON.parse(String(raw));
@@ -232,14 +232,38 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
         return;
       }
       if (msg.realtimeInput?.video) c.frames++;
-      if (msg.realtimeInput?.audio) c.audio++;
+      if (msg.realtimeInput?.audio) {
+        c.audio++;
+        if (c.events.at(-1) !== "audio") c.events.push("audio");
+      }
+      if (msg.realtimeInput?.activityStart) c.events.push("start");
+      if (msg.realtimeInput?.activityEnd) c.events.push("end");
       if (msg.realtimeInput?.text) c.texts.push(msg.realtimeInput.text);
       if (msg.toolResponse) c.responses.push(...msg.toolResponse.functionResponses);
     });
   });
   await page.goto(`${BASE}/?code=test`);
   await page.click("#btn-start");
-  await page.waitForTimeout(3600);
+  await page.waitForTimeout(1500);
+  const before = conns[0]?.audio ?? -1;
+  // a tap too short to count: nothing sent
+  const btn = await page.locator("#btn-talk").boundingBox();
+  await page.mouse.move(btn.x + btn.width / 2, btn.y + btn.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(90);
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const afterTap = [...(conns[0]?.events ?? [])];
+  // hold to talk for 1.5 s
+  await page.mouse.down();
+  await page.waitForTimeout(700);
+  const held = await page.evaluate(() => ({ state: document.getElementById("btn-talk").dataset.state, tracks: window.__showme.talk.stream?.getAudioTracks().map((t) => t.readyState) }));
+  await shot(page, "talk-listening");
+  await page.waitForTimeout(800);
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const released = await page.evaluate(() => ({ stream: !!window.__showme.talk.stream, state: document.getElementById("btn-talk").dataset.state }));
+  await page.waitForTimeout(1200);
   await shot(page, "protocol-1-live");
   await page.waitForTimeout(3000);
   const status = await page.textContent("#status-text");
@@ -250,7 +274,13 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   check(a && a.url.includes("BidiGenerateContentConstrained?access_token=auth_tokens%2Ffake"), `first connection URL: ${a?.url}`);
   check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 7, "setup missing model or tools");
   check(a.frames >= 3 && a.frames <= 6, `expected ~1 frame a second, got ${a.frames} in ~4 s`);
-  check(a.audio >= 40, `expected mic audio chunks, got ${a.audio}`);
+  check(before === 0, `audio was sent before the button was held (${before} chunks)`);
+  check(afterTap.length === 0, `a 90 ms tap sent something: ${afterTap}`);
+  check(held.state === "listening" && held.tracks?.[0] === "live", `while held: ${JSON.stringify(held)}`);
+  check(!released.stream, "the mic stream wasn't let go on release");
+  check(a.events.join(",") === "start,audio,end", `expected start, audio, end; got ${a.events}`);
+  check(a.audio >= 25 && a.audio <= 45, `expected ~1.5 s of audio (~37 chunks), got ${a.audio}`);
+  check(a.setup.realtimeInputConfig?.automaticActivityDetection?.disabled === true, "automatic voice detection is still on");
   check(a.responses.some((r) => r.id === "c1" && r.name === "set_steps" && r.response.ok), "set_steps not answered");
   check(a.responses.some((r) => r.id === "c2" && r.name === "point_at" && r.response.ok && r.response.frame_id > 0), `point_at not answered with a frame: ${JSON.stringify(a.responses)}`);
   check(a.setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName === "Kore", "the chosen voice wasn't used");
@@ -261,7 +291,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   check(!b.texts.some((t) => t.includes("Continuing a task")), "a resumed session was re-told the task");
   check(step === "Step 1 of 2", `card: ${step}`);
   check(nMarks === 1, `marks: ${nMarks}`);
-  check(/Listening|Talking/.test(status), `status: ${status}`);
+  check(/Hold to talk|Talking|Thinking/.test(status), `status: ${status}`);
   await context.close();
 });
 
@@ -373,15 +403,13 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
   await page.waitForSelector("#overlay .mark-arrow", { timeout: 3000 });
   await page.waitForTimeout(600);
   await shot(page, "claude-1-pointing");
-  // a spoken question: half a second of "speech" and then quiet, through the voice detector → ElevenLabs → a turn
-  await page.evaluate(() => {
-    const c = window.__showme.client;
-    for (let k = 0; k < 40; k++) {
-      const pcm = new Int16Array(640);
-      if (k >= 5 && k < 20) for (let i = 0; i < 640; i++) pcm[i] = Math.round(9000 * Math.sin((2 * Math.PI * 220 * (k * 640 + i)) / 16000));
-      c.sendAudio(pcm);
-    }
-  });
+  // a spoken question: hold the button for 1.2 s (the fake mic), let go → a WAV to ElevenLabs → a turn
+  await page.waitForFunction(() => document.getElementById("btn-talk").dataset.state === "idle", null, { timeout: 8000 });
+  const tb = await page.locator("#btn-talk").boundingBox();
+  await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(1200);
+  await page.mouse.up();
   await page.waitForFunction(() => document.getElementById("step-count").textContent === "Step 2 of 2", null, { timeout: 12000 });
   await page.waitForSelector("#overlay .mark-circle", { timeout: 3000 });
   await page.waitForTimeout(500);
@@ -471,6 +499,28 @@ await test("checks: 'can't see' asks to be shown the target, then carries on", a
   check(asked.length > 0, "didn't ask to see the target");
   check(last.count === "Step 2 of 2", `didn't carry on: ${last.count}`);
   void page;
+  await context.close();
+});
+
+// ---------------------------------------------------------------- 10. push to talk: tap mode
+
+await test("push to talk (tap mode): a tap starts listening, a second tap stops it and the mic is let go", async () => {
+  const { context, page } = await phone();
+  await context.addInitScript(() => localStorage.setItem("showme:settings", JSON.stringify({ talk: "tap" })));
+  await page.goto(`${BASE}/?mock=live&speak=0`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#btn-talk[data-state='idle']", { timeout: 8000 });
+  check((await page.textContent("#status-text")) === "Tap to talk", "the status doesn't say how to talk");
+  check(await page.evaluate(() => !window.__showme.talk.stream), "the mic is on before anything was tapped");
+  await page.click("#btn-talk");
+  await page.waitForSelector("#btn-talk[data-state='listening']", { timeout: 3000 });
+  const live = await page.evaluate(() => window.__showme.talk.stream?.getAudioTracks()[0]?.readyState);
+  await page.waitForTimeout(600);
+  await page.click("#btn-talk");
+  await page.waitForTimeout(300);
+  const after = await page.evaluate(() => ({ stream: !!window.__showme.talk.stream, state: document.getElementById("btn-talk").dataset.state }));
+  check(live === "live", `the mic wasn't on while listening: ${live}`);
+  check(!after.stream && after.state !== "listening", `still listening after the second tap: ${JSON.stringify(after)}`);
   await context.close();
 });
 

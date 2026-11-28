@@ -1,8 +1,8 @@
 // Claude live: live mode with Claude as the brain. Claude has no real-time voice-and-video API, so this builds one
 // from turns, with the same interface as LiveClient (the app can't tell them apart):
 //
-//   ears   your voice, cut into what you say by a simple voice detector on the mic, and turned into words by
-//          ElevenLabs (POST /api/listen); or, without ElevenLabs, the browser's own speech recognition
+//   ears   only while the talk button's held (push to talk): that clip turned into words by ElevenLabs
+//          (POST /api/listen); or, without ElevenLabs, the browser's own speech recognition
 //   eyes   the newest camera frame (the app sends one a second)
 //   brain  each time you say something: POST /api/turn with your words, that frame, the steps and the conversation
 //          → what to say and what to do on screen, as the same tool calls Gemini Live makes
@@ -13,12 +13,6 @@
 // Events: open {resumed} · user-text {text} · model-text {text} · turn · tool {id, name, args} · busy {on} ·
 //         check {status, what_is_off, confidence, step, frame} · closed
 
-const RMS_ON = 0.02;
-const START_CHUNKS = 3; // 120 ms of sound starts an utterance
-const END_CHUNKS = 18; // 720 ms of quiet ends it
-const PREROLL = 8; // 320 ms kept from before it started
-const MIN_VOICED = 10; // under 400 ms of sound isn't speech (a knock, a beep)
-const MAX_CHUNKS = 375; // 15 s
 const CHECK_EVERY_MS = 2500;
 
 export class ClaudeLive extends EventTarget {
@@ -42,10 +36,7 @@ export class ClaudeLive extends EventTarget {
     this.nextId = 1;
     this.responses = [];
     this.chunks = [];
-    this.pre = [];
-    this.loud = 0;
-    this.quiet = 0;
-    this.voiced = 0;
+    this.talking = false; // the user (the talk button held)
     this.speaking = false; // showme talking
   }
 
@@ -56,7 +47,6 @@ export class ClaudeLive extends EventTarget {
   async connect() {
     this.ready = true;
     this.emit("open", { resumed: false });
-    if (this.ears === "browser") this.startRecognition();
     this.watch = setInterval(() => this.checkStep(), CHECK_EVERY_MS);
   }
 
@@ -92,41 +82,43 @@ export class ClaudeLive extends EventTarget {
     return true;
   }
 
-  // ---------------------------------------------------------------- ears (ElevenLabs): a voice detector on the mic
+  // ---------------------------------------------------------------- ears: only while the talk button's held
 
-  /** A 40 ms chunk of 16 kHz mic audio (the app zeroes it while showme's own voice would be heard) */
+  /** The user started talking (pressed the button): showme stops speaking and listens */
+  talkStart() {
+    if (!this.ready) return false;
+    if (this.speaking) this.hush?.();
+    this.talking = true;
+    this.chunks = [];
+    this.heard = "";
+    if (this.ears === "browser") this.startRecognition();
+    return true;
+  }
+
+  /** 40 ms of 16 kHz mic audio while talking (ElevenLabs ears) */
   sendAudio(pcm) {
-    if (!this.ready || this.ears !== "elevenlabs") return false;
-    let e = 0;
-    for (let i = 0; i < pcm.length; i++) e += (pcm[i] / 32768) ** 2;
-    const rms = Math.sqrt(e / pcm.length);
-    const loud = rms > RMS_ON;
-    if (!this.chunks.length) {
-      this.pre.push(pcm);
-      if (this.pre.length > PREROLL) this.pre.shift();
-      this.loud = loud ? this.loud + 1 : 0;
-      if (this.loud >= START_CHUNKS) {
-        // they've started talking: over showme, if it's speaking
-        if (this.speaking) this.hush?.();
-        this.chunks = this.pre.slice();
-        this.pre = [];
-        this.voiced = this.loud;
-        this.quiet = 0;
+    if (this.talking && this.ears === "elevenlabs") this.chunks.push(pcm);
+    return true;
+  }
+
+  /** The user let go: what they said goes to Claude (unless it was cancelled: an accidental tap) */
+  talkEnd({ cancelled = false } = {}) {
+    if (!this.talking) return false;
+    this.talking = false;
+    this.talkEndedAt = performance.now();
+    if (this.ears === "browser") {
+      this.cancelled = cancelled;
+      try {
+        this.rec?.stop();
+      } catch {
+        /* stopped */
       }
       return true;
     }
-    this.chunks.push(pcm);
-    if (loud) {
-      this.voiced++;
-      this.quiet = 0;
-    } else this.quiet++;
-    if (this.quiet >= END_CHUNKS || this.chunks.length >= MAX_CHUNKS) {
-      const clip = this.chunks;
-      const voiced = this.voiced;
-      this.chunks = [];
-      this.loud = 0;
-      if (voiced >= MIN_VOICED) this.hear(clip);
-    }
+    const clip = this.chunks;
+    this.chunks = [];
+    // (at least ~300 ms of audio, or there's nothing to hear)
+    if (!cancelled && clip.length >= 8) this.hear(clip);
     return true;
   }
 
@@ -136,34 +128,48 @@ export class ClaudeLive extends EventTarget {
       const { lang } = this.lang();
       const res = await this.apiRaw(`/api/listen?lang=${encodeURIComponent(lang || "")}`, { method: "POST", headers: { "content-type": "audio/wav" }, body: wav });
       const text = (res.text || "").trim();
-      if (!text || /^\(.*\)$|^\[.*\]$/.test(text)) return; // (no words, or just "(music)")
+      if (!text || /^\(.*\)$|^\[.*\]$/.test(text)) return this.emit("heard-nothing"); // (no words, or just "(music)")
       this.emit("user-text", { text });
       this.turn(text);
     } catch (err) {
       console.warn("couldn't hear that:", err.message);
+      this.emit("heard-nothing");
     }
   }
 
-  // ---------------------------------------------------------------- ears (no ElevenLabs): the browser's recognition
-
+  /** No ElevenLabs: the browser's own recognition, for one press of the button (words appear as they're heard) */
   startRecognition() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return;
+    try {
+      this.rec?.abort();
+    } catch {
+      /* none */
+    }
     const rec = new SR();
     this.rec = rec;
+    this.cancelled = false;
     rec.lang = this.lang().lang || navigator.language;
     rec.continuous = true;
-    rec.interimResults = false;
+    rec.interimResults = true;
+    let finalText = "";
     rec.onresult = (e) => {
-      const r = e.results[e.results.length - 1];
-      const text = r?.[0]?.transcript?.trim();
-      if (!r?.isFinal || !text || this.speaking) return;
+      let interim = "";
+      finalText = "";
+      for (let i = 0; i < e.results.length; i++) {
+        if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
+        else interim += e.results[i][0].transcript;
+      }
+      this.emit("user-partial", { text: (finalText + interim).trim() });
+      this.heard = (finalText + interim).trim();
+    };
+    rec.onend = () => {
+      if (this.rec !== rec) return;
+      this.rec = null;
+      const text = (finalText || this.heard || "").trim();
+      if (this.cancelled || !text) return this.emit("heard-nothing");
       this.emit("user-text", { text });
       this.turn(text);
-    };
-    // (it stops by itself now and then: start it again while live)
-    rec.onend = () => {
-      if (this.ready && this.rec === rec) setTimeout(() => this.ready && this.rec === rec && safeStart(rec), 250);
     };
     safeStart(rec);
   }
@@ -181,8 +187,10 @@ export class ClaudeLive extends EventTarget {
     this.busy = true;
     this.emit("busy", { on: true });
     try {
-      // wait a moment for a frame if there's none yet
+      // wait a moment for a frame if there's none yet, or (just after the user let go) for one taken after
       for (let i = 0; i < 15 && !this.frame; i++) await new Promise((r) => setTimeout(r, 100));
+      const after = this.talkEndedAt && performance.now() - this.talkEndedAt < 1500 ? this.talkEndedAt : 0;
+      for (let i = 0; i < 6 && after && this.frame.time < after; i++) await new Promise((r) => setTimeout(r, 100));
       const f = this.frame;
       if (!f) throw new Error("no camera frame yet");
       const st = this.state();

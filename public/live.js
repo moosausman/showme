@@ -166,6 +166,17 @@ export class LiveClient extends EventTarget {
     return this.send({ realtimeInput: { audio: { data: bytesToBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)), mimeType: "audio/pcm;rate=16000" } } });
   }
 
+  /** Push to talk: the user started talking (the model stops speaking) */
+  talkStart() {
+    return this.send({ realtimeInput: { activityStart: {} } });
+  }
+
+  /** Push to talk: the user stopped (their turn is over); a cancelled one is ended too, so the session isn't left
+   *  waiting */
+  talkEnd() {
+    return this.send({ realtimeInput: { activityEnd: {} } });
+  }
+
   /** A camera frame (base64 JPEG) */
   sendFrame(b64) {
     return this.send({ realtimeInput: { video: { data: b64, mimeType: "image/jpeg" } } });

@@ -96,6 +96,14 @@ export class MockLive extends EventTarget {
     return true;
   }
 
+  talkStart() {
+    return true;
+  }
+
+  talkEnd() {
+    return true;
+  }
+
   sendFrame(_b64, frame) {
     const truth = frame?.canvas && typeof window.__showmeMockVision === "function" ? window.__showmeMockVision(frame.canvas) : null;
     this.frames.push({ id: frame?.id, time: performance.now(), truth });

@@ -18,6 +18,7 @@ import { renderCard as renderShareCard, shareFile, toBlob } from "./sharecard.js
 import { canRecord, clipName, Recorder } from "./recorder.js";
 import { ARView, arSupported } from "./xr.js";
 import { cleanVerdict, judge, newJudge, recap } from "./lib/verdict.js";
+import { Talk } from "./talk.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -26,8 +27,6 @@ const DEBUG = params.has("debug");
 const LAG_MS = Number(params.get("lag")) || 300; // a frame is only "seen" this long after it's sent
 const FRAME_MS = 1000; // one frame a second to the model (its limit)
 const IDLE_PAUSE_MS = 20000; // no task and nobody talking: stop sending frames
-const SPEECH_RMS = 0.02;
-const ECHO_GUARD_RMS = 0.07; // while showme talks, quieter than this is taken for its own voice coming back
 const CODE_KEY = "showme:code";
 const LOST_CONF = 0.42;
 
@@ -83,9 +82,10 @@ const bounds = () => {
 function insets() {
   const top = $("top").getBoundingClientRect().bottom || 0;
   let bottom = 16;
-  for (const id of ["card", "askbar"]) {
+  for (const id of ["card", "askbar", "talk"]) {
     const n = $(id);
-    if (!n.hidden) bottom = Math.max(bottom, window.innerHeight - n.getBoundingClientRect().top + 8);
+    const r = n.getBoundingClientRect();
+    if (!n.hidden && r.height > 0) bottom = Math.max(bottom, window.innerHeight - r.top + 8);
   }
   return { top, bottom };
 }
@@ -93,7 +93,7 @@ function insets() {
 const marks = new MarkLayer({ svg: overlay, labels: $("labels"), tracker, safe: insets, onLost: repoint });
 const buddy = new Buddy(overlay, bounds);
 
-window.__showme = { S, marks, tracker, grabber, sound, get client() { return client; } };
+window.__showme = { S, marks, tracker, grabber, sound, get client() { return client; }, get talk() { return talk; } };
 
 // ------------------------------------------------------------------ ui helpers
 
@@ -118,10 +118,12 @@ function updateStatus() {
   if (S.phase === "connecting") [text, tone] = ["Connecting…", "busy"];
   else if (S.phase === "reconnecting") [text, tone] = ["Reconnecting…", "busy"];
   else if (S.phase === "live") {
-    if (sound.playing || S.saying) [text, tone] = ["Talking", "talking"];
-    else if (S.thinking) [text, tone] = ["Thinking…", "busy"];
+    const t = talkState();
+    if (t === "listening") [text, tone] = ["Listening", "live"];
+    else if (t === "speaking") [text, tone] = ["Talking", "talking"];
+    else if (t === "thinking") [text, tone] = ["Thinking…", "busy"];
     else if (framesPaused()) [text, tone] = ["Paused", ""];
-    else [text, tone] = [S.micMuted ? "Mic off" : "Listening", "live"];
+    else [text, tone] = [S.settings.talk === "tap" ? "Tap to talk" : "Hold to talk", "live"];
   } else if (S.phase === "snapshot") [text, tone] = S.busy ? ["Looking…", "busy"] : ["Snapshot", ""];
   else if (S.phase === "ended") [text, tone] = ["Ended", ""];
   else if (S.phase === "error") [text, tone] = ["Something's wrong", "bad"];
@@ -130,7 +132,14 @@ function updateStatus() {
     el.dataset.text = text;
   }
   el.dataset.tone = tone;
-  buddy.setMode(S.busy || S.thinking ? "thinking" : sound.playing || S.saying || S.mockTalking ? "talking" : S.speaking ? "listening" : "idle");
+  buddy.setMode(S.busy || S.thinking ? "thinking" : sound.playing || S.saying || S.mockTalking ? "talking" : talk.active ? "listening" : "idle");
+  const btn = $("btn-talk");
+  const state = S.mode === "live" && S.phase === "live" ? talkState() : "off";
+  if (btn.dataset.state !== state) {
+    btn.dataset.state = state;
+    app.dataset.talk = state;
+    btn.setAttribute("aria-pressed", String(state === "listening"));
+  }
 }
 
 let toastTimer = 0;
@@ -215,6 +224,7 @@ function renderCard() {
   $("btn-next").textContent = S.done ? "Close" : S.current === n - 1 ? "Done" : "Next";
   $("btn-live").hidden = !(S.mode === "snapshot" && S.frozen);
   $("btn-share").hidden = !S.done;
+  $("btn-repeat").hidden = S.done || S.mode !== "live";
   layoutBottom();
 }
 
@@ -555,7 +565,17 @@ async function startLive() {
     S.lastUser = caps.user.trim();
     S.lastVoiceAt = performance.now();
   });
+  c.addEventListener("user-partial", (e) => client === c && caption("user", e.detail.text, false));
+  c.addEventListener("heard-nothing", () => {
+    if (client !== c) return;
+    S.awaitingReply = false;
+    caption("user", "", false);
+    toast("Didn't catch that. Hold the button while you talk.", 2500);
+  });
   c.addEventListener("model-text", (e) => {
+    S.awaitingReply = false;
+    S.lastSay = `${S.lastSayTurn ? S.lastSay : ""}${S.lastSayTurn ? " " : ""}${e.detail.text}`.trim();
+    S.lastSayTurn = true;
     if (caps.user) endCaption("user");
     caption("model", e.detail.text);
     if (S.task && (S.task.say || "").length < 240) {
@@ -567,6 +587,7 @@ async function startLive() {
     S.mockTalkTimer = setTimeout(() => (S.mockTalking = false), 1800);
   });
   c.addEventListener("turn", () => {
+    S.lastSayTurn = false;
     endCaption("model");
     endCaption("user");
   });
@@ -596,52 +617,111 @@ async function startLive() {
     }
   }
   if (client !== c) return;
-  if (engine === "claude" && ears === "browser") {
-    for (const t of stream?.getAudioTracks() ?? []) {
-      t.stop();
-      stream.removeTrack(t);
-    }
-    if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) toast("This browser can't listen, so type your questions (⋯ → Switch to snapshot), or add an ElevenLabs key on the server.", 6000);
-  } else if (!MOCK && stream?.getAudioTracks().length) {
-    sound.onChunk = onMicChunk;
-    try {
-      await sound.startMic(stream);
-    } catch (err) {
-      toast(`The mic didn't start (${err.message}). You can type in snapshot mode.`);
-    }
-  } else if (!MOCK) {
-    toast("No microphone, so live mode can only watch. Snapshot mode lets you type.", 5000);
+  if (engine === "claude" && ears === "browser" && !(window.SpeechRecognition || window.webkitSpeechRecognition)) {
+    toast("This browser can't listen, so type your questions (⋯ → Switch to snapshot), or add an ElevenLabs key on the server.", 6000);
   }
 }
 
-let quietChunks = 0, loudChunks = 0;
-function onMicChunk(pcm, rms) {
-  if (!client?.ready || S.mode !== "live") return;
-  if (S.micMuted) return;
-  const now = performance.now();
-  // the user speaking (a simple level check, for pausing frames, the buddy and the reply-time check; the model's
-  // own voice activity detection decides turns)
-  if (rms > SPEECH_RMS && !(sound.playing && rms < ECHO_GUARD_RMS)) {
-    loudChunks++;
-    quietChunks = 0;
-    if (loudChunks >= 2 && !S.speaking) {
-      S.speaking = true;
-      // a fresh look as they start asking
-      if (now - S.lastFrameAt > 400) S.forceFrame = true;
+// ------------------------------------------------------------------ push to talk
+
+/** What the talk button shows: listening (held), speaking (showme's voice), thinking (waiting for the answer), idle */
+function talkState() {
+  if (talk.active) return "listening";
+  if (sound.playing || S.saying || S.mockTalking) return "speaking";
+  if (S.thinking || (S.awaitingReply && performance.now() - S.speechEndAt < 8000)) return "thinking";
+  return "idle";
+}
+
+const levels = new Array(28).fill(0);
+const talk = new Talk({
+  // (the browser's own recognition, without ElevenLabs, needs the mic to itself: no stream of our own then)
+  openMic: () => (talkUsesRecognition() ? Promise.resolve(silentStream()) : openMic()),
+  sound,
+  mode: () => (S.settings.talk === "tap" ? "tap" : "hold"),
+  onBegin: () => {
+    S.talkBegun = true;
+    S.lastVoiceAt = performance.now();
+    if (caps.model) endCaption("model");
+    caption("user", talkUsesRecognition() || S.engine === "gemini" ? "" : "…", false);
+    client?.talkStart?.();
+    sound.cue?.("listen");
+  },
+  onChunk: (pcm) => {
+    S.lastVoiceAt = performance.now();
+    if (client?.ready && S.mode === "live") client.sendAudio(pcm);
+  },
+  onLevel: (rms) => {
+    levels.push(Math.min(1, rms * 12));
+    levels.shift();
+  },
+  onEnd: ({ cancelled }) => {
+    $("btn-talk").classList.remove("down");
+    const begun = S.talkBegun;
+    S.talkBegun = false;
+    // (an accidental tap never began: nothing to end)
+    if (!client?.ready || !begun) return;
+    client.talkEnd?.({ cancelled });
+    if (cancelled) {
+      if (caps.user === "…") caption("user", "", false);
+      return;
     }
+    const now = performance.now();
     S.lastVoiceAt = now;
-  } else {
-    quietChunks++;
-    loudChunks = 0;
-    if (S.speaking && quietChunks > 15) {
-      S.speaking = false;
-      S.speechEndAt = now - 600;
-      S.awaitingReply = true;
+    S.speechEndAt = now;
+    S.awaitingReply = true;
+    // a fresh look at what's there now, for the answer
+    S.forceFrame = true;
+  },
+  onError: (err) => toast(err.code === "mic_denied" ? "showme needs the microphone to hear you. Allow it for this site." : `The mic didn't start (${err.message}).`, 5000),
+});
+
+const talkUsesRecognition = () => S.engine === "claude" && !S.server?.elevenlabs;
+/** A stand-in stream when the browser's recognition has the mic (so the button still works the same way) */
+function silentStream() {
+  return { getTracks: () => [], getAudioTracks: () => [] };
+}
+
+function pressTalk(e) {
+  e?.preventDefault?.();
+  if (S.mode !== "live" || S.phase !== "live") return;
+  // talking over showme stops it at once
+  stopSpeaking();
+  $("btn-talk").classList.add("down");
+  if (e?.pointerId != null) $("btn-talk").setPointerCapture?.(e.pointerId);
+  S.forceFrame = true;
+  talk.press();
+}
+function releaseTalk(e) {
+  e?.preventDefault?.();
+  $("btn-talk").classList.remove("down");
+  talk.release();
+}
+
+/** The waveform round the talk button while listening */
+function drawWave() {
+  const c = $("talk-wave");
+  if (!talk.active) {
+    if (c.dataset.on) {
+      c.getContext("2d").clearRect(0, 0, c.width, c.height);
+      delete c.dataset.on;
     }
+    return;
   }
-  // echo guard: while showme talks, what's quiet is its own voice coming back through the mic: send silence instead
-  if (sound.playing && rms < ECHO_GUARD_RMS) pcm = new Int16Array(pcm.length);
-  client.sendAudio(pcm);
+  c.dataset.on = "1";
+  const ctx = c.getContext("2d");
+  const w = c.width, h = c.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = "#ffd23f";
+  const n = levels.length, bw = w / n;
+  // (with the browser's recognition there's no level to show: a gentle pulse instead)
+  const fake = talkUsesRecognition();
+  for (let i = 0; i < n; i++) {
+    const v = fake ? 0.25 + 0.2 * Math.sin(performance.now() / 180 + i * 0.6) : levels[i];
+    const bh = Math.max(3, v * h);
+    ctx.globalAlpha = 0.35 + 0.65 * (i / n);
+    ctx.fillRect(i * bw + bw * 0.2, (h - bh) / 2, bw * 0.6, bh);
+  }
+  ctx.globalAlpha = 1;
 }
 
 /** Every camera frame: track it, and once a second (while there's something going on) send it to the model */
@@ -669,6 +749,7 @@ function onFrame() {
 }
 
 function endLive(message) {
+  talk.stop(true);
   clearTimeout(S.sessionTimer);
   sound.stopMic();
   sound.flush();
@@ -885,12 +966,10 @@ async function start(mode) {
   try {
     // in the tap, before anything waits: iPhone allows sound only from a tap
     const unlocking = sound.unlock().catch(() => {});
-    const wantMic = mode === "live" && MOCK !== "live";
-    const opening = stream ? Promise.resolve(stream) : openCamera({ audio: wantMic });
+    const opening = stream ? Promise.resolve(stream) : openCamera({ audio: false });
     const checking = MOCK ? Promise.resolve({ live: true }) : api("/api/session");
     const [s, session] = await Promise.all([opening, checking, unlocking]).then(([a, b]) => [a, b]);
     stream = s;
-    if (s.micError && wantMic) toast("No microphone access, so you'll need to type (snapshot mode).", 5000);
     video.srcObject = stream;
     await video.play().catch(() => {});
     await new Promise((r) => (video.videoWidth ? r() : video.addEventListener("loadedmetadata", r, { once: true })));
@@ -901,7 +980,7 @@ async function start(mode) {
     if (!tracker.ready) toast("Tracking didn't load, so marks won't follow the camera.", 4000);
     S.server = session;
     const engineOk = MOCK || !!liveEngine();
-    const live = mode === "live" && engineOk && !(s.micError && !MOCK && liveEngine() === "gemini");
+    const live = mode === "live" && engineOk;
     if (mode === "live" && !live) toast(!engineOk ? "Live mode isn't set up on this server; using snapshot mode." : "Using snapshot mode.", 4000);
     if (live) await startLive();
     else startSnapshot();
@@ -939,8 +1018,8 @@ async function startAR() {
     return start("live");
   }
   try {
-    const [micStream, session] = await Promise.all([MOCK === "live" ? null : openMic(), MOCK ? { live: true } : api("/api/session"), unlocking]);
-    stream = micStream;
+    const [session] = await Promise.all([MOCK ? { live: true } : api("/api/session"), unlocking]);
+    stream = null;
     S.server = session;
     S.ar = ar;
     marks.ar = ar;
@@ -1179,6 +1258,9 @@ async function settingsSheet() {
     body.append(
       h("label", { class: "field" }, "Language", select("set-lang", LANGUAGES, st.lang, (v) => changed({ lang: v }, "The new language starts with the next session.")),
         h("small", {}, "What showme speaks and listens in. “Same as this phone” follows whatever language you speak.")),
+      h("label", { class: "field" }, "Talking",
+        select("set-talk", [["hold", "Hold the button while you talk"], ["tap", "Tap to start (stops when you pause)"]], st.talk, (v) => changed({ talk: v })),
+        h("small", {}, "The mic is only on while you talk; the phone's mic light shows it.")),
       h("label", { class: "field" }, "Live mode runs on", select("set-engine", [["claude", "Claude"], ["gemini", "Gemini Live"]], st.engine, (v) => changed({ engine: v }, "This starts with the next session.")),
         h("small", {}, "Claude answers each thing you say, and checks every few seconds whether you've done the step. Gemini Live talks back instantly, but needs a Gemini key on the server.")),
       claudeFields(st, select, changed),
@@ -1347,18 +1429,7 @@ function switchMode() {
   } else {
     unfreeze();
     S.liveFailures = 0;
-    if (!stream?.getAudioTracks().length && !MOCK) {
-      // live needs the mic: ask for it now
-      const old = stream;
-      openCamera({ audio: true })
-        .then((s) => {
-          stream = s;
-          video.srcObject = s;
-          old?.getTracks().forEach((t) => t.stop());
-          return startLive();
-        })
-        .catch((err) => toast(`Live mode needs the mic (${err.message}).`));
-    } else startLive();
+    startLive();
   }
 }
 function toggleMenu(open = $("menu").hidden) {
@@ -1388,12 +1459,7 @@ document.addEventListener("keydown", (e) => {
   if (!$("sheet").hidden) closeSheet();
   toggleMenu(false);
 });
-$("btn-mic").addEventListener("click", () => {
-  S.micMuted = !S.micMuted;
-  $("btn-mic").setAttribute("aria-pressed", String(S.micMuted));
-  $("btn-mic").setAttribute("aria-label", S.micMuted ? "Unmute the mic" : "Mute the mic");
-  updateStatus();
-});
+
 $("btn-next").addEventListener("click", () => {
   if (S.done) {
     S.steps = [];
@@ -1413,6 +1479,23 @@ $("btn-back").addEventListener("click", () => {
   else goToStep(S.current - 1, { tellModel: true, why: "tapped Back" });
 });
 $("btn-live").addEventListener("click", unfreeze);
+const talkBtn = $("btn-talk");
+talkBtn.addEventListener("pointerdown", pressTalk);
+talkBtn.addEventListener("pointerup", releaseTalk);
+talkBtn.addEventListener("pointercancel", releaseTalk);
+talkBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+// (on a computer: hold the space bar)
+document.addEventListener("keydown", (e) => {
+  if (e.code === "Space" && !e.repeat && S.mode === "live" && S.phase === "live" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) pressTalk(e);
+});
+document.addEventListener("keyup", (e) => e.code === "Space" && talk.active && releaseTalk(e));
+$("btn-repeat").addEventListener("click", () => {
+  if (S.engine === "gemini") client?.sendText("[phone] repeat: Say the current step again, briefly.");
+  else if (S.lastSay) {
+    caption("model", S.lastSay, false);
+    if (!(MOCK && params.get("speak") === "0")) speakText(S.lastSay);
+  } else if (S.steps[S.current]) tell(S.steps[S.current].text);
+});
 $("askbar").addEventListener("submit", (e) => {
   e.preventDefault();
   const q = $("ask-input").value;
@@ -1471,6 +1554,7 @@ function drawOnce(now) {
   marks.frame(now);
   buddy.frame(S.phase === "idle" ? null : marks.lead(), now);
   updateStatus();
+  drawWave();
   if (DEBUG) {
     const t = tracker.stats;
     const head = S.ar ? `AR ${S.ar.tracking ? "tracking" : "lost"} · pins ${S.ar.pins.size} · ${JSON.stringify(S.ar.features)}` : `pts ${t.points} good ${t.good} in ${t.inliers} q ${(t.quality || 0).toFixed(2)} ${(t.ms || 0).toFixed(1)}ms fails ${t.fails}`;

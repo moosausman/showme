@@ -54,7 +54,7 @@ export const EFFORTS = [
 ];
 const MODEL_RE = /^claude-[a-z0-9][a-z0-9.-]{2,60}$/;
 
-const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", claudeModel: "", claudeEffort: "" };
+const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", claudeModel: "", claudeEffort: "", talk: "hold" };
 
 export function loadSettings() {
   try {
@@ -70,6 +70,7 @@ export function loadSettings() {
       ...(typeof s.elVoice === "string" && /^[A-Za-z0-9]{10,40}$/.test(s.elVoice) ? { elVoice: s.elVoice } : {}),
       ...(typeof s.claudeModel === "string" && MODEL_RE.test(s.claudeModel) ? { claudeModel: s.claudeModel } : {}),
       ...(EFFORTS.some(([v]) => v && v === s.claudeEffort) ? { claudeEffort: s.claudeEffort } : {}),
+      ...(s.talk === "hold" || s.talk === "tap" ? { talk: s.talk } : {}),
     };
   } catch {
     return { ...DEFAULTS };

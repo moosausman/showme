@@ -151,6 +151,8 @@ export function liveSetup({ model, voice, handle, lang, strict = false } = {}) {
     outputAudioTranscription: {},
     contextWindowCompression: { slidingWindow: {} },
     sessionResumption: handle ? { handle } : {},
+    // push to talk: the phone says when the user starts and stops (activityStart / activityEnd)
+    realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
   };
 }
 
