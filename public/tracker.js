@@ -22,6 +22,8 @@ const LOCAL_TARGET = 18;
 const LOCAL_MIN = 5;
 const HISTORY = 240; // ticks (~8 s at 30 fps)
 const WIN = 17;
+const RANSAC_TOL = 2.5; // px: a point within this of the model is an inlier
+const REFIT_TOL = 1.2; // px: the points the first refit explains this well are fitted again
 
 export class Tracker {
   constructor() {
@@ -60,7 +62,7 @@ export class Tracker {
     this.model = new jf.matrix_t(3, 3, jf.F32_t | jf.C1_t);
     this.mask = new jf.matrix_t(MAX_POINTS, 1, jf.U8_t | jf.C1_t);
     this.kernel = new jf.motion_model.homography2d();
-    this.params = new jf.ransac_params_t(4, 2.5, 0.5, 0.995);
+    this.params = new jf.ransac_params_t(4, RANSAC_TOL, 0.5, 0.995);
     this.from = Array.from({ length: MAX_POINTS }, () => ({ x: 0, y: 0 }));
     this.to = Array.from({ length: MAX_POINTS }, () => ({ x: 0, y: 0 }));
     this.tick = 0;
@@ -116,8 +118,8 @@ export class Tracker {
         const ok = jf.motion_estimator.ransac(this.params, this.kernel, this.from, this.to, good, this.model, this.mask, 400);
         if (ok) {
           for (let i = 0; i < good; i++) inliers += this.mask.data[i];
-          const m = Array.from(this.model.data.subarray(0, 9));
-          if (inliers >= 8 && plausible(m, tw, th)) {
+          const m = inliers >= 8 ? this._refit(good) : null;
+          if (m && plausible(m, tw, th)) {
             H = normalize(m);
             quality = Math.min(1, inliers / 60) * Math.min(1, (inliers / good) / 0.5);
           }
@@ -147,6 +149,42 @@ export class Tracker {
     [this.prev, this.curr] = [this.curr, this.prev];
     this.hasPrev = true;
     this.stats = { points: this.count, good, inliers, quality, ms: performance.now() - t0, fails: this.stats.fails, tick: this.tick };
+  }
+
+  /** The frame's homography, fitted on all of RANSAC's inliers rather than its best four-point sample (which is exact
+   *  at those four points and can be several pixels out elsewhere: chained frame after frame, that's how a mark placed
+   *  from a frame seen a second ago landed off its target); then fitted again on the points the first fit explains
+   *  well. Least squares (jsfeat's normalised DLT). Falls back to RANSAC's own if a fit fails. */
+  _refit(good) {
+    const jf = this.jsfeat;
+    if (!this.inFrom) {
+      this.inFrom = Array.from({ length: MAX_POINTS }, () => ({ x: 0, y: 0 }));
+      this.inTo = Array.from({ length: MAX_POINTS }, () => ({ x: 0, y: 0 }));
+      this.fit = new jf.matrix_t(3, 3, jf.F32_t | jf.C1_t);
+    }
+    let m = Array.from(this.model.data.subarray(0, 9));
+    let keep = (i) => this.mask.data[i];
+    for (const tol of [RANSAC_TOL, REFIT_TOL]) {
+      let n = 0;
+      for (let i = 0; i < good; i++) {
+        if (!keep(i)) continue;
+        this.inFrom[n].x = this.from[i].x;
+        this.inFrom[n].y = this.from[i].y;
+        this.inTo[n].x = this.to[i].x;
+        this.inTo[n].y = this.to[i].y;
+        n++;
+      }
+      if (n < 8 || this.kernel.run(this.inFrom, this.inTo, this.fit, n) <= 0) break;
+      const f = Array.from(this.fit.data.subarray(0, 9));
+      if (!f.every(Number.isFinite)) break;
+      m = f;
+      // (the points this fit explains to within `tol` px, for the next one)
+      keep = (i) => {
+        const q = apply(m, this.from[i].x, this.from[i].y);
+        return q && Math.hypot(q[0] - this.to[i].x, q[1] - this.to[i].y) <= tol;
+      };
+    }
+    return m;
   }
 
   /** Where the current frame is, for mapping things seen in it later (taken when a frame is sent to the model) */
