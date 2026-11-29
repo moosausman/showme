@@ -42,15 +42,22 @@ export function apply(H, x, y) {
   return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
 }
 
-/** How much H scales area near (x, y), as a linear factor (√|det J|) */
-export function localScale(H, x, y) {
+/** H's Jacobian at (x, y): how a tiny step there is moved, [j00, j01, j10, j11] (row-major: dx' = j00 dx + j01 dy,
+ *  dy' = j10 dx + j11 dy); null when the point goes to infinity. It's how the surface round a point turns, tilts and
+ *  grows, which the marks drawn on it follow (lib/surface.js). */
+export function jacobian(H, x, y) {
   const w = H[6] * x + H[7] * y + H[8];
-  if (Math.abs(w) < 1e-9) return 1;
+  if (!Number.isFinite(w) || Math.abs(w) < 1e-9) return null;
   const px = (H[0] * x + H[1] * y + H[2]) / w;
   const py = (H[3] * x + H[4] * y + H[5]) / w;
-  const j00 = (H[0] - px * H[6]) / w, j01 = (H[1] - px * H[7]) / w;
-  const j10 = (H[3] - py * H[6]) / w, j11 = (H[4] - py * H[7]) / w;
-  return Math.sqrt(Math.abs(j00 * j11 - j01 * j10));
+  return [(H[0] - px * H[6]) / w, (H[1] - px * H[7]) / w, (H[3] - py * H[6]) / w, (H[4] - py * H[7]) / w];
+}
+
+/** How much H scales area near (x, y), as a linear factor (√|det J|) */
+export function localScale(H, x, y) {
+  const J = jacobian(H, x, y);
+  if (!J) return 1;
+  return Math.sqrt(Math.abs(J[0] * J[3] - J[1] * J[2]));
 }
 
 /** Whether a frame-to-frame homography is a plausible camera move for an image w × h: finite, not folding the

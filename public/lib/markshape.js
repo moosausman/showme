@@ -224,11 +224,13 @@ export function actionMotion(action, t) {
 /** Draw a shape's ink on a 2D canvas with its target at (x, y), as it was `t` ms after it began (Infinity: all of it):
  *  a dark halo, then the ink (`color`), and for an arrow the target's dot. `k` scales it (a canvas bigger than the
  *  screen). */
-export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, color = INK } = {}) {
+export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, color = INK, M = null } = {}) {
   if (alpha <= 0 || typeof Path2D === "undefined") return;
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(k, k);
+  // (turned and tilted with the surface it's on: lib/surface.js, [a, b, c, d] row-major)
+  if (M) ctx.transform(M[0], M[2], M[1], M[3], 0, 0);
   ctx.globalAlpha = alpha;
   ctx.lineJoin = "round";
   const parts = [[shape, t], ...(shape.action?.strokes.length ? [[shape.action, t - shape.ms]] : [])];
@@ -300,6 +302,11 @@ export function pillOffset(shape, pw, ph) {
 
 export function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
+  roundRectPath(ctx, x, y, w, h, r);
+}
+
+/** A rounded rectangle added to the path being built (as a hole in it, with "evenodd") */
+export function roundRectPath(ctx, x, y, w, h, r) {
   ctx.moveTo(x + r, y);
   ctx.arcTo(x + w, y, x + w, y + h, r);
   ctx.arcTo(x + w, y + h, x, y + h, r);

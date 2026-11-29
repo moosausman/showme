@@ -2,7 +2,7 @@
 // captions and the step card) with showme's voice and yours, to share or save. Phones can't screen-record from a web
 // page, so it's drawn again onto a canvas each frame and recorded with MediaRecorder.
 import { coverMap } from "./lib/cover.js";
-import { drawPill, drawShape, GOOD, INK, roundRect, WRONG, wrapLines } from "./lib/markshape.js";
+import { drawPill, drawShape, GOOD, INK, roundRect, roundRectPath, WRONG, wrapLines } from "./lib/markshape.js";
 
 const MAX_MS = 90_000;
 const FONT = `system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
@@ -101,7 +101,14 @@ export class Recorder {
       ctx.save();
       ctx.beginPath();
       ctx.rect(0, 0, W, H);
-      roundRect(ctx, b.x * k, b.y * k, b.w * k, b.h * k, Math.min(26, Math.min(b.w, b.h) / 2) * k);
+      if (b.M) {
+        // (the hole turned and tilted with the surface, as on screen)
+        const M = b.M;
+        ctx.translate(b.cx * k, b.cy * k);
+        ctx.transform(M[0], M[2], M[1], M[3], 0, 0);
+        roundRectPath(ctx, (-b.hw / 2) * k, (-b.hh / 2) * k, b.hw * k, b.hh * k, b.r * k);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      } else roundRectPath(ctx, b.x * k, b.y * k, b.w * k, b.h * k, Math.min(26, Math.min(b.w, b.h) / 2) * k);
       ctx.fillStyle = "rgba(0,0,0,0.42)";
       ctx.fill("evenodd");
       ctx.restore();
@@ -114,9 +121,10 @@ export class Recorder {
       const alpha = m.state === "lost" ? 0.4 : 1;
       const color = m.wrong ? WRONG : m.g?.classList.contains("done") ? GOOD : INK;
       const inkAt = (which) => m.phases?.find((p) => p.type === "ink" && p.which === which)?.t0 ?? 0;
-      const scale = m.kind === "sketch" ? (m.scale || 1) / (m.sketchScale || 1) : 1;
-      drawShape(ctx, { ...m.shape, action: null }, m.shown[0] * k, m.shown[1] * k, { k: k * scale, t: m.drawn ? Infinity : t - inkAt("body"), alpha, color });
-      if (m.shape.action?.strokes.length) drawShape(ctx, m.shape.action, m.shown[0] * k, m.shown[1] * k, { k, t: m.drawn ? Infinity : t - inkAt("act"), alpha, color });
+      // (through the surface's turn and tilt, and a sketch's growth: marks.js m.M)
+      const M = m.M || null;
+      drawShape(ctx, { ...m.shape, action: null }, m.shown[0] * k, m.shown[1] * k, { k, M, t: m.drawn ? Infinity : t - inkAt("body"), alpha, color });
+      if (m.shape.action?.strokes.length) drawShape(ctx, m.shape.action, m.shown[0] * k, m.shown[1] * k, { k, M: m.xf || null, t: m.drawn ? Infinity : t - inkAt("act"), alpha, color });
       if (m.pill) {
         const shown = m.glyphs ? m.glyphs.filter((g) => g.style.opacity !== "0").length : Infinity;
         if (shown > 0) {
@@ -125,22 +133,36 @@ export class Recorder {
         }
       }
     }
-    // the cursor buddy
-    if (buddy?.at) {
+    // the cursor buddy: its shadow on the surface, then it (lifted off it while it flies, squashed as it lands)
+    const bv = buddy?.view;
+    if (bv) {
+      const tri = () => {
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(5.6, 15);
+        ctx.lineTo(0, 12.4);
+        ctx.lineTo(-5.6, 15);
+        ctx.closePath();
+        ctx.fill();
+      };
       ctx.save();
-      ctx.translate(buddy.at[0] * k, buddy.at[1] * k);
-      ctx.rotate((buddy.angle * Math.PI) / 180);
-      ctx.scale(1.25 * k, 1.25 * k);
+      ctx.globalAlpha = bv.shadow.opacity;
+      ctx.translate(bv.shadow.at[0] * k, bv.shadow.at[1] * k);
+      ctx.rotate((bv.angle * Math.PI) / 180);
+      ctx.scale(1.25 * bv.shadow.scale * k, 1.25 * bv.shadow.scale * k);
+      ctx.filter = "blur(1.6px)";
+      ctx.fillStyle = "#000";
+      tri();
+      ctx.restore();
+      ctx.save();
+      ctx.translate(bv.at[0] * k, bv.at[1] * k);
+      if (bv.squash) ctx.scale(1 + bv.squash, 1 - bv.squash);
+      ctx.rotate((bv.angle * Math.PI) / 180);
+      ctx.scale(1.25 * bv.scale * k, 1.25 * bv.scale * k);
       ctx.fillStyle = "#4f8cff";
       ctx.shadowColor = "rgba(79,140,255,0.9)";
       ctx.shadowBlur = 8 * k;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(5.6, 15);
-      ctx.lineTo(0, 12.4);
-      ctx.lineTo(-5.6, 15);
-      ctx.closePath();
-      ctx.fill();
+      tri();
       ctx.restore();
     }
     // the banner, captions and step card, where they are on screen

@@ -122,8 +122,10 @@ function vision(T) {
       sy: +g.dataset.sy,
       state: g.dataset.state,
       conf: +g.dataset.conf,
+      turn: +(g.dataset.turn || 0),
+      moved: +(g.dataset.moved || 0),
     }));
-    return { f, covered: t.covered, plugged: t.plugged, W: r.width, H: r.height, hdmi: at(t.hdmi), input: at(t.input), marks, step: document.getElementById("step-count").textContent, ms: performance.now() };
+    return { f, covered: t.covered, plugged: t.plugged, roll: t.roll, W: r.width, H: r.height, hdmi: at(t.hdmi), input: at(t.input), marks, step: document.getElementById("step-count").textContent, ms: performance.now() };
   };
 }
 
@@ -186,9 +188,25 @@ await test("live (scripted): marks stick to the port and auto-advance", async ()
   const q = (a, p) => (a.length ? a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(p * a.length))] : NaN);
   const pct = (v) => `${(v * 100).toFixed(1)}%`;
   const marksReport = Object.entries(byMark).map(([id, b]) => ({ id: +id, kind: b.kind, samples: b.errs.length, median: q(b.errs, 0.5), p90: q(b.errs, 0.9), max: Math.max(...b.errs), whileCovered: q(b.coveredErrs, 0.5), lostShare: b.lost / b.n }));
+  // ink on the surface: each mark's drawing turns as the camera rolls (from its first sample on, in degrees)
+  const turns = { errs: [], span: 0 };
+  const firstOf = {};
+  for (const s of samples) {
+    for (const m of s.marks) {
+      if (m.state !== "ok" || s.covered) continue;
+      // (pointed at again, a mark starts from the screen as it is then: its turn so far goes into its drawing)
+      if (firstOf[m.id]?.moved !== m.moved) firstOf[m.id] = { turn: m.turn, roll: s.roll, moved: m.moved };
+      const f0 = firstOf[m.id];
+      const want = ((s.roll - f0.roll) * 180) / Math.PI, got = m.turn - f0.turn;
+      turns.errs.push(Math.abs(got - want));
+      turns.span = Math.max(turns.span, Math.abs(want));
+    }
+  }
+  console.log(`     ink on the surface: turned with the camera to within ${q(turns.errs, 0.5).toFixed(2)}° (median), ${q(turns.errs, 0.9).toFixed(2)}° (p90), over turns of up to ${turns.span.toFixed(1)}°`);
   report.live = { timeline: samples.map((s) => ({ t: s.t, f: s.f, covered: s.covered, plugged: s.plugged, marks: s.marks.map((m) => ({ id: m.id, state: m.state, conf: m.conf, err: +(Math.hypot(m.sx - (m.kind === "arrow" ? s.hdmi : s.input)[0], m.sy - (m.kind === "arrow" ? s.hdmi : s.input)[1]) / s.W).toFixed(3) })) })), marks: marksReport, tracker: stats, responses: responses.map((r) => ({ name: r.name, ...r.response })), texts };
   for (const m of marksReport) console.log(`     mark ${m.id} (${m.kind}): median ${pct(m.median)}, p90 ${pct(m.p90)}, max ${pct(m.max)} of screen width over ${m.samples} samples; lost ${pct(m.lostShare)} of the time`);
 
+  check(turns.span > 2 && q(turns.errs, 0.5) < 1 && q(turns.errs, 0.9) < 2, `marks didn't turn with the camera: median ${q(turns.errs, 0.5)}°, p90 ${q(turns.errs, 0.9)}° over ${turns.span}°`);
   const steps = samples.map((s) => s.step);
   check(steps.includes("Step 1 of 2"), "never showed step 1 of 2");
   check(steps.includes("Step 2 of 2"), "never advanced to step 2");
@@ -684,6 +702,11 @@ await test("drawings: Max's pen draws each mark and writes its label by hand (th
   }
   const drawingSamples = pen.filter((p) => p.drawing && p.gap != null);
   check(drawingSamples.length > 5 && drawingSamples.every((p) => p.gap < 3), `the buddy isn't on the pen's tip while drawing: ${JSON.stringify(drawingSamples.slice(0, 5))}`);
+  // the buddy in the scene: it lifted off to fly (its shadow left below), and it's heard: the pen's whisper, the
+  // flight's sweep of air, the tick as it touched down
+  const scene = await page.evaluate(() => ({ stats: window.__showme.sound.stats, ctx: !!window.__showme.sound.ctx, maxLift: window.__showme.buddy.maxLift ?? null }));
+  check(scene.ctx && scene.stats.pen > 0 && scene.stats.whoosh > 0 && scene.stats.land > 0, `the pen and the buddy weren't heard: ${JSON.stringify(scene)}`);
+  check(scene.maxLift > 8, `the buddy didn't lift off to fly: ${scene.maxLift}`);
   check(pen.some((p) => p.coming), "the buddy didn't fly to the next mark before it was drawn");
   check(pen.some((p) => p.writing) && pen.some((p) => p.kind === "note") && pen.some((p) => p.kind === "sketch"), `not everything was drawn by the pen: ${[...new Set(pen.map((p) => p.kind))]}`);
   const inks = pen.map((p) => p.ink).filter((n) => n > 0);

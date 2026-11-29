@@ -144,6 +144,9 @@ button { cursor: pointer; }
 .edge-tri { fill: var(--c); stroke: rgba(0, 0, 0, .55); stroke-width: 1.5; }
 
 .buddy-tri { fill: var(--buddy); filter: drop-shadow(0 0 5px rgba(79, 140, 255, .8)); }
+/* the buddy in the scene: its shadow on the surface, a faint trail while it flies */
+.buddy-shadow path { fill: rgba(0, 0, 0, .7); }
+.buddy-trail { fill: none; stroke: var(--buddy); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; opacity: .32; }
 .buddy-pulse { fill: none; stroke: var(--buddy); stroke-width: 2; opacity: 0; }
 .buddy[data-mode="listening"] .buddy-pulse { animation: ring 1.4s ease-out infinite; transform-box: fill-box; transform-origin: center; }
 .buddy[data-mode="thinking"] .buddy-tri { animation: think 0.9s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 0; }

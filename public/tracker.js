@@ -12,7 +12,7 @@
 // confidence drops and the app fades the mark and asks the model to point again.
 //
 // Coordinates in and out are normalised to the full camera frame (0–1); inside, they're pixels of the small image.
-import { apply, I3, inv, localScale, mul, normalize, plausible } from "./lib/homography.js";
+import { apply, I3, inv, jacobian, localScale, mul, normalize, plausible } from "./lib/homography.js";
 
 const LONG_SIDE = 480;
 const LEVELS = 3;
@@ -264,10 +264,26 @@ export class Tracker {
       lost: false,
       history: [],
       born: this.tick,
+      // (the frame it was made in, and where it was in it: how the surface there has turned since is read from these)
+      Cb: this.C.slice(),
+      pb: [at.u * this.tw, at.v * this.th],
     };
     this.anchors.set(id, a);
     this._seedLocal(a);
     return id;
+  }
+
+  /** How the surface round an anchor has turned, tilted and grown on the screen since the anchor was made: the
+   *  Jacobian of the scene's motion there, [j00, j01, j10, j11] (dimensionless, so the same on the screen); null if it
+   *  can't be known. Marks draw themselves through it (lib/surface.js), so they look drawn on the thing. */
+  surface(id) {
+    const a = this.anchors.get(id);
+    if (!a || a.lost || !a.Cb) return null;
+    if (a.Jtick === this.tick) return a.J;
+    const Ci = inv(a.Cb);
+    a.J = Ci ? jacobian(mul(this.C, Ci), a.pb[0], a.pb[1]) : null;
+    a.Jtick = this.tick;
+    return a.J;
   }
 
   /** An anchor's state: { u, v, scale, conf, visible, suspect } */

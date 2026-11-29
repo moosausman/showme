@@ -467,7 +467,7 @@ public/lib/          pure code shared with the tests (and norm.js with the Worke
 | `?demo=1` | demo mode: no debug, the best voice, big card and captions, a clip from the task's start to its recap |
 | `?checkms=6000` | Claude live: the backup check timer, in ms (the tests make it quicker) |
 | `?stamp=0` | don't number the frames sent to the model |
-| `?lag=300` | how long after sending a frame the model can first have seen it, in ms (default 300) |
+| `?lag=600` | how long after sending a frame the model can first have seen it, in ms (default 600) |
 
 ## Testing
 

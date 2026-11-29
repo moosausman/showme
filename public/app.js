@@ -34,7 +34,7 @@ const MOCK = params.get("mock"); // "1" (snapshot answers) or "live" (a scripted
 // from the task's start to its recap
 const DEMO = params.has("demo");
 const DEBUG = !DEMO && (params.has("debug") || loadSettings().debug);
-const LAG_MS = Number(params.get("lag")) || 300; // a frame is only "seen" this long after it's sent
+const LAG_MS = Number(params.get("lag")) || 600; // a frame is only "seen" this long after it's sent (a real model takes longer than this to answer about one)
 const FRAME_MS = 1000; // one frame a second to the model (its limit)
 const IDLE_PAUSE_MS = 20000; // nothing happening this long: stop sending frames and checking
 const NO_TASK_PAUSE_MS = 6000; // no task (and nobody talking) this long: the same
@@ -119,7 +119,7 @@ function insets() {
 }
 
 const marks = new MarkLayer({ svg: overlay, labels: $("labels"), tracker, safe: insets, onLost: repoint });
-const buddy = new Buddy(overlay, bounds);
+const buddy = new Buddy(overlay, bounds, { onFly: (dx, ms) => sound.whoosh(dx, ms), onLand: () => sound.land() });
 // (a new mark draws itself in once the buddy has flown to it)
 marks.drawDelay = (sx, sy) => buddy.delayFor(sx, sy);
 
@@ -2050,7 +2050,7 @@ function placeEye(now) {
   if (eye.hidden === on) eye.hidden = !on;
   if (on) S.eyeShown = (S.eyeShown || 0) + 1;
   if (!on) return;
-  const e = m.extent || { x0: -20, y0: -20 };
+  const e = m.sext || m.extent || { x0: -20, y0: -20 };
   const x = Math.max(4, m.shown[0] + Math.min(-30, e.x0 - 6)), y = Math.max(insets().top + 4, m.shown[1] + Math.min(-34, e.y0 - 22));
   eye.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
 }
@@ -2139,9 +2139,9 @@ grabber.overlay = (ctx, w, h) => {
   ctx.save();
   ctx.lineCap = ctx.lineJoin = "round";
   for (const m of ink) {
-    const k = (m.scale || 1) / (m.sketchScale || 1);
+    const M = m.M || [1, 0, 0, 1];
     for (const st of m.shape.strokes) {
-      const P = st.map(([x, y]) => toImage(map, m.shown[0] + x * k, m.shown[1] + y * k)).map(([u, v]) => [u * w, v * h]);
+      const P = st.map(([x, y]) => toImage(map, m.shown[0] + M[0] * x + M[1] * y, m.shown[1] + M[2] * x + M[3] * y)).map(([u, v]) => [u * w, v * h]);
       for (const [color, width] of [["rgba(0,0,0,0.6)", 8], [FINGER, 4.5]]) {
         ctx.strokeStyle = color;
         ctx.lineWidth = (width * Math.max(w, h)) / 768;
@@ -2163,15 +2163,15 @@ function markAt(x, y) {
     if (!m.shown || m.state === "off" || m.spec.finger || m.step < 0 || m.g.classList.contains("leaving")) continue;
     if (m.kind === "sketch" && m.shape?.parts?.length) {
       // (each of a sketch's shapes on its own: a sketch can be spread all over the screen)
-      const k = (m.scale || 1) / (m.sketchScale || 1);
+      const M = m.M || [1, 0, 0, 1];
       for (const part of m.shape.parts) {
         const pts = m.shape.strokes.slice(part.from, part.to).flat();
-        const xs = pts.map((p) => m.shown[0] + p[0] * k), ys = pts.map((p) => m.shown[1] + p[1] * k);
+        const xs = pts.map((p) => m.shown[0] + M[0] * p[0] + M[1] * p[1]), ys = pts.map((p) => m.shown[1] + M[2] * p[0] + M[3] * p[1]);
         boxes.push({ m, part, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
       }
       continue;
     }
-    const e = m.extent || { x0: -20, y0: -20, x1: 20, y1: 20 };
+    const e = m.sext || m.extent || { x0: -20, y0: -20, x1: 20, y1: 20 };
     boxes.push({ m, x0: m.shown[0] + e.x0, y0: m.shown[1] + e.y0, x1: m.shown[0] + e.x1, y1: m.shown[1] + e.y1 });
     if (m.pill?.isConnected && !m.pill.classList.contains("leaving")) {
       const r = m.pill.getBoundingClientRect();
@@ -2218,6 +2218,7 @@ function drawOnce(now) {
   lastDraw = now;
   marks.frame(now);
   buddy.frame(S.phase === "idle" ? null : marks.lead(), now, marks.pen);
+  penSound(now);
   updateStatus();
   drawWave();
   const showNotThere = !S.done && S.phase !== "idle" && marks.marks.some((m) => m.state !== "off" && (m.kind === "arrow" || m.kind === "circle" || m.kind === "box"));
@@ -2228,6 +2229,20 @@ function drawOnce(now) {
     const t = tracker.stats;
     const head = S.ar ? `AR ${S.ar.tracking ? "tracking" : "lost"} · pins ${S.ar.pins.size} · ${JSON.stringify(S.ar.features)}` : `pts ${t.points} good ${t.good} in ${t.inliers} q ${(t.quality || 0).toFixed(2)} ${(t.ms || 0).toFixed(1)}ms fails ${t.fails}`;
     $("debug").textContent = `${head}\n` + marks.marks.map((m) => `#${m.id} ${m.kind} ${m.state} c${m.conf.toFixed(2)} ${m.pin ? m.pinState : `loc${tracker.anchors.get(m.anchor)?.local ?? "-"}`}`).join("\n") + timingText();
+  }
+}
+/** The pen heard as it draws: its speed on the screen (a felt-tip's whisper, louder the quicker it goes) */
+function penSound(now) {
+  const pen = marks.pen;
+  if (pen?.at && !pen.coming) {
+    const was = S.penWas, dt = now - (S.penWasAt || now);
+    const speed = was && dt > 0 && dt < 200 ? Math.hypot(pen.at[0] - was[0], pen.at[1] - was[1]) / (dt / 1000) : 0;
+    sound.pen(speed, !!pen.writing);
+    S.penWas = pen.at.slice();
+    S.penWasAt = now;
+  } else {
+    S.penWas = null;
+    sound.pen(0);
   }
 }
 function draw(now) {
