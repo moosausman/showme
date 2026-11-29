@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>showme</title>
   <meta name="description" content="Point your camera at anything and ask out loud. It talks back and draws on the live video.">
-  <meta name="theme-color" content="#0b0d10">
+  <meta name="theme-color" content="#060508">
   <meta name="color-scheme" content="dark">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
@@ -17,6 +17,8 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Max's logo colours, for the SVGs on the page (the logo, the intro's drawings) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="max-grad" x1="0" y1="0" x2="1" y2="0.3"><stop offset="0" stop-color="#FFB07C"/><stop offset="0.52" stop-color="#F2709C"/><stop offset="1" stop-color="#B07CFF"/></linearGradient></defs></svg>
   <main id="app" data-phase="idle" data-mode="live">
     <video id="video" autoplay playsinline muted></video>
     <canvas id="frozen" hidden></canvas>
@@ -110,7 +112,7 @@
       <div class="intro-track">
         <article class="intro-card">
           <div class="intro-art art-point" aria-hidden="true">
-            <svg viewBox="0 0 220 150"><rect x="20" y="30" width="180" height="100" rx="14" class="a-screen"/><rect x="58" y="78" width="34" height="16" rx="3" class="a-port"/><rect x="104" y="78" width="22" height="16" rx="3" class="a-port dim"/><path class="a-ink" d="M150 40 C135 52 115 62 96 76"/><path class="a-ink" d="M100 66 L95 77 L107 76"/><path class="a-buddy" d="M156 32l5.6 15-5.6-2.6-5.6 2.6Z"/></svg>
+            <svg viewBox="0 0 220 150"><rect x="20" y="30" width="180" height="100" rx="14" class="a-screen"/><rect x="58" y="78" width="34" height="16" rx="3" class="a-port"/><rect x="104" y="78" width="22" height="16" rx="3" class="a-port dim"/><path class="a-ink" d="M150 40 C135 52 115 62 96 76"/><path class="a-ink" d="M100 66 L95 77 L107 76"/><path class="a-buddy" d="M156 34l5 11h-10Z"/></svg>
           </div>
           <h2>Point it at the thing</h2>
           <p>A router, a TV, a coffee machine. Ask what you want to do, and showme draws on what you see.</p>
@@ -141,7 +143,7 @@
     <section id="start" class="start">
       <div class="start-inner">
         <div class="logo" aria-hidden="true">
-          <svg viewBox="-12 -4 24 22"><path d="M0 0L5.6 15L0 12.4L-5.6 15Z"/></svg>
+          <svg viewBox="-12 -4 24 22"><path d="M0 0L6.8 15L-6.8 15Z"/></svg>
         </div>
         <h1>showme</h1>
         <p class="tagline">Point your camera at anything and ask out loud. It answers, draws on what you see, and moves on when you've done each step.</p>
@@ -162,7 +164,7 @@
           <span aria-hidden="true">·</span>
           <button id="btn-settings" class="link quiet" type="button">Settings</button>
         </p>
-        <p class="fine">Uses your camera and microphone. While a session is on, video and audio go to Google's Gemini; in snapshot mode, the photo goes to Gemini or Claude. Nothing is kept by showme.</p>
+        <p class="fine">Uses your camera and microphone. While a session is on, the picture and what you say go to the AI that answers (Claude or Google's Gemini, and ElevenLabs for the voice); finding your hands happens on this phone. Nothing is kept by showme.</p>
       </div>
     </section>
 

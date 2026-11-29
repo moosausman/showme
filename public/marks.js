@@ -56,6 +56,11 @@ export class MarkLayer {
     this.pen = null; // where the pen is, while it's drawing or writing: {at, mark, coming, writing}
     this.penFree = 0; // when the pen's done with what it has to draw
     this.reduced = reducedMotion();
+    // the ink's gradient: the logo's colours, peach to pink to purple, across each stroke
+    const defs = svg.querySelector("defs") || svg.insertBefore(document.createElementNS(NS, "defs"), svg.firstChild);
+    if (!svg.querySelector("#ink-grad")) {
+      defs.insertAdjacentHTML("beforeend", `<linearGradient id="ink-grad" x1="0" y1="0" x2="1" y2="0.35"><stop offset="0" stop-color="#FFB07C"/><stop offset="0.52" stop-color="#F2709C"/><stop offset="1" stop-color="#B07CFF"/></linearGradient>`);
+    }
     this.spot = this.buildSpot();
     this.layer = el("g", { class: "marks" }, svg);
     this.leaders = el("g", { class: "leaders" }, svg);
@@ -446,7 +451,12 @@ export class MarkLayer {
     });
     m.bodyPaths = paths(m.body, m.shape);
     // (a stroke with a colour of its own: a pink heart, your finger's ink)
-    m.shape.colors?.forEach((c, i) => c && m.bodyPaths[i] && m.bodyPaths[i].ink.parentNode.style.setProperty("--c", c));
+    m.shape.colors?.forEach((c, i) => {
+      if (!c || !m.bodyPaths[i]) return;
+      const g = m.bodyPaths[i].ink.parentNode;
+      g.style.setProperty("--c", c);
+      g.classList.add("own");
+    });
     if (m.kind === "arrow") {
       // the target's dot and its ring
       m.ring = el("circle", { class: "ring", r: 13 }, m.body);

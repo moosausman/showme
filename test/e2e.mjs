@@ -732,7 +732,8 @@ await test("drawings: Max's pen draws each mark and writes its label by hand (th
       })),
       note: all.filter((m) => m.kind === "note").map((m) => ({ text: m.pill.textContent, ink: m.bodyPaths.filter((p) => p.ink.getAttribute("d")).length, pill: r(m.pill) }))[0],
       sketch: all.filter((m) => m.kind === "sketch").map((m) => ({ strokes: m.bodyPaths.filter((p) => p.ink.getAttribute("d")).length }))[0],
-      spot: { on: spot.classList.contains("on"), tone: spot.dataset.tone || "", x: +edge.getAttribute("x"), y: +edge.getAttribute("y"), w: +edge.getAttribute("width"), h: +edge.getAttribute("height") },
+      // (where it is on the screen: it's turned and tilted with the surface, so its own x and y are round its centre)
+      spot: { on: spot.classList.contains("on"), tone: spot.dataset.tone || "", ...(({ x, y, width: w, height: h }) => ({ x, y, w, h }))(edge.getBoundingClientRect()) },
       card: r(document.getElementById("card")),
       top: r(document.querySelector(".topbar") || document.getElementById("status")),
       W: innerWidth,
@@ -851,19 +852,17 @@ await test("hands: the ink goes under your fingers; your fingertip on the target
       const L = window.__showme.marks;
       const mask = document.querySelector("#overlay .marks").getAttribute("mask");
       const arrow = L.marks.find((x) => x.kind === "arrow");
-      return { covered: m.covered, mask, over: L.handOver(m.hdmi[0], m.hdmi[1]), faded: !!arrow?.pill?.classList.contains("under-hand"), buddyMasked: !!window.__showme.buddy.wrap.getAttribute("mask") };
+      return { covered: m.covered, mask, over: L.handOver(m.hdmi[0], m.hdmi[1]), faded: !!arrow?.pill?.classList.contains("under-hand"), buddyMasked: !!window.__showme.buddy.wrap.getAttribute("mask"), hands: window.__showme.hands.hands.length };
     });
     if (s.covered) {
       seen.covered++;
       if (s.mask === "url(#hands-mask)" && s.over && s.buddyMasked) seen.maskedOverPort++;
       if (s.faded) seen.pillFaded++;
       if (seen.covered === 4) await shot(page, "hands-1-under");
-    } else if (!s.covered) {
-      const hand = await page.evaluate(() => window.__showme.hands.hands.length);
-      if (!hand) {
-        seen.clear++;
-        if (s.mask) seen.maskedWhenClear++;
-      }
+    } else if (!s.hands) {
+      // (no hand found in the same instant the mask was read: there's no mask)
+      seen.clear++;
+      if (s.mask) seen.maskedWhenClear++;
     }
     await page.waitForTimeout(70);
   }

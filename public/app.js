@@ -330,8 +330,9 @@ function celebrate() {
   card.classList.remove("completed");
   void card.offsetWidth;
   card.classList.add("completed");
-  // a green flash round the screen, and a tick by the pen at what was done
+  // a green flash round the screen, and a tick by the pen at what was done, and a word from the buddy
   S.celebrated = (S.celebrated || 0) + 1;
+  buddy.say("Nice!");
   const flash = $("flash");
   flash.classList.remove("on");
   void flash.offsetWidth;
@@ -595,6 +596,7 @@ function onCheck(v) {
     card.classList.remove("shake");
     void card.offsetWidth;
     card.classList.add("shake");
+    buddy.say("Not quite");
     navigator.vibrate?.([60, 40, 60]);
     sound.cue("wrong");
     if (S.task) {
@@ -1112,7 +1114,9 @@ function drawWave() {
   const ctx = c.getContext("2d");
   const w = c.width, h = c.height;
   ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = "#ffd23f";
+  const g = ctx.createLinearGradient(0, 0, w, 0);
+  ["#FFB07C", "#F2709C", "#B07CFF"].forEach((c, i) => g.addColorStop(i / 2, c));
+  ctx.fillStyle = g;
   const n = levels.length, bw = w / n;
   // (with the browser's recognition there's no level to show: a gentle pulse instead)
   const fake = talkUsesRecognition();
@@ -2148,7 +2152,9 @@ function timingText() {
 /** Every camera frame: where your hands are (the ink goes under them), what a pointing finger's on, and your fingertip
  *  on the open step's target */
 function seeHands(vw, vh, now) {
-  if (!hands.ready || S.frozen || S.ar || S.phase === "idle" || S.mode !== "live") {
+  // (only when there's something for it to do: marks to go under, or you talking, to point while you do; the battery)
+  const wanted = marks.marks.some((m) => m.step >= 0 || m.spec.finger) || talk.active;
+  if (!hands.ready || !wanted || S.frozen || S.ar || S.phase === "idle" || S.mode !== "live") {
     if (marks.handShapes.length) marks.setHands([]);
     S.pointing = null;
     return;

@@ -133,15 +133,16 @@ export class Recorder {
         }
       }
     }
-    // the cursor buddy: its shadow on the surface, then it (lifted off it while it flies, squashed as it lands)
+    // the cursor buddy (Max's pointer: petite, pink, a breath of glow): its shadow on the surface, then it (lifted off
+    // it while it flies, squashed as it lands; a spinning ring while it thinks), and a word in its bubble
     const bv = buddy?.view;
     if (bv) {
+      const PINK = "#f4a6c2", K = 11 / 15;
       const tri = () => {
         ctx.beginPath();
         ctx.moveTo(0, 0);
-        ctx.lineTo(5.6, 15);
-        ctx.lineTo(0, 12.4);
-        ctx.lineTo(-5.6, 15);
+        ctx.lineTo(6.8, 15);
+        ctx.lineTo(-6.8, 15);
         ctx.closePath();
         ctx.fill();
       };
@@ -149,21 +150,50 @@ export class Recorder {
       ctx.globalAlpha = bv.shadow.opacity;
       ctx.translate(bv.shadow.at[0] * k, bv.shadow.at[1] * k);
       ctx.rotate((bv.angle * Math.PI) / 180);
-      ctx.scale(1.25 * bv.shadow.scale * k, 1.25 * bv.shadow.scale * k);
+      ctx.scale(K * bv.shadow.scale * k, K * bv.shadow.scale * k);
       ctx.filter = "blur(1.6px)";
       ctx.fillStyle = "#000";
       tri();
       ctx.restore();
       ctx.save();
       ctx.translate(bv.at[0] * k, bv.at[1] * k);
-      if (bv.squash) ctx.scale(1 + bv.squash, 1 - bv.squash);
-      ctx.rotate((bv.angle * Math.PI) / 180);
-      ctx.scale(1.25 * bv.scale * k, 1.25 * bv.scale * k);
-      ctx.fillStyle = "#4f8cff";
-      ctx.shadowColor = "rgba(79,140,255,0.9)";
-      ctx.shadowBlur = 8 * k;
-      tri();
+      ctx.shadowColor = "rgba(244,166,194,0.7)";
+      ctx.shadowBlur = 6 * k;
+      if (bv.spin) {
+        ctx.strokeStyle = PINK;
+        ctx.lineWidth = 2.2 * k;
+        ctx.lineCap = "round";
+        const a = ((performance.now() / 800) % 1) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, 6.5 * k, a, a + Math.PI);
+        ctx.stroke();
+      } else {
+        if (bv.squash) ctx.scale(1 + bv.squash, 1 - bv.squash);
+        ctx.rotate((bv.angle * Math.PI) / 180);
+        ctx.scale(K * bv.scale * k, K * bv.scale * k);
+        ctx.fillStyle = PINK;
+        tri();
+      }
       ctx.restore();
+      const bb = bv.bubble;
+      if (bb && bb.opacity > 0) {
+        ctx.save();
+        ctx.globalAlpha = bb.opacity;
+        ctx.translate((bb.x + (bb.flip ? bb.w : 0)) * k, bb.y * k);
+        ctx.scale(bb.scale, bb.scale);
+        ctx.translate(bb.flip ? -bb.w * k : 0, 0);
+        roundRect(ctx, 0, 0, bb.w * k, 21 * k, 7 * k);
+        ctx.fillStyle = PINK;
+        ctx.shadowColor = "rgba(244,166,194,0.7)";
+        ctx.shadowBlur = 6 * k;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = "#1d1026";
+        ctx.font = `600 ${12.5 * k}px ${FONT}`;
+        ctx.textBaseline = "alphabetic";
+        ctx.fillText(bb.text, 9 * k, 14.5 * k);
+        ctx.restore();
+      }
     }
     // the banner, captions and step card, where they are on screen
     const box = (el, fill, radius) => {
@@ -187,20 +217,21 @@ export class Recorder {
     const banner = root.querySelector("#banner");
     if (banner && !banner.hidden) {
       const kind = banner.dataset.kind;
-      const b = box(banner, kind === "caution" ? "#3a2a05" : kind === "need_view" ? "#0d2140" : "#15181d", 16);
-      text(root.querySelector("#banner-text").textContent, b.x + 44 * k, b.y + 12 * k, b.w - 58 * k, 15, 600, kind === "caution" ? "#ffe3a3" : "#e6efff");
+      const b = box(banner, kind === "caution" ? "rgba(58,44,24,0.92)" : kind === "need_view" ? "rgba(40,30,62,0.92)" : "rgba(20,19,25,0.9)", 20);
+      text(root.querySelector("#banner-text").textContent, b.x + 44 * k, b.y + 12 * k, b.w - 58 * k, 15, 500, kind === "caution" ? "#ffe7c2" : "#ece2ff");
     }
     for (const id of ["cap-user", "cap-model"]) {
       const el = root.querySelector(`#${id}`);
       if (!el || !el.textContent || el.classList.contains("faded")) continue;
-      const b = box(el, "rgba(0,0,0,0.55)", 12);
-      text(el.textContent, b.x + 12 * k, b.y + 5 * k, b.w - 24 * k, 15, id === "cap-user" ? 400 : 550, id === "cap-user" ? "#c9ced6" : "#fff", 1.3, "center");
+      // (Max's subtitle for showme's words, the soft pink pill for yours)
+      const b = box(el, id === "cap-user" ? "rgba(92,40,62,0.75)" : "rgba(15,13,22,0.82)", 16);
+      text(el.textContent, b.x + 12 * k, b.y + 5 * k, b.w - 24 * k, 15, id === "cap-user" ? 450 : 550, id === "cap-user" ? "#f6eef2" : "#fff", 1.3, "center");
     }
     const card = root.querySelector("#card");
     if (card && !card.hidden) {
-      const b = box(card, "rgba(16,18,22,0.9)", 20);
-      text(root.querySelector("#step-count").textContent.toUpperCase(), b.x + 16 * k, b.y + 13 * k, b.w, 13, 700, card.classList.contains("all-done") ? "#3ddc84" : "#ffd23f");
-      text(root.querySelector("#step-text").textContent, b.x + 16 * k, b.y + 36 * k, b.w - 32 * k, 20, 650, "#f4f5f7");
+      const b = box(card, "rgba(20,19,25,0.9)", 26);
+      text(root.querySelector("#step-count").textContent.toUpperCase(), b.x + 16 * k, b.y + 13 * k, b.w, 12, 600, card.classList.contains("all-done") ? "#6fd19a" : card.classList.contains("wrong") ? "#ff8a7a" : "#8f8e98");
+      text(root.querySelector("#step-text").textContent, b.x + 16 * k, b.y + 36 * k, b.w - 32 * k, 20, 550, "#eeedf1");
     }
     // a small name in the corner
     ctx.globalAlpha = 0.85;

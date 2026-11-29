@@ -1,8 +1,10 @@
-// The cursor buddy: a small triangle that rests in a corner, flies on Clicky's arc to each new mark and is the pen
-// that draws it (on the tip of the stroke being drawn, the letter being written), then rests by it as it moves, and
-// flies home when the marks go. It breathes while showme is talking and pulses
-// while it's listening. (The triangle and the arc are Max's: moosausman/max lib/cursor.ts TRI, lib/maxBoard.ts
-// flightAt, after Clicky's.)
+// The cursor buddy: Max's pointer (moosausman/max lib/cursor.ts, components/max/Cursor.tsx), which is Clicky's: a
+// petite flat triangle, 11 px tall, sharp at its tip, in Max's pink with a breath of glow. It rests in a corner,
+// flies on Clicky's arc to each new mark (swelling a little on the way) and is the pen that draws it (on the tip of
+// the stroke being drawn, the letter being written), then rests by it as it moves, and flies home when the marks go.
+// While showme thinks it's a little spinning ring, as Max's is while its notes open; it breathes while showme talks
+// and pulses while it listens; and it says a word in a bubble that springs in and types itself ("Nice!", "Not
+// quite"), as Max's does.
 //
 // It's in the scene, not on the glass: it lifts off to fly (nearer the camera, so a little bigger), with its soft
 // shadow left on the surface below and a faint trail behind; it squashes as it lands to draw, its shadow meeting its
@@ -10,7 +12,9 @@
 import { flightAt } from "./lib/ink.js";
 import { reducedMotion } from "./marks.js";
 
-const TRI = "M0 0L5.6 15L0 12.4L-5.6 15Z"; // (an arrow cursor: Max's triangle, notched)
+export const TRI = "M0 0L6.8 15L-6.8 15Z"; // (Max's triangle: its tip at (0, 0), its body below, 15 units tall)
+export const CURSOR_PX = 11; // (how tall it is on the screen: small, as Clicky's is, so it points rather than covers)
+const K = CURSOR_PX / 15;
 const REST_ANGLE = -35;
 const FLY_MS = 650;
 const TRAIL = 9; // points in the trail behind it
@@ -36,15 +40,19 @@ export class Buddy {
     this.g.setAttribute("class", "buddy");
     this.g.innerHTML =
       `<path class="buddy-trail"/>` +
-      `<g class="buddy-shadow"><path d="${TRI}" transform="scale(1.25)" filter="url(#buddy-soft)"/></g>` +
-      `<circle class="buddy-pulse" r="16"/>` +
-      `<g class="buddy-lift"><g class="buddy-squash"><g class="buddy-turn"><path class="buddy-tri" d="${TRI}" transform="scale(1.25)"/></g></g></g>`;
+      `<g class="buddy-shadow"><path d="${TRI}" transform="scale(${K.toFixed(4)})" filter="url(#buddy-soft)"/></g>` +
+      `<circle class="buddy-pulse" r="11"/>` +
+      `<g class="buddy-lift"><g class="buddy-squash"><g class="buddy-turn"><path class="buddy-tri" d="${TRI}" transform="scale(${K.toFixed(4)})"/></g>` +
+      `<circle class="buddy-spin" r="6.5"/></g>` +
+      `<g class="buddy-bubble"><rect rx="7" ry="7" height="21"/><text x="9" y="14.5"></text></g></g>`;
     this.wrap.appendChild(this.g);
     this.turnEl = this.g.querySelector(".buddy-turn");
     this.liftEl = this.g.querySelector(".buddy-lift");
     this.squashEl = this.g.querySelector(".buddy-squash");
     this.shadowEl = this.g.querySelector(".buddy-shadow");
     this.trailEl = this.g.querySelector(".buddy-trail");
+    this.bubbleEl = this.g.querySelector(".buddy-bubble");
+    this.bubble = null; // {text, t0, ms, w}: a word it's saying
     this.at = null;
     this.angle = REST_ANGLE;
     this.flight = null;
@@ -73,6 +81,23 @@ export class Buddy {
     if (mode === this.mode) return;
     this.mode = mode;
     this.g.dataset.mode = mode;
+  }
+
+  /** A word by it, in a bubble that springs in and types itself, for `ms` (Max's: "Nice!", "Not quite") */
+  say(text, ms = 1500) {
+    const t = this.bubbleEl.querySelector("text");
+    t.textContent = text;
+    let w = 0;
+    try {
+      w = t.getComputedTextLength();
+    } catch {
+      /* not laid out */
+    }
+    w = Math.max(24, (w || text.length * 7) + 18);
+    this.bubbleEl.querySelector("rect").setAttribute("width", w.toFixed(1));
+    t.textContent = "";
+    this.bubble = { text, t0: performance.now(), ms, w, shown: 0 };
+    this.said = (this.said || 0) + 1;
   }
 
   /** Each animation frame: `lead` is {at, mark} for the mark to sit by, or null to go home; `pen` (marks.pen) is where
@@ -163,6 +188,35 @@ export class Buddy {
     else if (this.trail.length) this.trail.splice(0, 2);
     if (this.trail.length > TRAIL) this.trail.splice(0, this.trail.length - TRAIL);
     this.trailEl.setAttribute("d", this.trail.length > 1 ? this.trail.map(([px, py], i) => `${i ? "L" : "M"}${(px - x).toFixed(1)} ${(py - y).toFixed(1)}`).join("") : "");
-    this.view = { at: [x, y + (-h * 0.55 + bob)], lift: h, angle: this.angle, scale: sc, squash: sq, shadow: { at: [x + shadow.at[0], y + shadow.at[1]], scale: shadow.scale, opacity: shadow.opacity } };
+    // a word in a bubble by its tip: springing in, typing itself, fading as it goes (flipped to the left near the edge)
+    let bubble = null;
+    const bb = this.bubble;
+    if (bb) {
+      const t = now - bb.t0;
+      if (t > bb.ms) {
+        this.bubble = null;
+        this.bubbleEl.style.opacity = "0";
+      } else {
+        const n = this.reduced ? bb.text.length : Math.min(bb.text.length, Math.floor(t / 30) + 1);
+        if (bb.shown !== n) {
+          this.bubbleEl.querySelector("text").textContent = bb.text.slice(0, n);
+          bb.shown = n;
+        }
+        const spring = this.reduced ? 1 : 1 - 0.5 * Math.exp(-t / 70) * Math.cos(t / 42);
+        const alpha = Math.min(1, t / 120, (bb.ms - t) / 220);
+        const flip = x + 12 + bb.w > this.bounds().width - 8;
+        const bx = flip ? -12 - bb.w : 12, by = 13 - h * 0.55 + bob;
+        // (it springs from the corner by the tip: the top left, or the top right when it's flipped)
+        const ox = flip ? bb.w : 0;
+        this.bubbleEl.setAttribute("transform", `translate(${(bx + ox).toFixed(1)} ${by.toFixed(1)}) scale(${spring.toFixed(3)}) translate(${-ox} 0)`);
+        this.bubbleEl.style.opacity = alpha.toFixed(2);
+        bubble = { text: bb.text.slice(0, n), x: x + bx, y: y + by, w: bb.w, scale: spring, opacity: alpha, flip };
+      }
+    }
+    this.view = {
+      at: [x, y + (-h * 0.55 + bob)], lift: h, angle: this.angle, scale: sc, squash: sq,
+      shadow: { at: [x + shadow.at[0], y + shadow.at[1]], scale: shadow.scale, opacity: shadow.opacity },
+      spin: this.mode === "thinking" && !this.drawing && !this.flight, bubble,
+    };
   }
 }
