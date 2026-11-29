@@ -11,7 +11,8 @@ import { coverMap, screenSize, toImage, toScreen } from "./lib/cover.js";
 import { emptiestSide } from "./lib/ink.js";
 import { actionMotion, arrowLength, markShape, sketchShape } from "./lib/markshape.js";
 import { inkPath, progressAt, tipAt, writeMs, writer } from "./lib/pen.js";
-import { ease, IDENTITY, isIdentity, scaled, surfaceMatrix, svgMatrix, turnOf, xf, xfBox } from "./lib/surface.js";
+import { ease, IDENTITY, inv2, isIdentity, scaled, surfaceMatrix, svgMatrix, turnOf, xf, xfBox } from "./lib/surface.js";
+import { handDepth, handPaths, handShape } from "./lib/handshape.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const el = (tag, attrs = {}, parent) => {
@@ -60,6 +61,65 @@ export class MarkLayer {
     this.leaders = el("g", { class: "leaders" }, svg);
     this.edges = el("g", { class: "edges" }, svg);
     this.last = performance.now();
+    this.handShapes = []; // your hands on the screen (lib/handshape.js): the ink goes under them
+    this.occluded = [this.layer, this.leaders]; // what goes under them (and the buddy: occlude())
+  }
+
+  /** Something else that goes under your hands (the buddy) */
+  occlude(node) {
+    this.occluded.push(node);
+  }
+
+  /** Your hands, as found in the camera frame (hands.js: [{lm}], normalised): the marks are hidden where they are, as
+   *  if drawn on the thing behind them, with a soft edge; a label your hand's over fades */
+  setHands(hands) {
+    const map = this.map();
+    const shapes = (hands || []).map((h) => handShape(h.lm, (u, v) => toScreen(map, u, v))).filter(Boolean);
+    this.handShapes = shapes;
+    if (!this.handMask) {
+      const defs = this.svg.querySelector("defs") || this.svg.insertBefore(document.createElementNS(NS, "defs"), this.svg.firstChild);
+      const mask = el("mask", { id: "hands-mask", maskUnits: "userSpaceOnUse", maskContentUnits: "userSpaceOnUse" }, defs);
+      this.handMask = { mask, bg: el("rect", { fill: "#fff" }, mask), soft: el("g", { class: "hand-soft" }, mask), core: el("g", { class: "hand-core" }, mask) };
+    }
+    const hm = this.handMask;
+    const on = shapes.length > 0;
+    if (on) {
+      const pad = Math.max(map.W, map.H);
+      for (const n of [hm.mask, hm.bg]) {
+        n.setAttribute("x", f1(-pad));
+        n.setAttribute("y", f1(-pad));
+        n.setAttribute("width", f1(map.W + pad * 2));
+        n.setAttribute("height", f1(map.H + pad * 2));
+      }
+      // (a soft edge: a wider, half-dark copy round the hand itself)
+      const paths = (grow, alpha) => shapes.flatMap((sh) => handPaths(sh, grow)).map((p) =>
+        `<path d="${p.d}" fill="${p.fill ? "#000" : "none"}" stroke="#000" stroke-width="${p.width.toFixed(1)}" stroke-linecap="round" stroke-linejoin="round" opacity="${alpha}"/>`).join("");
+      hm.soft.innerHTML = paths(Math.max(6, shapes[0].size * 0.08), 0.5);
+      hm.core.innerHTML = paths(0, 1);
+    }
+    if (on !== !!this.handsOn) {
+      this.handsOn = on;
+      for (const n of this.occluded) on ? n.setAttribute("mask", "url(#hands-mask)") : n.removeAttribute("mask");
+      this.svg.classList.toggle("hands", on);
+    }
+    for (const m of this.marks) {
+      if (!m.pill) continue;
+      let under = false;
+      if (on && m.pillAt) {
+        const w = m.pill.offsetWidth || 60, h = m.pill.offsetHeight || 24;
+        const cx = m.pillAt[0] + w / 2, cy = m.pillAt[1] + h / 2;
+        under = shapes.some((sh) => handDepth(sh, cx, cy, Math.min(w, h) * 0.3) > 0);
+      }
+      if (under !== !!m.underHand) {
+        m.underHand = under;
+        m.pill.classList.toggle("under-hand", under);
+      }
+    }
+  }
+
+  /** Whether your hand is over a screen point now (with `pad` px to spare) */
+  handOver(x, y, pad = 0) {
+    return this.handShapes.some((sh) => handDepth(sh, x, y, pad) > 0);
   }
 
   setImageSize(iw, ih) {
@@ -180,6 +240,26 @@ export class MarkLayer {
     m.g.dataset.moved = String(m.moved);
     // (its shape is fitted to the new box on the next frame)
     m.built = null;
+    return true;
+  }
+
+  /** The real outline of a circle or box mark's thing (a closed line round it, normalised, in the current frame:
+   *  outline.js): its loop goes round that instead of an oval. Only before the pen's got to it. */
+  setOutline(m, pts) {
+    // (not once any of its ink is down: the pen doesn't start again)
+    if (!this.marks.includes(m) || m.drawn || m.inked || m.kind === "arrow") return false;
+    const now = performance.now();
+    if (m.t0 < now + 60) m.t0 = now + 60;
+    const map = this.map();
+    const [sx, sy] = toScreen(map, m.u, m.v);
+    // (in the frame the mark's drawn in: the screen as it was when it was made, before the surface turned)
+    const back = inv2(m.xf);
+    m.outline = { pts: pts.map(([u, v]) => { const [x, y] = toScreen(map, u, v); return xf(back, x - sx, y - sy); }), scale: m.scale || 1 };
+    m.built = null;
+    m.g.dataset.outline = "1";
+    // (its ink may take a little longer or shorter than the oval's: the pen's next mark waits for it)
+    this.shape(m, map);
+    this.penFree = Math.max(this.penFree, m.t0 + m.total);
     return true;
   }
 
@@ -352,7 +432,10 @@ export class MarkLayer {
       m.built = { w: 1, h: 1 };
     } else {
       m.built = this.shapeSize(m, map);
-      m.shape = markShape(m.kind, { seed: m.seed, w: m.built.w, h: m.built.h, action });
+      // (round the thing's own outline, when there is one: setOutline; grown or shrunk with it since)
+      const k = m.outline ? (m.scale || 1) / m.outline.scale : 0;
+      const outline = k ? m.outline.pts.map(([x, y]) => [x * k, y * k]) : null;
+      m.shape = markShape(m.kind, { seed: m.seed, w: m.built.w, h: m.built.h, action, outline });
     }
     m.body.textContent = "";
     m.act?.remove();
@@ -722,6 +805,7 @@ export class MarkLayer {
           this.renderWrite(m, 1);
           m.dot?.classList.add("on");
         } else if (t >= 0) {
+          m.inked = true;
           this.renderInk(m, t);
           if (t > (m.phases[0]?.t1 ?? 0) * 0.5) m.dot?.classList.add("on");
           if (!this.pen) this.pen = { ...this.tipOf(m, t), mark: m };

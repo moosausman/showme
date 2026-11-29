@@ -7,6 +7,8 @@
 // each 40 ms of 16 kHz audio after that (what was said in the first 250 ms is kept and sent first), onEnd({cancelled})
 // when it stops, onLevel(rms) for the waveform.
 
+import { Vad } from "./lib/vad.js";
+
 export const TALK = {
   minHoldMs: 250, // shorter than this, in hold mode, is an accidental tap
   silenceMs: 1200, // tap mode: stops after this much quiet once there's been speech
@@ -16,20 +18,73 @@ export const TALK = {
 };
 
 export class Talk {
-  /** openMic() → MediaStream; sound: { startMic(stream), stopMic(), onChunk }; mode() → "hold" | "tap" */
-  constructor({ openMic, sound, mode, now = () => performance.now(), onBegin, onChunk, onEnd, onLevel, onError }) {
-    Object.assign(this, { openMic, sound, mode, now, onBegin, onChunk, onEnd, onLevel, onError });
-    this.state = "idle"; // idle | opening | pending (held, under minHoldMs) | listening
+  /** openMic() → MediaStream; sound: { startMic(stream), stopMic(), onChunk }; mode() → "hold" | "tap" | "free";
+   *  echo() → whether showme's speaking (hands-free: its voice through the mic isn't you); onArm(on): hands-free
+   *  started or stopped listening for you */
+  constructor({ openMic, sound, mode, now = () => performance.now(), onBegin, onChunk, onEnd, onLevel, onError, echo = () => false, onArm = null }) {
+    Object.assign(this, { openMic, sound, mode, now, onBegin, onChunk, onEnd, onLevel, onError, echo, onArm });
+    this.state = "idle"; // idle | opening | pending (held, under minHoldMs) | listening | armed (hands-free, waiting for you)
     this.stream = null;
     this.buffer = [];
+    this.free = false;
   }
 
+  /** Whether you're being listened to (hands-free waiting for you to talk isn't: it's `armed`) */
   get active() {
-    return this.state !== "idle";
+    return this.state !== "idle" && this.state !== "armed";
   }
 
-  /** The button went down (hold mode), or was tapped (tap mode: start, or stop if it's already listening) */
+  get armed() {
+    return this.free;
+  }
+
+  // ---------------------------------------------------------------- hands-free (lib/vad.js)
+  // The mic's opened once and kept open; when you start talking, it's as if the button went down (with what you said
+  // in the half second before it noticed, kept and sent first), and when you stop, as if it came up. The button
+  // pauses and resumes it. The phone's mic light stays on while it's listening for you: that's the point.
+
+  /** Start listening for you, hands-free */
+  async arm() {
+    if (this.state !== "idle") return;
+    this.free = true;
+    this.state = "opening";
+    this.vad ||= new Vad();
+    this.vad.reset();
+    this.preroll = [];
+    let stream;
+    try {
+      stream = await this.openMic();
+    } catch (err) {
+      this.state = "idle";
+      this.free = false;
+      this.onError?.(err);
+      return;
+    }
+    if (this.state !== "opening" || !this.free) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    this.stream = stream;
+    this.sound.onChunk = (pcm, rms) => this.chunk(pcm, rms);
+    await this.sound.startMic(stream);
+    if (this.state !== "opening") return;
+    this.state = "armed";
+    this.onArm?.(true);
+  }
+
+  /** Stop listening for you (what you were saying, if anything, is dropped) */
+  disarm() {
+    if (!this.free) return;
+    this.free = false;
+    if (this.state === "idle") return;
+    this.stop(true);
+    this.onArm?.(false);
+  }
+
+  /** The button went down (hold mode), or was tapped (tap mode: start, or stop if it's already listening;
+   *  hands-free: pause, or listen again) */
   async press() {
+    if (this.mode() === "free") return this.free ? this.disarm() : this.arm();
     if (this.mode() === "tap" && this.active) return this.stop(false);
     if (this.active) return;
     this.state = "opening";
@@ -64,7 +119,7 @@ export class Talk {
 
   /** The button came up (hold mode only) */
   release() {
-    if (this.mode() === "tap") return;
+    if (this.mode() === "tap" || this.mode() === "free") return;
     if (this.state === "opening") {
       this.released = true;
       if (this.now() - this.t0 < TALK.minHoldMs) this.stop(true);
@@ -84,6 +139,7 @@ export class Talk {
   chunk(pcm, rms) {
     if (this.state === "idle") return;
     this.onLevel?.(rms);
+    if (this.free) return this.freeChunk(pcm, rms);
     const now = this.now();
     if (rms > TALK.speechRms) {
       this.heard = true;
@@ -98,9 +154,41 @@ export class Talk {
     }
   }
 
+  /** Hands-free: a chunk while waiting for you (kept, the last half second of them) or while you talk */
+  freeChunk(pcm, rms) {
+    const ev = this.vad.push(rms, 40, !!this.echo());
+    if (this.state === "armed") {
+      this.preroll.push([pcm, rms]);
+      if (this.preroll.length > 12) this.preroll.shift();
+      if (ev === "start") {
+        this.state = "listening";
+        this.t0 = this.now();
+        this.onBegin?.();
+        for (const [p, r] of this.preroll) this.onChunk?.(p, r);
+        this.preroll = [];
+      }
+    } else if (this.state === "listening") {
+      this.onChunk?.(pcm, rms);
+      if (ev === "end" || ev === "cancel") {
+        this.state = "armed";
+        this.onEnd?.({ cancelled: ev === "cancel" });
+      }
+    }
+  }
+
   /** Stop: the mic track is stopped at once (the phone's mic light goes off) */
   stop(cancelled) {
     if (this.state === "idle") return;
+    if (this.free && this.state !== "opening" && !cancelled) {
+      // (hands-free: the end of what you said, and listening for you again)
+      if (this.state === "listening") {
+        this.state = "armed";
+        this.vad.reset();
+        this.onEnd?.({ cancelled: false });
+      }
+      return;
+    }
+    this.free = false;
     const wasListening = this.state === "listening";
     clearTimeout(this.holdTimer);
     this.state = "idle";

@@ -103,15 +103,20 @@ export class MockLive extends EventTarget {
     return best ?? this.frames[0] ?? null;
   }
 
+  // (what the mic sent, for the tests: each time you talked, and how much audio went with it)
   sendAudio() {
+    if (this.talks?.length) this.talks[this.talks.length - 1].chunks++;
     return true;
   }
 
   talkStart() {
+    (this.talks ||= []).push({ start: performance.now(), chunks: 0 });
     return true;
   }
 
-  talkEnd() {
+  talkEnd({ cancelled = false } = {}) {
+    const t = this.talks?.[this.talks.length - 1];
+    if (t && t.end == null) Object.assign(t, { end: performance.now(), cancelled });
     return true;
   }
 

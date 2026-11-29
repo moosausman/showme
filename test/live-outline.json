@@ -1,0 +1,43 @@
+{
+  "name": "e2e: a loop round the thing's own outline (outline.js), not an oval",
+  "events": [
+    {
+      "at": 300,
+      "type": "user-text",
+      "text": "Which button?"
+    },
+    {
+      "at": 600,
+      "type": "tool",
+      "name": "set_steps",
+      "args": {
+        "steps": [
+          {
+            "text": "Press Input",
+            "done_when": "the menu shows",
+            "action": "press"
+          }
+        ]
+      }
+    },
+    {
+      "at": 2600,
+      "type": "tool",
+      "name": "point_at",
+      "seenAgo": 600,
+      "withFrame": true,
+      "args": {
+        "step": 1,
+        "marks": [
+          {
+            "kind": "circle",
+            "label": "Input",
+            "box": {
+              "truth": "input"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

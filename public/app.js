@@ -26,6 +26,9 @@ import { FingerPad } from "./fingerpad.js";
 import { describeDrawing, hitTest } from "./lib/finger.js";
 import { FINGER } from "./lib/markshape.js";
 import { toImage, toScreen } from "./lib/cover.js";
+import { Hands } from "./hands.js";
+import { Outliner } from "./outline.js";
+import { xf } from "./lib/surface.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -123,7 +126,10 @@ const buddy = new Buddy(overlay, bounds, { onFly: (dx, ms) => sound.whoosh(dx, m
 // (a new mark draws itself in once the buddy has flown to it)
 marks.drawDelay = (sx, sy) => buddy.delayFor(sx, sy);
 
-window.__showme = { S, marks, buddy, tracker, grabber, sound, meter, get client() { return client; }, get talk() { return talk; } };
+const hands = new Hands({ mode: params.get("hands") });
+const outliner = new Outliner({ mode: params.get("outline") });
+marks.occlude(buddy.wrap);
+window.__showme = { S, marks, buddy, tracker, grabber, sound, meter, hands, outliner, get client() { return client; }, get talk() { return talk; } };
 
 // ------------------------------------------------------------------ ui helpers
 
@@ -152,8 +158,9 @@ function updateStatus() {
     if (t === "listening") [text, tone] = ["Listening", "live"];
     else if (t === "speaking") [text, tone] = ["Talking", "talking"];
     else if (t === "thinking") [text, tone] = ["Thinking…", "busy"];
+    else if (t === "armed") [text, tone] = ["Just talk", "live"];
     else if (framesPaused()) [text, tone] = ["Paused", ""];
-    else [text, tone] = [S.settings.talk === "tap" ? "Tap to talk" : "Hold to talk", "live"];
+    else [text, tone] = [S.settings.talk === "tap" ? "Tap to talk" : S.settings.talk === "free" ? "Hands-free paused" : "Hold to talk", "live"];
     // (which engine, unless it's the scripted demo)
     if (!MOCK) text = `${S.engine === "gemini" ? "Gemini" : "Claude"} · ${text}`;
   } else if (S.phase === "snapshot") [text, tone] = S.busy ? ["Looking…", "busy"] : ["Snapshot", ""];
@@ -171,6 +178,7 @@ function updateStatus() {
     btn.dataset.state = state;
     app.dataset.talk = state;
     btn.setAttribute("aria-pressed", String(state === "listening"));
+    btn.setAttribute("aria-label", S.settings.talk === "free" ? (talk.armed ? "Hands-free is on: tap to pause it" : "Tap to listen hands-free") : S.settings.talk === "tap" ? "Tap to talk" : "Hold to talk");
   }
 }
 
@@ -427,6 +435,7 @@ function runTool(name, args) {
       const reuse = had.slice(0, specs.length).filter((m, i) => m.kind === specs[i].kind && !m.pin);
       marks.clear((m) => (m.step === step || m.step === 0 || step === 0) && pointing(m) && !reuse.includes(m));
       const placed = specs.map((spec, i) => (reuse[i] ? (marks.move(reuse[i], spec, frame?.ref ?? null), reuse[i]) : marks.add(spec, { ref: frame?.ref ?? null, step })));
+      for (const m of placed) if ((m.kind === "circle" || m.kind === "box") && !reuse.includes(m)) traceOutline(m);
       marks.setDim(false);
       if (frame) lookAgain(placed, frame.id);
       if (S.task && !S.task.shot && specs.length) setTimeout(() => takeShot().then((shot) => S.task && !S.task.shot && shot && ((S.task.shot = shot), keepTask())), 600);
@@ -441,7 +450,7 @@ function runTool(name, args) {
         // was the target in plain view in the frame the model looked at? if not (a hand over it, out of view),
         // wait for the next clear frame before moving on
         const seen = grabber.pick(undefined, LAG_MS);
-        const hidden = marks.marks.some((m) => m.step === step && m.anchor && (tracker.confAt(m.anchor, seen?.ref) ?? 1) < LOST_CONF);
+        const hidden = marks.marks.some((m) => m.step === step && m.anchor && ((tracker.confAt(m.anchor, seen?.ref) ?? 1) < LOST_CONF || handOverTarget(m, seen?.time, seen?.ref)));
         if (hidden) {
           S.pendingDone = { step, at: performance.now() };
           renderCard();
@@ -517,8 +526,19 @@ function targetHidden(frameId) {
   if (outOfFrame(m)) return true;
   if (m.pin) return m.conf < LOST_CONF;
   const sent = grabber.sent.find((f) => f.id === frameId);
+  if (handOverTarget(m, sent?.time, sent?.ref)) return true;
   if (m.anchor && sent?.ref) return (tracker.confAt(m.anchor, sent.ref) ?? 1) < LOST_CONF;
   return m.state === "lost";
+}
+
+/** Whether your hand was over a target's spot in the frame taken at `time` (its tracker ref: where the target was in
+ *  it). Known exactly when the hands are being found (hands.js), not just from the tracker's points going missing. */
+function handOverTarget(m, time, ref) {
+  if (!hands.ready || time == null) return false;
+  let [u, v] = [m.u, m.v];
+  if (ref && m.anchor) [u, v] = tracker.back(ref, m.u, m.v) || [u, v];
+  const pad = Math.max(0.012, Math.min(0.05, Math.max(m.spec.w || 0, m.spec.h || 0) * 0.35));
+  return hands.coveredAt(time, u, v, pad) === true;
 }
 
 /** The same, for a frame by the tracker's ref (a check's close-up) */
@@ -526,6 +546,7 @@ function targetHiddenAt(ref) {
   const m = currentMark();
   if (!m) return false;
   if (outOfFrame(m)) return true;
+  if (handOverTarget(m, ref?.time, ref)) return true;
   if (m.anchor) return (tracker.confAt(m.anchor, ref) ?? 1) < LOST_CONF;
   return m.state === "lost";
 }
@@ -819,6 +840,9 @@ async function startLive() {
   setMode("live");
   setPhase("connecting");
   banner(null);
+  // your hands (the ink goes under them; pointing; checks), then outlines of what's ringed: loaded in the background,
+  // one after the other, and used once they're ready
+  hands.start().then(() => outliner.start());
   const engine = MOCK === "live" ? "mock" : liveEngine();
   S.engine = engine;
   if (!engine) return fallBack("Live mode needs a Claude or Gemini key on the server. Switched to snapshot mode.");
@@ -833,6 +857,7 @@ async function startLive() {
           choice: (job) => claudeChoice(S.settings, job),
           tts: () => (usesEleven() ? S.settings.elVoice : null),
           ears,
+          extra: pointingNote,
         })
       : new LiveClient({ getToken });
   const c = client;
@@ -862,6 +887,7 @@ async function startLive() {
     if (client !== c) return;
     setPhase("live");
     S.lastVoiceAt = performance.now();
+    if (S.settings.talk === "free") armHandsFree();
     if (!e.detail.resumed && S.redo) {
       S.redo();
       S.redo = null;
@@ -972,6 +998,7 @@ function talkState() {
   if (talk.active) return "listening";
   if (sound.playing || S.saying || S.mockTalking) return "speaking";
   if (S.thinking || (S.awaitingReply && performance.now() - S.speechEndAt < 8000)) return "thinking";
+  if (talk.armed) return "armed";
   return "idle";
 }
 
@@ -980,10 +1007,23 @@ const talk = new Talk({
   // (the browser's own recognition, without ElevenLabs, needs the mic to itself: no stream of our own then)
   openMic: () => (talkUsesRecognition() ? Promise.resolve(silentStream()) : openMic()),
   sound,
-  mode: () => (S.settings.talk === "tap" ? "tap" : "hold"),
+  mode: () => (S.settings.talk === "tap" ? "tap" : S.settings.talk === "free" ? "free" : "hold"),
+  // (hands-free: showme's own voice coming back through the mic has to be beaten to count: lib/vad.js)
+  echo: () => sound.playing || !!S.saying || !!S.mockTalking,
+  onArm: (on) => {
+    S.handsFree = on;
+    if (on) S.lastVoiceAt = performance.now();
+  },
   onBegin: () => {
     S.talkBegun = true;
+    S.pointedInTalk = null;
     S.lastVoiceAt = performance.now();
+    // (hands-free: talking over showme stops it, as pressing the button does)
+    if (talk.armed) {
+      stopSpeaking();
+      S.forceFrame = true;
+      S.freeTurns = (S.freeTurns || 0) + 1;
+    }
     if (caps.model) endCaption("model");
     caption("user", talkUsesRecognition() || S.engine === "gemini" ? "" : "…", false);
     client?.talkStart?.();
@@ -1004,6 +1044,11 @@ const talk = new Talk({
     S.talkBegun = false;
     // (an accidental tap never began: nothing to end)
     if (!client?.ready || !begun) return;
+    // (pointing with a finger while talking: Gemini (and the mock) are told as it ends; Claude's turn takes it along)
+    if (!cancelled && S.engine !== "claude") {
+      const note = pointingNote();
+      if (note) client.sendText(`[phone] pointing: ${note}`);
+    }
     client.talkEnd?.({ cancelled });
     if (cancelled) {
       if (caps.user === "…") caption("user", "", false);
@@ -1020,6 +1065,17 @@ const talk = new Talk({
 });
 
 const talkUsesRecognition = () => S.engine === "claude" && !S.server?.elevenlabs;
+
+/** Hands-free (Settings → Talking): listening for you from the start of a session, the mic kept open. It needs to hear
+ *  the mic itself, which the browser's own recognition doesn't allow: without ElevenLabs on Claude, it's tap instead. */
+function armHandsFree() {
+  if (talk.armed || S.mode !== "live" || !client?.ready) return;
+  if (talkUsesRecognition()) {
+    toast("Hands-free needs ElevenLabs on the server (or Gemini). Tap the mic to talk.", 5000);
+    return;
+  }
+  talk.arm();
+}
 /** A stand-in stream when the browser's recognition has the mic (so the button still works the same way) */
 function silentStream() {
   return { getTracks: () => [], getAudioTracks: () => [] };
@@ -1045,7 +1101,7 @@ function releaseTalk(e) {
 /** The waveform round the talk button while listening */
 function drawWave() {
   const c = $("talk-wave");
-  if (!talk.active) {
+  if (!talk.active && !talk.armed) {
     if (c.dataset.on) {
       c.getContext("2d").clearRect(0, 0, c.width, c.height);
       delete c.dataset.on;
@@ -1091,6 +1147,7 @@ function onFrame() {
     noteActivity(tnow);
   }
   if (pointer.waiting.length) pointer.take(video, tracker.ref());
+  seeHands(vw, vh, tnow);
   if (S.mode !== "live" || S.phase !== "live" || !client?.ready) return;
   const now = performance.now();
   if (S.engine === "claude") maybeCheck(vw, vh, now);
@@ -1719,7 +1776,11 @@ async function settingsSheet() {
       h("label", { class: "field" }, "Language", select("set-lang", LANGUAGES, st.lang, (v) => changed({ lang: v }, "The new language starts with the next session.")),
         h("small", {}, "What showme speaks and listens in. “Same as this phone” follows whatever language you speak.")),
       h("label", { class: "field" }, "Talking",
-        select("set-talk", [["hold", "Hold the button while you talk"], ["tap", "Tap to start (stops when you pause)"]], st.talk, (v) => changed({ talk: v })),
+        select("set-talk", [["hold", "Hold the button while you talk"], ["tap", "Tap to start (stops when you pause)"], ["free", "Hands-free: prop the phone up and just talk"]], st.talk, (v) => {
+          changed({ talk: v });
+          if (v === "free") armHandsFree();
+          else talk.disarm();
+        }),
         h("small", {}, "The mic is only on while you talk; the phone's mic light shows it.")),
       h("label", { class: "field" }, "Live mode runs on", select("set-engine", [["claude", "Claude"], ["gemini", "Gemini Live"]], st.engine, (v) => changed({ engine: v }, "This starts with the next session.")),
         h("small", {}, "Claude answers each thing you say, and checks the step when it sees you do something. Gemini Live talks back instantly, but needs a Gemini key on the server.")),
@@ -2082,6 +2143,115 @@ function timingText() {
 
 // ------------------------------------------------------------------ drawing with your finger, tapping what's drawn
 
+// ------------------------------------------------------------------ your hands (hands.js)
+
+/** Every camera frame: where your hands are (the ink goes under them), what a pointing finger's on, and your fingertip
+ *  on the open step's target */
+function seeHands(vw, vh, now) {
+  if (!hands.ready || S.frozen || S.ar || S.phase === "idle" || S.mode !== "live") {
+    if (marks.handShapes.length) marks.setHands([]);
+    S.pointing = null;
+    return;
+  }
+  const looks = hands.looks;
+  hands.detect(video, vw, vh, now);
+  if (hands.looks === looks) return; // (no new look this frame)
+  marks.setHands(hands.hands);
+  const p = hands.pointing();
+  if (p) {
+    const was = S.pointing;
+    const at = was ? [was.at[0] + (p.at[0] - was.at[0]) * 0.4, was.at[1] + (p.at[1] - was.at[1]) * 0.4] : p.at;
+    S.pointing = { at, since: was?.since ?? now, last: now };
+    // (held for a moment while you talk: "this one?" means this one)
+    if (talk.active && now - S.pointing.since > 250) S.pointedInTalk = { ...S.pointing };
+  } else if (S.pointing && now - S.pointing.last > 300) S.pointing = null;
+  touchTarget(now);
+}
+
+/** A circle or box mark just placed: the outline of the thing it rings (outline.js), for the pen to go round instead
+ *  of an oval; looked at on the next frame, while the buddy's still flying there */
+function traceOutline(m) {
+  if (!outliner.ready || S.frozen || S.ar) return;
+  requestAnimationFrame(() => {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !marks.marks.includes(m) || m.drawn) return;
+    const map = marks.map();
+    const t = marks.targetBox(m, map);
+    const [sx, sy] = toScreen(map, m.u, m.v);
+    const [cx, cy] = [sx + t.ox, sy + t.oy];
+    const a = toImage(map, cx - t.w / 2, cy - t.h / 2), b = toImage(map, cx + t.w / 2, cy + t.h / 2);
+    const box = t.w > 2 && t.h > 2 ? { x0: a[0], y0: a[1], x1: b[0], y1: b[1] } : null;
+    const asked = performance.now();
+    const r = outliner.trace(video, vw, vh, m.u, m.v, box);
+    const set = !!r.points && marks.setOutline(m, r.points);
+    S.lastOutline = { asked: Math.round(asked), pen: Math.round(m.t0), ms: outliner.stats.ms, set, why: r.reject || "" };
+  });
+}
+
+/** What the model's told when you pointed while talking (and the frame it sees has a cyan ring on the spot) */
+function pointingNote() {
+  const p = S.pointedInTalk;
+  if (!p || performance.now() - p.last > 4000) return "";
+  S.pointedInTalk = null;
+  S.pointings = (S.pointings || 0) + 1;
+  const [u, v] = p.at;
+  return `as they said this, the user was pointing with their finger at the spot ringed in cyan in the picture (${whereWords(u, v)}): "this", "that" or "here" means that spot.`;
+}
+const whereWords = (u, v) => `${v < 0.36 ? "top" : v > 0.64 ? "bottom" : "middle"} ${u < 0.36 ? "left" : u > 0.64 ? "right" : "centre"}`.replace("middle centre", "centre");
+
+/** "That's it": your fingertip on the open step's target, for a moment, lights it up (a ring tightening, a soft ting, a
+ *  tap of the phone's buzzer) before you press, plug or turn it. Once a step, unless you go away and come back. */
+function touchTarget(now) {
+  const m = currentMark();
+  const tips = hands.hands.map((h) => h.lm[8]);
+  if (!m || m.state !== "ok" || !m.drawn || !m.shown || !tips.length || S.done) {
+    S.touchSince = 0;
+    return;
+  }
+  const map = marks.map();
+  const t = marks.targetBox(m, map);
+  const [ox, oy] = xf(m.xf, t.ox, t.oy);
+  const cx = m.shown[0] + ox, cy = m.shown[1] + oy;
+  const reach = Math.max(26, Math.min(t.w || 0, t.h || 0) / 2 + 14);
+  const near = tips.some(([u, v]) => {
+    const [x, y] = toScreen(map, u, v);
+    return Math.hypot(x - cx, y - cy) < reach;
+  });
+  if (!near) {
+    if (S.touchSince && now - S.touchSince > 600) S.touchedStep = -1; // (gone away: it can light up again)
+    S.touchSince = 0;
+    return;
+  }
+  S.touchSince ||= now;
+  if (now - S.touchSince < 200 || S.touchedStep === S.current) return;
+  S.touchedStep = S.current;
+  S.touches = (S.touches || 0) + 1;
+  m.g.classList.remove("touching");
+  void m.g.getBoundingClientRect();
+  m.g.classList.add("touching");
+  setTimeout(() => m.g.classList.remove("touching"), 1400);
+  sound.lock();
+  navigator.vibrate?.(12);
+}
+
+/** The ring where a pointing finger's pointing: while you talk (and a moment after), so you see what it'll take */
+const reticle = (() => {
+  const NS = "http://www.w3.org/2000/svg";
+  const g = document.createElementNS(NS, "g");
+  g.setAttribute("class", "reticle");
+  g.innerHTML = `<circle class="halo" r="17"/><circle class="ring" r="17"/><path class="cross" d="M-25 0H-11M11 0H25M0 -25V-11M0 11V25"/><circle class="dot" r="2.6"/>`;
+  overlay.appendChild(g);
+  return g;
+})();
+function placeReticle(now) {
+  const p = S.pointing || S.pointedInTalk;
+  const show = !!p && (talk.active || (S.pointedInTalk && now - S.pointedInTalk.last < 1500)) && !S.frozen;
+  reticle.classList.toggle("on", show);
+  if (!show) return;
+  const [x, y] = toScreen(marks.map(), p.at[0], p.at[1]);
+  reticle.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
+}
+
 const INK_FADE_MS = 25000; // your drawing goes this long after you made it
 const INK_NEW_MS = 4000; // a drawing begun this long after the last one replaces it
 
@@ -2133,6 +2303,20 @@ function drawingDone(strokes) {
 
 /** What you drew, on each frame that goes to the model (in your colour, so it can tell it's yours) */
 grabber.overlay = (ctx, w, h) => {
+  // where you're pointing with your finger, while you talk: a cyan ring on the spot
+  const p = S.pointing || S.pointedInTalk;
+  if (p && (talk.active || S.pointedInTalk)) {
+    const r = Math.max(w, h) * 0.03;
+    ctx.save();
+    for (const [color, width] of [["rgba(0,0,0,0.6)", 7], [FINGER, 3.5]]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = (width * Math.max(w, h)) / 768;
+      ctx.beginPath();
+      ctx.arc(p.at[0] * w, p.at[1] * h, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
   const ink = marks.marks.filter((m) => m.spec.finger && m.shown && m.shape && !m.g.classList.contains("leaving"));
   if (!ink.length) return;
   const map = marks.map();
@@ -2219,6 +2403,7 @@ function drawOnce(now) {
   marks.frame(now);
   buddy.frame(S.phase === "idle" ? null : marks.lead(), now, marks.pen);
   penSound(now);
+  placeReticle(now);
   updateStatus();
   drawWave();
   const showNotThere = !S.done && S.phase !== "idle" && marks.marks.some((m) => m.state !== "off" && (m.kind === "arrow" || m.kind === "circle" || m.kind === "box"));

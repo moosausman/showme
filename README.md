@@ -21,6 +21,11 @@ iPhone size, and for AR a stand-in WebXR device. The model's side is scripted th
   stick to the thing as you move, and moves on by itself when it sees you've done a step. ElevenLabs is optional and
   gives it a voice and ears. You choose the Claude model and effort in Settings.
 - **Live mode on Gemini Live** (optional): the same, with voice both ways in real time.
+- **Ink on the thing, under your fingers:** marks turn and tilt with the surface they're on, your hand goes over
+  them as it would over real ink, a ring round something follows that thing's own outline, and the buddy flies in the
+  scene with its shadow, heard as it goes.
+- **Point with your real finger:** "this one?" while pointing tells it what "this" is; your fingertip on the right
+  thing lights it up before you press.
 - **AR mode (Android Chrome):** marks pinned in 3D on the real surface, so they stay put as you walk around.
 - **Snapshot mode:** a fallback using one photo and one answer, from Gemini or Claude.
 - **History:** your past tasks on the phone, each with its picture, plus "do it again".
@@ -43,6 +48,13 @@ with a canned answer). The camera needs https or localhost, so to try it on a ph
 `https://…/?mock=live`.
 
 ## Deploy (Cloudflare Workers)
+
+From the project folder. `npm install` also copies MediaPipe's hand tracking into `public/vendor/mediapipe/`, so the app
+serves its own copy (without it, the phone fetches it from jsDelivr):
+
+```bash
+npm install
+```
 
 ```bash
 npm install -g wrangler
@@ -160,6 +172,14 @@ Settings → Talking → Tap, tap to start; it stops by itself after ~1.2 s of q
   `activityEnd` when you let go.
 - **Claude:** what you said while holding goes to ElevenLabs speech-to-text, or to the browser's own recognition.
 - **On a computer:** hold the space bar.
+- **Hands-free** (Settings → Talking → Hands-free): for when your hands are on the task. Prop the phone up and just
+  talk: the mic stays open (its light stays on), and [`public/lib/vad.js`](public/lib/vad.js) hears when you start
+  (loud for 180 ms, well above the room's own noise, which it learns as it goes) and when you stop (a second of quiet).
+  The half second before it noticed is kept and sent first, so your first word isn't lost. A click, a clunk or a cough
+  isn't talking. While showme's speaking, its own voice through the mic has to be beaten (2.8 times louder) to count,
+  which is you talking over it: then it stops and listens. The big button pauses and resumes it. Pointing with your
+  finger works the same as with the button held. It needs to hear the mic itself, so on Claude it needs ElevenLabs (or
+  use Gemini); without, it says so and you tap instead.
 
 ## Running it with Claude (and ElevenLabs)
 
@@ -410,6 +430,66 @@ the cute things that look best done by hand:
 Try it with no keys: `?mock=live&script=mock/doodle-script.json` (the model doodles; then draw round something, or
 tap the crown).
 
+### Ink on the thing, not on the glass ([`public/lib/surface.js`](public/lib/surface.js))
+
+A mark used to be a sticker that followed one point. Now each mark's drawing goes through how the surface under it has
+turned and tilted since it was made: the Jacobian of the tracker's homography at its anchor (`tracker.surface`). As the
+phone rolls, the arrow turns with the laptop; as it tips, a loop round a port on the laptop's side flattens into an
+ellipse, as if it were drawn there.
+- **Turn in full, tilt softened, growth left out.** The matrix is split (2 × 2 SVD) into turn and stretch. Its turn is
+  followed exactly; its squash is softened (`tilt` 0.8) and limited (`maxAniso` 1.9: a mark seen nearly edge on would
+  be a sliver); its growth is left to the refit that keeps marks readable near and far. Eased over ~70 ms, so the
+  tracker's jitter doesn't show.
+- **Everything that's drawn round a mark follows it:** its label (placed beyond the turned tail), a note's words (where
+  they were written on the surface, upright), leader lines, the buddy's resting place, the pen's tip while it draws, the
+  spotlight's hole, taps on it, your ink in the frames the model sees, and recorded clips.
+- **Pointed at again**, a mark starts from the screen as it is then, its turn so far folded into its drawing, so it
+  doesn't swing back.
+- **Checked:** the e2e compares each mark's turn with the fake camera's true roll: within 0.08° (median), 0.17° (p90),
+  over turns of 6.8°.
+
+### The buddy in the scene, and heard ([`public/buddy.js`](public/buddy.js), [`public/audio.js`](public/audio.js))
+
+- **It flies, it lands.** It lifts off the surface to fly (a little bigger: nearer the camera), its soft shadow left on
+  the surface below and a faint trail behind; it squashes as it lands to draw, its shadow meeting its tip, as a pen
+  touching down. Resting by a mark, it hovers just above it, as big as the thing is near. Clips draw the shadow too.
+- **The pen, heard:** a felt-tip's whisper while ink goes down or a label's written, following the pen's speed on the
+  screen; a sweep of air as the buddy flies, panned the way it goes; a tiny tick as it touches down; a soft "ting" for
+  "that's it" (below). All made from filtered noise and two sine notes, no files; quiet under showme's voice; off with
+  Settings → Sounds; through the same output as the voice, so clips have them.
+
+### Your hands ([`public/hands.js`](public/hands.js), [`public/lib/handshape.js`](public/lib/handshape.js))
+
+MediaPipe's hand landmarker runs on the phone (GPU, about 30 looks a second; [`public/vision.js`](public/vision.js)
+loads it in the background when a live session starts): 21 points for each of up to two hands.
+- **The ink goes under your fingers.** Each hand becomes shapes on the screen: each finger a thick round-ended line as
+  wide as a finger of a hand that size, the palm, the wrist. They mask the marks, their leader lines and the buddy (an
+  SVG mask with a soft edge), so a hand reaching for the port goes over the arrow, not under it. A label your hand's
+  over fades.
+- **Point with your real finger.** Hold the talk button while pointing at something: a cyan ring shows where your
+  finger's pointing (just past its tip, along it); the frame the model sees has the ring on the spot; and the model's
+  told that "this", "that" or "here" means that spot. Pointing is the index finger out and straight and the middle one
+  curled (a V, an open hand, a fist and a thumbs-up aren't).
+- **"That's it."** Your fingertip on the open step's target, for a moment, lights it up (a ring tightening onto it, a
+  soft ting, a tap of the buzzer) before you press, plug or turn it. Once a step, unless you go away and come back.
+- **Checks know your hand's there.** A step isn't judged done in a frame where your hand was over its target, whatever
+  the tracker's points say.
+- **Checked on real photos** (MediaPipe's own test pictures, the real model in Chromium): a pointing finger is found
+  and called pointing, its tip within a few pixels; a V, a thumbs-up and an open hand aren't. On a fake camera showing a
+  real hand, the marks go under its finger and fist.
+- `?hands=off` turns it off; it's off on a connection that asks to save data, or a 2G one. ~15 MB of WebAssembly and an
+  8 MB model, fetched once and cached.
+
+### Outlines that hug the thing ([`public/outline.js`](public/outline.js), [`public/lib/contour.js`](public/lib/contour.js))
+
+When the model rings something, the phone asks MediaPipe's interactive segmenter ("magic touch") what's under the point
+it gave, in a close-up about 3.5 times the target's size (in the whole frame it takes the remote for its button). The
+thing's edge is traced (flood fill, Moore-neighbour boundary, simplified and smoothed), and the pen goes round the real
+button, plug or remote (`handOutline`: a little outside it, overshooting where it began, as Max's loops do) instead of an
+oval. If what comes back isn't believable (most of the picture; a speck; running off the close-up's edges; much bigger
+or smaller than the box the model gave) the oval stays. It's done while the buddy's still flying there, and never once
+any ink is down. `?outline=off` turns it off.
+
 ## Files
 
 ```
@@ -442,7 +522,15 @@ public/lib/svgpath.js  reading a model's SVG path (every command) into strokes, 
 public/fingerpad.js  drawing with your finger on the camera view, and tapping what's drawn
 public/lib/finger.js  your strokes tidied and put in words for the model; which mark a tap is on
 public/lib/pen.js    Max's pen: marker ink (perfect-freehand), stroke and letter timing
-public/vendor/       jsfeat (optical flow) and perfect-freehand (the ink), served as they are
+public/vendor/       jsfeat (optical flow) and perfect-freehand (the ink), served as they are; mediapipe/ copied in by
+                     `npm install` (scripts/vendor.mjs, not committed)
+public/lib/surface.js  ink on the surface: the turn and tilt of the surface under a mark (from the tracker's Jacobian)
+public/hands.js      your hands (MediaPipe's hand landmarker): masks for the ink, pointing, "that's it", checks
+public/lib/handshape.js  a hand's 21 points as shapes on the screen; whether it's pointing, and at what
+public/outline.js    outlines of what's ringed (MediaPipe's interactive segmenter, in a close-up)
+public/lib/contour.js  a segmentation mask's region under a point, its boundary, simplified and smoothed; believable?
+public/vision.js     loading MediaPipe (this app's copy, else jsDelivr) and its models (Google's)
+public/lib/vad.js    hands-free: when you start and stop talking, from the mic's loudness
 public/fonts/        the handwriting: Patrick Hand and Excalifont (OFL)
 public/buddy.js      the cursor buddy
 public/speech.js     snapshot mode's hold-to-talk (Web Speech) and spoken answers
@@ -468,6 +556,8 @@ public/lib/          pure code shared with the tests (and norm.js with the Worke
 | `?checkms=6000` | Claude live: the backup check timer, in ms (the tests make it quicker) |
 | `?stamp=0` | don't number the frames sent to the model |
 | `?lag=600` | how long after sending a frame the model can first have seen it, in ms (default 600) |
+| `?hands=off` | no hand tracking (`real` to force it on; `fake` takes hands from the tests) |
+| `?outline=off` | no outlines (`real` to force them on; `fake` for the tests) |
 
 ## Testing
 

@@ -28,6 +28,10 @@ export class Buddy {
       const defs = svg.querySelector("defs") || svg.insertBefore(document.createElementNS(NS, "defs"), svg.firstChild);
       defs.insertAdjacentHTML("beforeend", `<filter id="buddy-soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.8"/></filter>`);
     }
+    // (in a frame of its own with no transform, so it can be masked by your hands in screen coordinates)
+    this.wrap = document.createElementNS(NS, "g");
+    this.wrap.setAttribute("class", "buddy-wrap");
+    svg.appendChild(this.wrap);
     this.g = document.createElementNS(NS, "g");
     this.g.setAttribute("class", "buddy");
     this.g.innerHTML =
@@ -35,7 +39,7 @@ export class Buddy {
       `<g class="buddy-shadow"><path d="${TRI}" transform="scale(1.25)" filter="url(#buddy-soft)"/></g>` +
       `<circle class="buddy-pulse" r="16"/>` +
       `<g class="buddy-lift"><g class="buddy-squash"><g class="buddy-turn"><path class="buddy-tri" d="${TRI}" transform="scale(1.25)"/></g></g></g>`;
-    svg.appendChild(this.g);
+    this.wrap.appendChild(this.g);
     this.turnEl = this.g.querySelector(".buddy-turn");
     this.liftEl = this.g.querySelector(".buddy-lift");
     this.squashEl = this.g.querySelector(".buddy-squash");

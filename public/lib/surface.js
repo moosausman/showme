@@ -72,3 +72,10 @@ export const svgMatrix = (M, x, y) =>
 
 /** Whether a matrix is (close enough to) the identity */
 export const isIdentity = (M, eps = 1e-3) => Math.abs(M[0] - 1) < eps && Math.abs(M[1]) < eps && Math.abs(M[2]) < eps && Math.abs(M[3] - 1) < eps;
+
+/** A matrix's inverse (the identity if it hasn't one) */
+export function inv2([a, b, c, d]) {
+  const det = a * d - b * c;
+  if (!(Math.abs(det) > 1e-9)) return IDENTITY;
+  return [d / det, -b / det, -c / det, a / det];
+}

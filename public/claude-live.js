@@ -25,9 +25,9 @@ export class ClaudeLive extends EventTarget {
    *  ElevenLabs for words that didn't come with the turn); hush(); playing() → is showme's voice still playing;
    *  state() → {steps, current, done, target}; lang() → {lang, strict}; choice(job) → {model?, effort?, deep?};
    *  ears: "elevenlabs" | "browser"; tts: () => voice id to have the server speak with, or null */
-  constructor({ api, apiRaw, stream, speak, hush, playing, state, lang, choice, ears, tts }) {
+  constructor({ api, apiRaw, stream, speak, hush, playing, state, lang, choice, ears, tts, extra = null }) {
     super();
-    Object.assign(this, { api, apiRaw, stream, speak, hush, playing, state, lang, choice, ears, tts });
+    Object.assign(this, { api, apiRaw, stream, speak, hush, playing, state, lang, choice, ears, tts, extra });
     this.ready = false;
     this.sessionMs = 10 * 60 * 1000;
     this.frame = null; // { b64, id, w, h, time }
@@ -227,6 +227,9 @@ export class ClaudeLive extends EventTarget {
     this.busy = true;
     this.emit("busy", { on: true });
     const isNote = said.startsWith("[phone]");
+    // (what the app knows about what was said: pointing with a finger at something while saying it)
+    const extra = !isNote && this.extra?.();
+    if (extra) said = `${said}\n[phone: ${extra}]`;
     // pointing again (after a mistake, or a lost mark) is its own, quicker job
     const job = /^\[phone\] (wrong|Re-point)/.test(said) ? "point" : "plan";
     const tl = isNote || !this.timeline || this.timeline.sent ? { press: null } : this.timeline;

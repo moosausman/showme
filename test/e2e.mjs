@@ -790,6 +790,205 @@ await test("drawings: Max's pen draws each mark and writes its label by hand (th
   await r.context.close();
 });
 
+// ---------------------------------------------------------------- your hands (a stand-in hand tracker, from the truth)
+
+/** In the page: a stand-in for MediaPipe's hand landmarker (?hands=fake). window.__fakeHands says what it "sees":
+ *  "cover" the video's own hand going over the port (truth.hand, as a hand's 21 points); "touch" a hand pointing with
+ *  its fingertip on the port; "point" one pointing at the remote's Input button; null nothing. */
+function fakeHands() {
+  // a hand held up, palm to the camera, in frame pixels: its wrist at `at`, its knuckles up (size: wrist to fingertip)
+  const makeHand = (at, size, out, turn = 0) => {
+    const P = [[0, 0]];
+    const knuckles = [[-0.2, -0.2], [-0.13, -0.52], [0, -0.55], [0.13, -0.52], [0.24, -0.46]];
+    const lengths = [0.15, 0.14, 0.15, 0.14, 0.12];
+    knuckles.forEach(([kx, ky], f) => {
+      const L = lengths[f];
+      P.push([kx, ky]);
+      if (out[f]) {
+        const dir = f === 0 ? [-0.6, -0.8] : [0, -1];
+        for (let j = 1; j <= 3; j++) P.push([kx + dir[0] * L * j, ky + dir[1] * L * j]);
+      } else P.push([kx, ky - L * 0.6], [kx, ky + L * 0.1], [kx, ky + L * 0.7]);
+    });
+    const c = Math.cos(turn), s = Math.sin(turn);
+    return P.map(([x, y]) => [at[0] + (c * x - s * y) * size, at[1] + (s * x + c * y) * size]);
+  };
+  window.__fakeHands = null;
+  window.__showmeFakeHands = (video) => {
+    const T = window.__truth, mode = window.__fakeHands;
+    if (!mode || !video.videoWidth) return [];
+    const t = T.truth[window.__decodeFrame(video, video.videoWidth, video.videoHeight)];
+    const W = T.width, H = T.height;
+    const norm = (pts) => pts.map(([x, y]) => [x / W, y / H]);
+    if (mode === "cover") {
+      if (!t.hand) return [];
+      const { cx, cy, rx } = t.hand;
+      // (the palm over the ellipse, which is where the video's hand is: its middle on the ellipse's, as wide as it)
+      const size = (rx * W * 2 * 1.2) / 0.49;
+      return [{ lm: norm(makeHand([cx * W, cy * H + size * 0.27], size, [true, true, true, true, true])), handed: "Right", score: 0.95 }];
+    }
+    const [tx, ty] = mode === "touch" ? t.hdmi : t.input;
+    // pointing: the index fingertip (point 8) on the target, the hand below it
+    const size = H * 0.32;
+    const lm = makeHand([0, 0], size, [false, true, false, false, false]);
+    const dx = tx * W - lm[8][0], dy = ty * H - lm[8][1] + (mode === "point" ? size * 0.2 : 0);
+    return [{ lm: norm(lm.map(([x, y]) => [x + dx, y + dy])), handed: "Right", score: 0.95 }];
+  };
+}
+
+await test("hands: the ink goes under your fingers; your fingertip on the target lights it up; pointing while you talk tells the model what you mean", async () => {
+  const { context, page } = await phone();
+  await context.addInitScript(fakeHands);
+  await page.goto(`${BASE}/?mock=live&speak=0&hands=fake&script=/__test/live-hdmi.json`);
+  await page.click("#btn-start");
+  await page.waitForFunction(() => window.__showme.marks.marks.some((m) => m.kind === "arrow" && m.drawn), null, { timeout: 8000 });
+  // 1. the video's hand goes over the port (5.6 to 7 s into each 12 s loop): the marks are masked by it there
+  await page.evaluate(() => (window.__fakeHands = "cover"));
+  const seen = { covered: 0, maskedOverPort: 0, clear: 0, maskedWhenClear: 0, pillFaded: 0 };
+  const t0 = Date.now();
+  while (Date.now() - t0 < 12500) {
+    const s = await page.evaluate(() => {
+      const m = window.__measure();
+      const L = window.__showme.marks;
+      const mask = document.querySelector("#overlay .marks").getAttribute("mask");
+      const arrow = L.marks.find((x) => x.kind === "arrow");
+      return { covered: m.covered, mask, over: L.handOver(m.hdmi[0], m.hdmi[1]), faded: !!arrow?.pill?.classList.contains("under-hand"), buddyMasked: !!window.__showme.buddy.wrap.getAttribute("mask") };
+    });
+    if (s.covered) {
+      seen.covered++;
+      if (s.mask === "url(#hands-mask)" && s.over && s.buddyMasked) seen.maskedOverPort++;
+      if (s.faded) seen.pillFaded++;
+      if (seen.covered === 4) await shot(page, "hands-1-under");
+    } else if (!s.covered) {
+      const hand = await page.evaluate(() => window.__showme.hands.hands.length);
+      if (!hand) {
+        seen.clear++;
+        if (s.mask) seen.maskedWhenClear++;
+      }
+    }
+    await page.waitForTimeout(70);
+  }
+  console.log(`     the hand over the port: masked in ${seen.maskedOverPort} of ${seen.covered} samples; no mask in ${seen.clear - seen.maskedWhenClear} of ${seen.clear} with no hand`);
+  check(seen.covered >= 3 && seen.maskedOverPort >= seen.covered * 0.8, `the marks weren't hidden under the hand: ${JSON.stringify(seen)}`);
+  check(seen.clear > 20 && seen.maskedWhenClear === 0, `a mask with no hand there: ${JSON.stringify(seen)}`);
+  // 2. "that's it": a fingertip on the port lights the arrow up, with its ting
+  await page.evaluate(() => (window.__fakeHands = "touch"));
+  await page.waitForFunction(() => document.querySelector("#overlay .mark-arrow.touching"), null, { timeout: 4000 });
+  const touched = await page.evaluate(() => ({ lock: window.__showme.sound.stats.lock, touches: window.__showme.S.touches }));
+  await shot(page, "hands-2-touch");
+  check(touched.lock >= 1 && touched.touches === 1, `no "that's it": ${JSON.stringify(touched)}`);
+  // 3. pointing at the remote while holding the talk button: the ring shows, the frame has it, the model's told
+  await page.evaluate(() => (window.__fakeHands = "point"));
+  await page.waitForFunction(() => window.__showme.hands.pointing(), null, { timeout: 3000 });
+  const tb = await page.locator("#btn-talk").boundingBox();
+  await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(900);
+  const during = await page.evaluate(() => {
+    const r = document.querySelector("#overlay .reticle");
+    const m = window.__measure();
+    const tr = r.getAttribute("transform")?.match(/translate\(([-\d.]+) ([-\d.]+)\)/);
+    return { on: r.classList.contains("on"), at: tr ? [+tr[1], +tr[2]] : null, input: m.input, W: m.W };
+  });
+  await shot(page, "hands-3-pointing");
+  await page.mouse.up();
+  await page.waitForFunction(() => (window.__showme.client.texts || []).some((t) => t.startsWith("[phone] pointing:")), null, { timeout: 4000 });
+  const told = await page.evaluate(() => window.__showme.client.texts.find((t) => t.startsWith("[phone] pointing:")));
+  check(during.on && during.at, `the ring didn't show while pointing and talking: ${JSON.stringify(during)}`);
+  const off = Math.hypot(during.at[0] - during.input[0], during.at[1] - during.input[1]) / during.W;
+  check(off < 0.08, `the ring isn't on what the finger points at: ${(off * 100).toFixed(1)}% of the width away`);
+  check(/ringed in cyan/.test(told), `the model wasn't told about the pointing: ${told}`);
+  await context.close();
+});
+
+await test("outlines: a loop goes round the thing's own shape (the segmenter's outline), and not when it isn't believable", async () => {
+  const { context, page } = await phone();
+  // a stand-in segmenter: a lopsided diamond round the point it's asked about (no oval looks like that)
+  await context.addInitScript(() => {
+    window.__showmeFakeOutline = (u, v) => [[u, v - 0.03], [u + 0.1, v], [u + 0.01, v + 0.025], [u - 0.03, v + 0.01]];
+  });
+  await page.goto(`${BASE}/?mock=live&speak=0&outline=fake&script=/__test/live-outline.json`);
+  await page.click("#btn-start");
+  await page.waitForFunction(() => window.__showme.marks.marks.some((m) => m.kind === "circle" && m.drawn), null, { timeout: 8000 });
+  const r = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.kind === "circle");
+    const pts = m.shape.strokes[0];
+    // the loop's farthest reach from its centre in each direction: a diamond reaches further right than up
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    return { outlined: m.g.dataset.outline, shape: !!m.shape.outline, right: Math.max(...xs), up: -Math.min(...ys), stats: window.__showme.outliner.stats, last: window.__showme.S.lastOutline };
+  });
+  await shot(page, "outline-1");
+  check(r.outlined === "1" && r.shape, `the loop wasn't drawn round the outline: ${JSON.stringify(r)}`);
+  check(r.right > r.up * 1.25, `the loop isn't the outline's shape (reaches ${r.right} right, ${r.up} up)`);
+  await context.close();
+});
+
+// ---------------------------------------------------------------- hands-free (its own browser: a fake mic that talks)
+
+/** A WAV for Chrome's fake mic: quiet, then a voice-like sound (a 140 Hz voice with its harmonics, in syllables) for
+ *  1.6 s, quiet, a click, quiet; looped by Chrome */
+async function talkingWav(file) {
+  const rate = 16000, secs = 9, n = rate * secs;
+  const pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / rate;
+    let v = (Math.random() - 0.5) * 0.004; // (a quiet room)
+    if (t > 1.5 && t < 3.1) {
+      const syll = Math.max(0, Math.sin(Math.PI * 4.5 * (t - 1.5))) ** 0.6; // (about four syllables a second)
+      let voice = 0;
+      for (let h = 1; h <= 12; h++) voice += Math.sin(2 * Math.PI * 140 * h * t + h) * (h === 3 || h === 4 ? 0.9 : 1 / h);
+      v += voice * 0.09 * (0.25 + 0.75 * syll);
+    }
+    if (t > 6 && t < 6.03) v += (Math.random() - 0.5) * 0.9; // (a click: not talking)
+    pcm[i] = Math.max(-32767, Math.min(32767, Math.round(v * 32767)));
+  }
+  const head = Buffer.alloc(44);
+  head.write("RIFF", 0); head.writeUInt32LE(36 + n * 2, 4); head.write("WAVEfmt ", 8); head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28);
+  head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write("data", 36); head.writeUInt32LE(n * 2, 40);
+  await writeFile(file, Buffer.concat([head, Buffer.from(pcm.buffer)]));
+}
+
+await test("hands-free: the phone propped up, you just talk: it hears you start and stop, keeps what came before it noticed, and a click isn't talking", async () => {
+  const wav = `${out}talking.wav`;
+  await talkingWav(wav);
+  const b = await chromium.launch({
+    headless: !process.argv.includes("--headed"),
+    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${videoFile}`, `--use-file-for-fake-audio-capture=${wav}`, "--autoplay-policy=no-user-gesture-required"],
+  });
+  const context = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, permissions: ["camera", "microphone"] });
+  await context.addInitScript(vision, truth);
+  await context.addInitScript(() => {
+    localStorage.setItem("showme:intro", "seen");
+    localStorage.setItem("showme:settings", JSON.stringify({ talk: "free" }));
+  });
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("     page error:", e.message));
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-hdmi.json`);
+  await page.click("#btn-start");
+  await page.waitForFunction(() => window.__showme.talk.armed, null, { timeout: 6000 });
+  // (waiting for you: between the times the fake mic's voice plays)
+  await page.waitForFunction(() => document.getElementById("btn-talk").dataset.state === "armed", null, { timeout: 12000 });
+  const armed = await page.evaluate(() => ({ state: document.getElementById("btn-talk").dataset.state, status: document.getElementById("status-text").textContent }));
+  await shot(page, "handsfree-1-armed");
+  // (the WAV loops every 9 s: its voice from 1.5 to 3.1 s, its click at 6 s)
+  await page.waitForFunction(() => (window.__showme.client.talks || []).filter((t) => t.end != null).length >= 2, null, { timeout: 22000 });
+  const r = await page.evaluate(() => ({ talks: window.__showme.client.talks.map((t) => ({ ms: Math.round((t.end ?? performance.now()) - t.start), chunks: t.chunks, cancelled: !!t.cancelled })), still: window.__showme.talk.armed, turns: window.__showme.S.freeTurns }));
+  console.log(`     hands-free: ${JSON.stringify(r.talks)}`);
+  check(armed.state === "armed" && /Just talk/.test(armed.status), `not listening for you hands-free: ${JSON.stringify(armed)}`);
+  const said = r.talks.filter((t) => !t.cancelled);
+  check(said.length >= 2, `didn't hear the voice each time it played: ${JSON.stringify(r.talks)}`);
+  // each turn: about the voice's 1.6 s plus the second of quiet that ends it; with the half second before it noticed
+  for (const t of said) check(t.ms > 1600 && t.ms < 3600 && t.chunks * 40 > 1800, `a turn's length or audio is off: ${JSON.stringify(t)}`);
+  check(r.talks.length === said.length, `the click counted as talking: ${JSON.stringify(r.talks)}`);
+  check(r.still, "it stopped listening for you after a turn");
+  // the button pauses it
+  await page.click("#btn-talk");
+  await page.waitForFunction(() => !window.__showme.talk.armed, null, { timeout: 3000 });
+  const paused = await page.evaluate(() => ({ state: document.getElementById("btn-talk").dataset.state, mic: !!window.__showme.talk.stream }));
+  check(!paused.mic, `the mic stayed open when paused: ${JSON.stringify(paused)}`);
+  await b.close();
+});
+
 await test("doodles: the model doodles on things in colour (they stick); you draw with your finger and it answers; you tap a drawing to ask about it", async () => {
   const { context, page } = await phone();
   const errors = [];

@@ -417,6 +417,10 @@ html.ar, html.ar body, html.ar #app { background: transparent !important; }
 .talk-btn[data-state="listening"], .talk-btn.down { transform: scale(1.12); background: var(--ink); box-shadow: 0 0 0 6px rgba(255, 210, 63, .28), 0 0 34px 8px rgba(255, 210, 63, .55); }
 .talk-btn[data-state="listening"] { animation: glow 1.2s ease-in-out infinite; }
 @keyframes glow { 50% { box-shadow: 0 0 0 10px rgba(255, 210, 63, .18), 0 0 44px 12px rgba(255, 210, 63, .6); } }
+/* hands-free, waiting for you: a slow breathing ring (it hears you start talking by itself) */
+.talk-btn[data-state="armed"] { background: var(--ink); animation: breathe 2.6s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 9px rgba(255, 210, 63, .16), 0 6px 24px rgba(0, 0, 0, .45); } }
+#app[data-talk="armed"] .talk-wave { opacity: .55; }
 /* thinking: three dots */
 .talk-btn[data-state="thinking"] { background: #2a2f38; color: var(--ink); }
 .talk-btn[data-state="thinking"] .i-mic { display: none; }
@@ -438,7 +442,7 @@ html.ar, html.ar body, html.ar #app { background: transparent !important; }
   #app[data-mode="live"]:not([data-phase="idle"]) .card { bottom: calc(var(--safe-bottom) + 12px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .talk-btn[data-state="listening"], .i-think i, .talk-btn .wave1, .talk-btn .wave2 { animation: none !important; }
+  .talk-btn[data-state="listening"], .talk-btn[data-state="armed"], .i-think i, .talk-btn .wave1, .talk-btn .wave2 { animation: none !important; }
 }
 
 /* ---------------------------------------------------------------- what's going on, at a glance */
@@ -506,3 +510,24 @@ html.ar, html.ar body, html.ar #app { background: transparent !important; }
 #app[data-demo] .pill.hand { font-size: 26px; }
 #app[data-demo] .pill.hand.note { font-size: 27px; }
 #app[data-demo] .debug { display: none !important; }
+
+/* ---------------------------------------------------------------- your hands (hands.js) */
+/* a label your hand's over fades (the ink itself goes under your fingers: marks.js setHands) */
+.pill.under-hand { opacity: 0.18; transition: opacity 120ms ease; }
+/* where your finger's pointing, while you talk: a cyan ring that tightens on the spot */
+.reticle { opacity: 0; transition: opacity 160ms ease; pointer-events: none; }
+.reticle.on { opacity: 1; }
+.reticle .halo { fill: none; stroke: rgba(0, 0, 0, .55); stroke-width: 5.5; }
+.reticle .ring { fill: none; stroke: #4df0ff; stroke-width: 2.4; stroke-dasharray: 5 4; transform-box: fill-box; transform-origin: center; animation: reticle-spin 2.4s linear infinite; }
+.reticle .cross { stroke: #4df0ff; stroke-width: 2; stroke-linecap: round; opacity: .85; }
+.reticle .dot { fill: #4df0ff; }
+.reticle.on .ring { animation: reticle-in 260ms cubic-bezier(.3, 1.3, .5, 1) both, reticle-spin 2.4s linear infinite; }
+@keyframes reticle-in { from { transform: scale(1.8); opacity: 0; } }
+@keyframes reticle-spin { to { rotate: 360deg; } }
+/* "that's it": your fingertip on the target lights it up, a ring tightening onto it */
+.mark.touching .st .ink { filter: drop-shadow(0 0 7px var(--c)) brightness(1.25); }
+.mark.touching .ring { display: block; animation: lock-on 700ms cubic-bezier(.2, .8, .2, 1) both; stroke-width: 3; }
+@keyframes lock-on { 0% { opacity: 0; transform: scale(2.4); } 40% { opacity: 1; } 100% { opacity: 0; transform: scale(.9); } }
+@media (prefers-reduced-motion: reduce) {
+  .reticle .ring, .reticle.on .ring, .mark.touching .ring { animation: none !important; }
+}
