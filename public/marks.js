@@ -11,6 +11,8 @@ import { coverMap, screenSize, toImage, toScreen } from "./lib/cover.js";
 import { emptiestSide } from "./lib/ink.js";
 import { actionMotion, arrowLength, markShape, sketchShape } from "./lib/markshape.js";
 import { inkPath, progressAt, tipAt, writeMs, writer } from "./lib/pen.js";
+import { ease, IDENTITY, inv2, isIdentity, scaled, surfaceMatrix, svgMatrix, turnOf, xf, xfBox } from "./lib/surface.js";
+import { handDepth, handPaths, handShape } from "./lib/handshape.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const el = (tag, attrs = {}, parent) => {
@@ -29,6 +31,7 @@ const SPRING = { k: 1600, c: 2 * Math.sqrt(1600), deadband: 1.2 }; // critically
 const SIZE = { min: 36, maxW: 0.8, maxH: 0.6 }; // a circle or box: at least this many px, at most this share of the screen
 const HOP_MS = 260; // the pen's hop from one mark to the next, at least
 const GAP_MS = 60; // between a mark's parts (its loop, its glyph, its label)
+const SURFACE = { tilt: 0.8, maxAniso: 1.9, followMs: 70 }; // ink on the surface (lib/surface.js): how much of its tilt to show, the most squash, how quickly it follows
 
 export const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -53,11 +56,75 @@ export class MarkLayer {
     this.pen = null; // where the pen is, while it's drawing or writing: {at, mark, coming, writing}
     this.penFree = 0; // when the pen's done with what it has to draw
     this.reduced = reducedMotion();
+    // the ink's gradient: the logo's colours, peach to pink to purple, across each stroke
+    const defs = svg.querySelector("defs") || svg.insertBefore(document.createElementNS(NS, "defs"), svg.firstChild);
+    if (!svg.querySelector("#ink-grad")) {
+      defs.insertAdjacentHTML("beforeend", `<linearGradient id="ink-grad" x1="0" y1="0" x2="1" y2="0.35"><stop offset="0" stop-color="#FFB07C"/><stop offset="0.52" stop-color="#F2709C"/><stop offset="1" stop-color="#B07CFF"/></linearGradient>`);
+    }
     this.spot = this.buildSpot();
     this.layer = el("g", { class: "marks" }, svg);
     this.leaders = el("g", { class: "leaders" }, svg);
     this.edges = el("g", { class: "edges" }, svg);
     this.last = performance.now();
+    this.handShapes = []; // your hands on the screen (lib/handshape.js): the ink goes under them
+    this.occluded = [this.layer, this.leaders]; // what goes under them (and the buddy: occlude())
+  }
+
+  /** Something else that goes under your hands (the buddy) */
+  occlude(node) {
+    this.occluded.push(node);
+  }
+
+  /** Your hands, as found in the camera frame (hands.js: [{lm}], normalised): the marks are hidden where they are, as
+   *  if drawn on the thing behind them, with a soft edge; a label your hand's over fades */
+  setHands(hands) {
+    const map = this.map();
+    const shapes = (hands || []).map((h) => handShape(h.lm, (u, v) => toScreen(map, u, v))).filter(Boolean);
+    this.handShapes = shapes;
+    if (!this.handMask) {
+      const defs = this.svg.querySelector("defs") || this.svg.insertBefore(document.createElementNS(NS, "defs"), this.svg.firstChild);
+      const mask = el("mask", { id: "hands-mask", maskUnits: "userSpaceOnUse", maskContentUnits: "userSpaceOnUse" }, defs);
+      this.handMask = { mask, bg: el("rect", { fill: "#fff" }, mask), soft: el("g", { class: "hand-soft" }, mask), core: el("g", { class: "hand-core" }, mask) };
+    }
+    const hm = this.handMask;
+    const on = shapes.length > 0;
+    if (on) {
+      const pad = Math.max(map.W, map.H);
+      for (const n of [hm.mask, hm.bg]) {
+        n.setAttribute("x", f1(-pad));
+        n.setAttribute("y", f1(-pad));
+        n.setAttribute("width", f1(map.W + pad * 2));
+        n.setAttribute("height", f1(map.H + pad * 2));
+      }
+      // (a soft edge: a wider, half-dark copy round the hand itself)
+      const paths = (grow, alpha) => shapes.flatMap((sh) => handPaths(sh, grow)).map((p) =>
+        `<path d="${p.d}" fill="${p.fill ? "#000" : "none"}" stroke="#000" stroke-width="${p.width.toFixed(1)}" stroke-linecap="round" stroke-linejoin="round" opacity="${alpha}"/>`).join("");
+      hm.soft.innerHTML = paths(Math.max(6, shapes[0].size * 0.08), 0.5);
+      hm.core.innerHTML = paths(0, 1);
+    }
+    if (on !== !!this.handsOn) {
+      this.handsOn = on;
+      for (const n of this.occluded) on ? n.setAttribute("mask", "url(#hands-mask)") : n.removeAttribute("mask");
+      this.svg.classList.toggle("hands", on);
+    }
+    for (const m of this.marks) {
+      if (!m.pill) continue;
+      let under = false;
+      if (on && m.pillAt) {
+        const w = m.pill.offsetWidth || 60, h = m.pill.offsetHeight || 24;
+        const cx = m.pillAt[0] + w / 2, cy = m.pillAt[1] + h / 2;
+        under = shapes.some((sh) => handDepth(sh, cx, cy, Math.min(w, h) * 0.3) > 0);
+      }
+      if (under !== !!m.underHand) {
+        m.underHand = under;
+        m.pill.classList.toggle("under-hand", under);
+      }
+    }
+  }
+
+  /** Whether your hand is over a screen point now (with `pad` px to spare) */
+  handOver(x, y, pad = 0) {
+    return this.handShapes.some((sh) => handDepth(sh, x, y, pad) > 0);
   }
 
   setImageSize(iw, ih) {
@@ -96,6 +163,8 @@ export class MarkLayer {
       shown: null, // [sx, sy] on screen, on its spring
       vel: [0, 0],
       aim: null, // the spring's target, with the jitter filtered out
+      xf: IDENTITY, // how the surface under it has turned and tilted since it was made (eased: lib/surface.js)
+      M: IDENTITY, // what its drawing is drawn through: xf, and a sketch's growth
     };
     if (this.ar && ref?.ar) {
       // AR mode: pinned in the world, from where the camera was when the model saw it
@@ -151,6 +220,14 @@ export class MarkLayer {
       this.tracker.drop(m.anchor);
       m.anchor = null;
     }
+    // (the new anchor starts from the screen as it is now: the turn the surface had made so far goes into the drawing
+    // itself, so it doesn't swing back)
+    if (!isIdentity(m.xf)) {
+      const turn = turnOf(m.xf);
+      if (m.angle != null) m.angle += turn;
+      if (m.noteOff) m.noteOff = xf([Math.cos(turn), -Math.sin(turn), Math.sin(turn), Math.cos(turn)], ...m.noteOff);
+      m.xf = IDENTITY;
+    }
     if (this.tracker?.ready && this.tracker.tw && ref) {
       m.anchor = this.tracker.anchor(ref, spec.x, spec.y);
       const a = m.anchor ? this.tracker.get(m.anchor) : null;
@@ -168,6 +245,26 @@ export class MarkLayer {
     m.g.dataset.moved = String(m.moved);
     // (its shape is fitted to the new box on the next frame)
     m.built = null;
+    return true;
+  }
+
+  /** The real outline of a circle or box mark's thing (a closed line round it, normalised, in the current frame:
+   *  outline.js): its loop goes round that instead of an oval. Only before the pen's got to it. */
+  setOutline(m, pts) {
+    // (not once any of its ink is down: the pen doesn't start again)
+    if (!this.marks.includes(m) || m.drawn || m.inked || m.kind === "arrow") return false;
+    const now = performance.now();
+    if (m.t0 < now + 60) m.t0 = now + 60;
+    const map = this.map();
+    const [sx, sy] = toScreen(map, m.u, m.v);
+    // (in the frame the mark's drawn in: the screen as it was when it was made, before the surface turned)
+    const back = inv2(m.xf);
+    m.outline = { pts: pts.map(([u, v]) => { const [x, y] = toScreen(map, u, v); return xf(back, x - sx, y - sy); }), scale: m.scale || 1 };
+    m.built = null;
+    m.g.dataset.outline = "1";
+    // (its ink may take a little longer or shorter than the oval's: the pen's next mark waits for it)
+    this.shape(m, map);
+    this.penFree = Math.max(this.penFree, m.t0 + m.total);
     return true;
   }
 
@@ -340,7 +437,10 @@ export class MarkLayer {
       m.built = { w: 1, h: 1 };
     } else {
       m.built = this.shapeSize(m, map);
-      m.shape = markShape(m.kind, { seed: m.seed, w: m.built.w, h: m.built.h, action });
+      // (round the thing's own outline, when there is one: setOutline; grown or shrunk with it since)
+      const k = m.outline ? (m.scale || 1) / m.outline.scale : 0;
+      const outline = k ? m.outline.pts.map(([x, y]) => [x * k, y * k]) : null;
+      m.shape = markShape(m.kind, { seed: m.seed, w: m.built.w, h: m.built.h, action, outline });
     }
     m.body.textContent = "";
     m.act?.remove();
@@ -351,7 +451,12 @@ export class MarkLayer {
     });
     m.bodyPaths = paths(m.body, m.shape);
     // (a stroke with a colour of its own: a pink heart, your finger's ink)
-    m.shape.colors?.forEach((c, i) => c && m.bodyPaths[i] && m.bodyPaths[i].ink.parentNode.style.setProperty("--c", c));
+    m.shape.colors?.forEach((c, i) => {
+      if (!c || !m.bodyPaths[i]) return;
+      const g = m.bodyPaths[i].ink.parentNode;
+      g.style.setProperty("--c", c);
+      g.classList.add("own");
+    });
     if (m.kind === "arrow") {
       // the target's dot and its ring
       m.ring = el("circle", { class: "ring", r: 13 }, m.body);
@@ -420,9 +525,11 @@ export class MarkLayer {
     for (const o of this.marks) {
       if (o === m || !o.shown) continue;
       busy.push({ x: o.shown[0] - 24, y: o.shown[1] - 24, w: 48, h: 48 });
-      if (o.tail) busy.push({ x: o.shown[0] + Math.min(0, o.tail[0]) - 10, y: o.shown[1] + Math.min(0, o.tail[1]) - 10, w: Math.abs(o.tail[0]) + 20, h: Math.abs(o.tail[1]) + 20 });
+      const tl = o.tail && xf(o.M, o.tail[0], o.tail[1]);
+      if (tl) busy.push({ x: o.shown[0] + Math.min(0, tl[0]) - 10, y: o.shown[1] + Math.min(0, tl[1]) - 10, w: Math.abs(tl[0]) + 20, h: Math.abs(tl[1]) + 20 });
       if (o.pill && o.pillAt) busy.push({ x: o.pillAt[0] - 6, y: o.pillAt[1] - 6, w: o.pill.offsetWidth + 12, h: o.pill.offsetHeight + 12 });
-      if (o.kind === "sketch" && o.extent) busy.push({ x: o.shown[0] + o.extent.x0, y: o.shown[1] + o.extent.y0, w: o.extent.x1 - o.extent.x0, h: o.extent.y1 - o.extent.y0 });
+      const e = o.kind === "sketch" && (o.sext || o.extent);
+      if (e) busy.push({ x: o.shown[0] + e.x0, y: o.shown[1] + e.y0, w: e.x1 - e.x0, h: e.y1 - e.y0 });
     }
     const score = ([dx, dy]) => {
       const x = sx + dx - pw / 2, y = sy + dy - ph / 2;
@@ -463,7 +570,8 @@ export class MarkLayer {
     const [u0, v0] = toImage(map, 16, safe.top + 16);
     const [u1, v1] = toImage(map, map.W - 16, map.H - safe.bottom - 16);
     const avoid = this.marks.filter((o) => o !== m && o.shown).map((o) => {
-      const [u, v] = toImage(map, o.shown[0] + (o.tail?.[0] || 0), o.shown[1] + (o.tail?.[1] || 0));
+      const tl = o.tail ? xf(o.M, o.tail[0], o.tail[1]) : [0, 0];
+      const [u, v] = toImage(map, o.shown[0] + tl[0], o.shown[1] + tl[1]);
       return [u * w, v * h];
     });
     // (room for the label beyond the tail: about half its width, more for a long one)
@@ -554,8 +662,8 @@ export class MarkLayer {
         const f = (local - times[i - 1].t1) / Math.max(1, s.t0 - times[i - 1].t1);
         p = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
       } else p = tipAt(ph.shape.strokes[i], clamp((local - s.t0) / Math.max(1, s.t1 - s.t0), 0, 1));
-      const k2 = m.kind === "sketch" ? (m.scale || 1) / (m.sketchScale || 1) : 1;
-      return { at: [sx + p[0] * k2, sy + p[1] * k2], writing: false };
+      const q = xf(m.M, p[0], p[1]);
+      return { at: [sx + q[0], sy + q[1]], writing: false };
     }
     return null;
   }
@@ -589,15 +697,20 @@ export class MarkLayer {
     const t = this.targetBox(m, map);
     const pad = 12;
     const w = clamp(Math.max(t.w, 28) + pad * 2, 48, map.W * 0.85), h = clamp(Math.max(t.h, 28) + pad * 2, 48, map.H * 0.6);
-    const cx = m.shown[0] + t.ox, cy = m.shown[1] + t.oy;
-    const x = cx - w / 2, y = cy - h / 2, r = Math.min(26, Math.min(w, h) / 2);
-    const S = Math.max(map.W, map.H) * 2;
+    // (the hole is on the surface too: turned and tilted with the mark's drawing)
+    const M = m.xf;
+    const [ox, oy] = xf(M, t.ox, t.oy);
+    const cx = m.shown[0] + ox, cy = m.shown[1] + oy;
+    const x = -w / 2, y = -h / 2, r = Math.min(26, Math.min(w, h) / 2);
+    const S = Math.max(map.W, map.H) * 3;
+    const tr = svgMatrix(M, cx, cy);
     const rect = (n, inset) => {
       n.setAttribute("x", f1(x + inset));
       n.setAttribute("y", f1(y + inset));
       n.setAttribute("width", f1(Math.max(1, w - inset * 2)));
       n.setAttribute("height", f1(Math.max(1, h - inset * 2)));
       n.setAttribute("rx", f1(Math.max(0, r - inset)));
+      n.setAttribute("transform", tr);
     };
     // (the dark is one huge stroke round the hole: no mask to redraw every frame)
     rect(sp.dim, -S / 2);
@@ -607,7 +720,8 @@ export class MarkLayer {
     rect(sp.glow, 0);
     rect(sp.edge, 0);
     sp.g.dataset.tone = m.wrong ? "wrong" : "";
-    sp.box = { x, y, w, h };
+    const bb = xfBox(M, { x0: x, y0: y, x1: -x, y1: -y });
+    sp.box = { x: cx + bb.x0, y: cy + bb.y0, w: bb.x1 - bb.x0, h: bb.y1 - bb.y0, cx, cy, hw: w, hh: h, r, M };
   }
 
   // ---------------------------------------------------------------- every frame
@@ -639,10 +753,16 @@ export class MarkLayer {
       }
       this.spring(m, toScreen(map, m.u, m.v), dt);
       const [sx, sy] = m.shown;
+      // the surface under it: its drawing turns and tilts with the thing (eased, so the tracker's jitter doesn't show)
+      const target = m.anchor ? surfaceMatrix(this.tracker.surface?.(m.anchor), SURFACE) : IDENTITY;
+      if (this.reduced) m.xf = target;
+      else m.xf = ease(m.xf, target, 1 - Math.exp(-dt / SURFACE.followMs)) || m.xf;
+      m.M = scaled(m.xf, m.kind === "sketch" ? (m.scale || 1) / (m.sketchScale || 1) : 1);
+      m.sext = m.extent ? xfBox(m.M, m.extent) : null;
       // off screen, or under the step card / the top bar: point to it from the edge of the clear area instead (a
       // sketch: only when all of it is)
       const out = (x, y) => x < 6 || x > map.W - 6 || y < safe.top - 4 || y > map.H - safe.bottom + 4;
-      const e = m.extent;
+      const e = m.sext;
       const off = m.kind === "sketch" && e
         ? out(sx + e.x0, sy + e.y0) && out(sx + e.x1, sy + e.y1) && out(sx + e.x0, sy + e.y1) && out(sx + e.x1, sy + e.y0) && out(sx + (e.x0 + e.x1) / 2, sy + (e.y0 + e.y1) / 2)
         : out(sx, sy);
@@ -671,8 +791,8 @@ export class MarkLayer {
           this.onLost?.(m);
         }
       } else m.lostSince = 0;
-      const k = m.kind === "sketch" ? (m.scale || 1) / (m.sketchScale || 1) : 1;
-      m.g.setAttribute("transform", `translate(${f1(sx)} ${f1(sy)})${k !== 1 ? ` scale(${k.toFixed(3)})` : ""}`);
+      m.g.setAttribute("transform", svgMatrix(m.M, sx, sy));
+      m.g.dataset.turn = ((turnOf(m.xf) * 180) / Math.PI).toFixed(1);
       m.g.dataset.sx = f1(sx);
       m.g.dataset.sy = f1(sy);
       m.g.dataset.conf = m.conf.toFixed(2);
@@ -695,6 +815,7 @@ export class MarkLayer {
           this.renderWrite(m, 1);
           m.dot?.classList.add("on");
         } else if (t >= 0) {
+          m.inked = true;
           this.renderInk(m, t);
           if (t > (m.phases[0]?.t1 ?? 0) * 0.5) m.dot?.classList.add("on");
           if (!this.pen) this.pen = { ...this.tipOf(m, t), mark: m };
@@ -769,7 +890,8 @@ export class MarkLayer {
     const safe = this.safe();
     const pw = m.pill.offsetWidth || 120, ph = m.pill.offsetHeight || 30;
     const [sx, sy] = m.shown;
-    const off = m.noteOff || [0, -80];
+    // (the words stay upright, where they were written on the surface: their arrow is drawn through the same turn)
+    const off = xf(m.M, ...(m.noteOff || [0, -80]));
     const x = clamp(sx + off[0] - pw / 2, 8, map.W - pw - 8), y = clamp(sy + off[1] - ph / 2, safe.top + 6, map.H - safe.bottom - ph - 6);
     m.pill.style.transform = `translate(${f1(x)}px, ${f1(y)}px)`;
     m.pillAt = [x, y];
@@ -792,16 +914,19 @@ export class MarkLayer {
       [x, y] = fit(ex - Math.cos(ang) * (pw / 2 + 20) - pw / 2, ey - Math.sin(ang) * (ph / 2 + 16) - ph / 2);
       from = null;
     } else if (m.kind === "arrow") {
-      const L = Math.hypot(m.tail[0], m.tail[1]) + 6;
-      const dx = Math.cos(m.angle), dy = Math.sin(m.angle);
+      // beyond its tail, as the arrow is on the screen now (turned with the surface)
+      const tl = xf(m.M, m.tail[0], m.tail[1]);
+      const len = Math.hypot(tl[0], tl[1]) || 1;
+      const L = len + 6;
+      const dx = tl[0] / len, dy = tl[1] / len;
       [x, y] = fit(sx + dx * L + (dx * pw) / 2 - pw / 2, sy + dy * L + (dy * ph) / 2 - ph / 2);
       // (out of another label's way, along the arrow's line)
       for (let i = 0; i < 4 && overlap(x, y) > 0; i++) [x, y] = fit(x + dx * (ph + 4), y + dy * (ph + 4));
-      from = [sx + m.tail[0], sy + m.tail[1]];
+      from = [sx + tl[0], sy + tl[1]];
     } else {
       // the side of the loop with the most room (and no other label), kept unless another is clearly better; outside
       // everything drawn round the target, its action glyph too
-      const e = m.extent || { x0: -20, y0: -20, x1: 20, y1: 20 };
+      const e = m.sext || m.extent || { x0: -20, y0: -20, x1: 20, y1: 20 };
       const g = 4;
       const sides = {
         above: [sx - pw / 2, sy + e.y0 - g - ph, [sx, sy + e.y0 + 4]],
@@ -844,10 +969,12 @@ export class MarkLayer {
     const m = this.marks.find((x) => ok(x) && (!this.focusStep || x.step === this.focusStep)) || this.marks.find(ok);
     if (!m) return null;
     if (m.kind === "arrow" || m.kind === "note") {
-      const [px, py] = [-Math.sin(m.angle), Math.cos(m.angle)];
-      return { at: [m.shown[0] + m.tail[0] * 0.92 + px * 20, m.shown[1] + m.tail[1] * 0.92 + py * 20], target: m.shown, mark: m };
+      const tl = xf(m.M, m.tail[0], m.tail[1]);
+      const len = Math.hypot(tl[0], tl[1]);
+      const [px, py] = len > 1 ? [-tl[1] / len, tl[0] / len] : [-Math.sin(m.angle), Math.cos(m.angle)];
+      return { at: [m.shown[0] + tl[0] * 0.92 + px * 20, m.shown[1] + tl[1] * 0.92 + py * 20], target: m.shown, mark: m };
     }
-    const e = m.extent || { x1: 20, y0: -20 };
+    const e = m.sext || m.extent || { x1: 20, y0: -20 };
     return { at: [m.shown[0] + e.x1 + 6, m.shown[1] + e.y0 - 6], target: m.shown, mark: m };
   }
 }

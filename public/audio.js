@@ -10,6 +10,7 @@ export class Sound {
     this.sources = new Set();
     this.onChunk = null; // (Int16Array, rms) => void
     this.level = 0;
+    this.stats = { pen: 0, whoosh: 0, land: 0, lock: 0 }; // (how many of each were made: for the tests)
   }
 
   /** Create and resume the context. Must be called from a tap. */
@@ -166,6 +167,143 @@ export class Sound {
       o.start(t + at);
       o.stop(t + at + len + 0.02);
     }
+  }
+
+  // ---------------------------------------------------------------- the pen and the buddy, heard
+  // All made here from filtered noise (no files): a felt-tip's whisper while ink goes down, following the pen's speed;
+  // a soft sweep of air as the buddy flies, panned the way it goes; a tiny tick as the pen touches down; a soft "ting"
+  // when your finger's on the right thing. Quiet under showme's voice; off with the other sounds. Through the same
+  // output as the voice, so a recorded clip has them.
+
+  noise() {
+    if (!this.noiseBuf) {
+      const n = this.ctx.sampleRate * 2;
+      this.noiseBuf = this.ctx.createBuffer(1, n, this.ctx.sampleRate);
+      const d = this.noiseBuf.getChannelData(0);
+      let seed = 12345;
+      for (let i = 0; i < n; i++) {
+        seed = (seed * 1103515245 + 12345) >>> 0;
+        d[i] = (seed / 4294967296) * 2 - 1;
+      }
+    }
+    const s = this.ctx.createBufferSource();
+    s.buffer = this.noiseBuf;
+    return s;
+  }
+
+  /** The pen moving at `speed` px/s (0: lifted), writing or drawing: called every frame while showme draws */
+  pen(speed, writing = false) {
+    if (!this.ctx || this.muted) return this.penStop();
+    const now = this.ctx.currentTime;
+    const v = Math.min(1, Math.max(0, speed) / 900);
+    if (v <= 0.02) {
+      if (this.penNode) {
+        this.penNode.gain.gain.setTargetAtTime(0, now, 0.04);
+        if (!this.penIdleAt) this.penIdleAt = now;
+        else if (now - this.penIdleAt > 1.5) this.penStop();
+      }
+      return;
+    }
+    this.penIdleAt = 0;
+    if (!this.penNode) {
+      const src = this.noise();
+      src.loop = true;
+      const band = this.ctx.createBiquadFilter();
+      band.type = "bandpass";
+      band.Q.value = 0.8;
+      band.frequency.value = 2400;
+      const air = this.ctx.createBiquadFilter();
+      air.type = "highpass";
+      air.frequency.value = 900;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+      src.connect(band).connect(air).connect(gain).connect(this.out);
+      src.start();
+      this.penNode = { src, band, gain };
+      this.stats.pen++;
+    }
+    // (a hand's grain: never quite even)
+    const grain = 0.85 + Math.random() * 0.3;
+    const duck = this.playing ? 0.45 : 1;
+    this.penNode.gain.gain.setTargetAtTime(Math.pow(v, 0.7) * 0.06 * grain * duck, now, 0.03);
+    this.penNode.band.frequency.setTargetAtTime(1700 + v * 1700 + (writing ? 500 : 0), now, 0.05);
+  }
+
+  penStop() {
+    if (!this.penNode) return;
+    try {
+      this.penNode.src.stop();
+      this.penNode.src.disconnect();
+    } catch {
+      /* stopped */
+    }
+    this.penNode = null;
+    this.penIdleAt = 0;
+  }
+
+  /** The buddy flying `dx` px across the screen in `ms`: a soft sweep of air, panned the way it goes */
+  whoosh(dx, ms) {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime + 0.005, len = Math.max(0.16, Math.min(0.7, ms / 1000));
+    const src = this.noise();
+    const band = this.ctx.createBiquadFilter();
+    band.type = "bandpass";
+    band.Q.value = 1.4;
+    band.frequency.setValueAtTime(380, t);
+    band.frequency.exponentialRampToValueAtTime(1500, t + len * 0.45);
+    band.frequency.exponentialRampToValueAtTime(520, t + len);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(this.playing ? 0.025 : 0.05, t + len * 0.4);
+    gain.gain.exponentialRampToValueAtTime(0.0005, t + len);
+    let node = src.connect(band).connect(gain);
+    if (this.ctx.createStereoPanner) {
+      const pan = this.ctx.createStereoPanner();
+      const p = Math.max(-0.8, Math.min(0.8, dx / 320));
+      pan.pan.setValueAtTime(-p * 0.5, t);
+      pan.pan.linearRampToValueAtTime(p, t + len);
+      node = node.connect(pan);
+    }
+    node.connect(this.out);
+    src.start(t, Math.random() * 1.2);
+    src.stop(t + len + 0.05);
+    this.stats.whoosh++;
+  }
+
+  /** The pen touching down to draw: a tiny soft tick */
+  land() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime + 0.005;
+    const src = this.noise();
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = 2600;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.07, t);
+    gain.gain.exponentialRampToValueAtTime(0.0005, t + 0.035);
+    src.connect(hp).connect(gain).connect(this.out);
+    src.start(t, Math.random());
+    src.stop(t + 0.05);
+    this.stats.land++;
+  }
+
+  /** Your finger's on the right thing: a soft, high "ting" */
+  lock() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime + 0.01;
+    for (const [freq, at, vol] of [[1568, 0, 0.05], [2349.3, 0.06, 0.035]]) {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = "sine";
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0, t + at);
+      g.gain.linearRampToValueAtTime(vol, t + at + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0006, t + at + 0.32);
+      o.connect(g).connect(this.out);
+      o.start(t + at);
+      o.stop(t + at + 0.35);
+    }
+    this.stats.lock++;
   }
 
   /** A short two-note chime for a step done */

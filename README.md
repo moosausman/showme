@@ -9,18 +9,28 @@ It's a web app, so it opens from a link with no App Store. The plan it was built
 |---|---|---|---|
 | ![](docs/screenshots/live-1-pointing.png) | ![](docs/screenshots/live-3-step-two.png) | ![](docs/screenshots/live-4-done.png) | ![](docs/screenshots/snapshot-1-answer.png) |
 
+| The ink goes under a real hand | Pointing with your finger | Max's pen, ink and look | Hands-free |
+|---|---|---|---|
+| ![](docs/screenshots/hands-real.png) | ![](docs/screenshots/hands-3-pointing.png) | ![](docs/screenshots/draw-1-pen-notes-sketch.png) | ![](docs/screenshots/handsfree-1-armed.png) |
+
 | AR mode (Android): pinned in 3D | The share card | History | A recorded clip |
 |---|---|---|---|
 | ![](docs/screenshots/ar-pinned.png) | ![](docs/screenshots/share-card.png) | ![](docs/screenshots/history.png) | ![](docs/screenshots/clip.png) |
 
 *(Screenshots from the end-to-end test: Chromium's fake camera playing a generated video of a laptop and a TV remote at
-iPhone size, and for AR a stand-in WebXR device. The model's side is scripted there; see [Testing](#testing).)*
+iPhone size, and for AR a stand-in WebXR device. The model's side is scripted there; see [Testing](#testing). "Under
+a real hand" is MediaPipe's real hand tracking on one of its own test photos, played as the camera.)*
 
 **What's in it**
 - **Live mode on Claude** (the default): you talk, Claude looks at the camera and answers out loud, draws marks that
   stick to the thing as you move, and moves on by itself when it sees you've done a step. ElevenLabs is optional and
   gives it a voice and ears. You choose the Claude model and effort in Settings.
 - **Live mode on Gemini Live** (optional): the same, with voice both ways in real time.
+- **Ink on the thing, under your fingers:** marks turn and tilt with the surface they're on, your hand goes over
+  them as it would over real ink, a ring round something follows that thing's own outline, and the buddy flies in the
+  scene with its shadow, heard as it goes.
+- **Point with your real finger:** "this one?" while pointing tells it what "this" is; your fingertip on the right
+  thing lights it up before you press.
 - **AR mode (Android Chrome):** marks pinned in 3D on the real surface, so they stay put as you walk around.
 - **Snapshot mode:** a fallback using one photo and one answer, from Gemini or Claude.
 - **History:** your past tasks on the phone, each with its picture, plus "do it again".
@@ -43,6 +53,13 @@ with a canned answer). The camera needs https or localhost, so to try it on a ph
 `https://…/?mock=live`.
 
 ## Deploy (Cloudflare Workers)
+
+From the project folder. `npm install` also copies MediaPipe's hand tracking into `public/vendor/mediapipe/`, so the app
+serves its own copy (without it, the phone fetches it from jsDelivr):
+
+```bash
+npm install
+```
 
 ```bash
 npm install -g wrangler
@@ -119,25 +136,36 @@ phone 30–50 cm away and fairly steady, and hold the plug still for a moment on
 
 ## The screen
 
+- **Max's look** ([moosausman/max](https://github.com/moosausman/max)'s tokens, Night): black with a trace of purple at
+  the very top; what floats (the status line, the step card, the menu, the captions, the banner) is glass with one
+  soft light edge; headings medium, never bold; buttons full pills. The main thing to press (Next, Start, the mic) is
+  the logo's gradient with dark ink on it; the soft pink is for highlights and the focus ring. What showme says is
+  Max's subtitle (a dark pill, each word lighting up as it's said) and what you said is the pink pill Max gives a
+  student's message. Max's greens and corals for done and not quite.
+- **The cursor buddy is Max's pointer** (which is Clicky's): a petite flat triangle, 11 px tall, sharp at its tip, in
+  Max's pink with a breath of glow. While showme thinks it's a little spinning ring; it pulses while listening and
+  breathes while talking; it says "Nice!" or "Not quite" in a bubble that springs in and types itself.
 - **The camera fills it.** At the top, a slim status line (the engine, whether it's connected and what it's doing,
   ● to record a clip) and the menu. At the bottom, a glass step card (blurred, big text, progress dots, Back, Repeat,
   Not there, Next) above the big mic button, centred where a thumb reaches. The notch and the home bar are kept
   clear; held sideways, the card goes left and the mic right.
 - **What it's doing, at a glance:**
   - listening: the mic button glows, with a live waveform and your words as you say them;
-  - thinking: the cursor buddy flickers;
+  - thinking: the cursor buddy becomes a little spinning ring;
   - speaking: big captions, two lines at most, each word lit as it's said (by the streamed voice's playback, or the
     phone's own voice's word timings);
   - checking: a small eye pulses by the target;
-  - done: a green flash round the screen, a tick drawn by the pen at what was done, the card's check mark, a chime;
-  - wrong: the card shakes and turns orange with "Not quite · " and what's off, and a soft low cue.
+  - done: a green flash round the screen, a tick drawn by the pen at what was done, the card's check mark, "Nice!"
+    from the buddy, a chime;
+  - wrong: the card shakes and turns coral with "Not quite · " and what's off, the buddy says "Not quite", and a soft
+    low cue.
 - **Sounds** (a cue as it starts listening, a chime when a step's done, a low cue when something's wrong) can be
   turned off; on Android the phone also buzzes.
 - **First launch:** three quick cards (point it at the thing, hold to talk, it checks your work), then a word on why
   the browser's about to ask for the camera and the microphone, before it does.
 - **Settings:** the engine, a model for each job, planning effort and deep mode, the voice, the language, how
   careful the checks are (careful, normal or quick; it never moves on while your hand is over the part that
-  matters), captions, sounds, push to talk or tap, and the debug overlay.
+  matters), captions, sounds, push to talk, tap or hands-free, and the debug overlay.
 - Every control is at least 48 px, in the system font.
 
 ## Push to talk
@@ -160,6 +188,14 @@ Settings → Talking → Tap, tap to start; it stops by itself after ~1.2 s of q
   `activityEnd` when you let go.
 - **Claude:** what you said while holding goes to ElevenLabs speech-to-text, or to the browser's own recognition.
 - **On a computer:** hold the space bar.
+- **Hands-free** (Settings → Talking → Hands-free): for when your hands are on the task. Prop the phone up and just
+  talk: the mic stays open (its light stays on), and [`public/lib/vad.js`](public/lib/vad.js) hears when you start
+  (loud for 180 ms, well above the room's own noise, which it learns as it goes) and when you stop (a second of quiet).
+  The half second before it noticed is kept and sent first, so your first word isn't lost. A click, a clunk or a cough
+  isn't talking. While showme's speaking, its own voice through the mic has to be beaten (2.8 times louder) to count,
+  which is you talking over it: then it stops and listens. The big button pauses and resumes it. Pointing with your
+  finger works the same as with the button held. It needs to hear the mic itself, so on Claude it needs ElevenLabs (or
+  use Gemini); without, it says so and you tap instead.
 
 ## Running it with Claude (and ElevenLabs)
 
@@ -363,8 +399,8 @@ showme draws like Max does: the cursor buddy is the pen.
 - **What to do.** Each step has an action, and the mark shows it: plug, an arrow nudging into the port; unplug or
   pull, an arrow nudging out; rotate, an arc arrow turning the right way; press, a ring pulsing on the point; slide,
   an arrow alongside; flip, an up-and-down arrow; read, a magnifier.
-- **Readable anywhere.** Bright ink on a dark halo. The current step is yellow, a step with a mistake orange, a step
-  done green as it fades.
+- **Readable anywhere.** Bright ink on a dark halo. The current step is drawn in Max's colours (the logo's gradient,
+  peach to pink to purple, its handwriting pink), a step with a mistake coral, a step done green as it fades.
 - **Smooth.** Marks ride a critically damped spring towards where the tracker puts them, with moves under a pixel
   ignored. When a mark is pointed at again (a closer look, "Not there", the model again), it glides there.
 - **Labels** go where there's most room (beyond an arrow's tail, or the clearest side of a loop, outside its
@@ -410,6 +446,66 @@ the cute things that look best done by hand:
 Try it with no keys: `?mock=live&script=mock/doodle-script.json` (the model doodles; then draw round something, or
 tap the crown).
 
+### Ink on the thing, not on the glass ([`public/lib/surface.js`](public/lib/surface.js))
+
+A mark used to be a sticker that followed one point. Now each mark's drawing goes through how the surface under it has
+turned and tilted since it was made: the Jacobian of the tracker's homography at its anchor (`tracker.surface`). As the
+phone rolls, the arrow turns with the laptop; as it tips, a loop round a port on the laptop's side flattens into an
+ellipse, as if it were drawn there.
+- **Turn in full, tilt softened, growth left out.** The matrix is split (2 × 2 SVD) into turn and stretch. Its turn is
+  followed exactly; its squash is softened (`tilt` 0.8) and limited (`maxAniso` 1.9: a mark seen nearly edge on would
+  be a sliver); its growth is left to the refit that keeps marks readable near and far. Eased over ~70 ms, so the
+  tracker's jitter doesn't show.
+- **Everything that's drawn round a mark follows it:** its label (placed beyond the turned tail), a note's words (where
+  they were written on the surface, upright), leader lines, the buddy's resting place, the pen's tip while it draws, the
+  spotlight's hole, taps on it, your ink in the frames the model sees, and recorded clips.
+- **Pointed at again**, a mark starts from the screen as it is then, its turn so far folded into its drawing, so it
+  doesn't swing back.
+- **Checked:** the e2e compares each mark's turn with the fake camera's true roll: within 0.08° (median), 0.17° (p90),
+  over turns of 6.8°.
+
+### The buddy in the scene, and heard ([`public/buddy.js`](public/buddy.js), [`public/audio.js`](public/audio.js))
+
+- **It flies, it lands.** It lifts off the surface to fly (a little bigger: nearer the camera), its soft shadow left on
+  the surface below and a faint trail behind; it squashes as it lands to draw, its shadow meeting its tip, as a pen
+  touching down. Resting by a mark, it hovers just above it, as big as the thing is near. Clips draw the shadow too.
+- **The pen, heard:** a felt-tip's whisper while ink goes down or a label's written, following the pen's speed on the
+  screen; a sweep of air as the buddy flies, panned the way it goes; a tiny tick as it touches down; a soft "ting" for
+  "that's it" (below). All made from filtered noise and two sine notes, no files; quiet under showme's voice; off with
+  Settings → Sounds; through the same output as the voice, so clips have them.
+
+### Your hands ([`public/hands.js`](public/hands.js), [`public/lib/handshape.js`](public/lib/handshape.js))
+
+MediaPipe's hand landmarker runs on the phone (GPU, about 30 looks a second; [`public/vision.js`](public/vision.js)
+loads it in the background when a live session starts): 21 points for each of up to two hands.
+- **The ink goes under your fingers.** Each hand becomes shapes on the screen: each finger a thick round-ended line as
+  wide as a finger of a hand that size, the palm, the wrist. They mask the marks, their leader lines and the buddy (an
+  SVG mask with a soft edge), so a hand reaching for the port goes over the arrow, not under it. A label your hand's
+  over fades.
+- **Point with your real finger.** Hold the talk button while pointing at something: a cyan ring shows where your
+  finger's pointing (just past its tip, along it); the frame the model sees has the ring on the spot; and the model's
+  told that "this", "that" or "here" means that spot. Pointing is the index finger out and straight and the middle one
+  curled (a V, an open hand, a fist and a thumbs-up aren't).
+- **"That's it."** Your fingertip on the open step's target, for a moment, lights it up (a ring tightening onto it, a
+  soft ting, a tap of the buzzer) before you press, plug or turn it. Once a step, unless you go away and come back.
+- **Checks know your hand's there.** A step isn't judged done in a frame where your hand was over its target, whatever
+  the tracker's points say.
+- **Checked on real photos** (MediaPipe's own test pictures, the real model in Chromium): a pointing finger is found
+  and called pointing, its tip within a few pixels; a V, a thumbs-up and an open hand aren't. On a fake camera showing a
+  real hand, the marks go under its finger and fist.
+- `?hands=off` turns it off; it's off on a connection that asks to save data, or a 2G one. ~15 MB of WebAssembly and an
+  8 MB model, fetched once and cached.
+
+### Outlines that hug the thing ([`public/outline.js`](public/outline.js), [`public/lib/contour.js`](public/lib/contour.js))
+
+When the model rings something, the phone asks MediaPipe's interactive segmenter ("magic touch") what's under the point
+it gave, in a close-up about 3.5 times the target's size (in the whole frame it takes the remote for its button). The
+thing's edge is traced (flood fill, Moore-neighbour boundary, simplified and smoothed), and the pen goes round the real
+button, plug or remote (`handOutline`: a little outside it, overshooting where it began, as Max's loops do) instead of an
+oval. If what comes back isn't believable (most of the picture; a speck; running off the close-up's edges; much bigger
+or smaller than the box the model gave) the oval stays. It's done while the buddy's still flying there, and never once
+any ink is down. `?outline=off` turns it off.
+
 ## Files
 
 ```
@@ -442,7 +538,15 @@ public/lib/svgpath.js  reading a model's SVG path (every command) into strokes, 
 public/fingerpad.js  drawing with your finger on the camera view, and tapping what's drawn
 public/lib/finger.js  your strokes tidied and put in words for the model; which mark a tap is on
 public/lib/pen.js    Max's pen: marker ink (perfect-freehand), stroke and letter timing
-public/vendor/       jsfeat (optical flow) and perfect-freehand (the ink), served as they are
+public/vendor/       jsfeat (optical flow) and perfect-freehand (the ink), served as they are; mediapipe/ copied in by
+                     `npm install` (scripts/vendor.mjs, not committed)
+public/lib/surface.js  ink on the surface: the turn and tilt of the surface under a mark (from the tracker's Jacobian)
+public/hands.js      your hands (MediaPipe's hand landmarker): masks for the ink, pointing, "that's it", checks
+public/lib/handshape.js  a hand's 21 points as shapes on the screen; whether it's pointing, and at what
+public/outline.js    outlines of what's ringed (MediaPipe's interactive segmenter, in a close-up)
+public/lib/contour.js  a segmentation mask's region under a point, its boundary, simplified and smoothed; believable?
+public/vision.js     loading MediaPipe (this app's copy, else jsDelivr) and its models (Google's)
+public/lib/vad.js    hands-free: when you start and stop talking, from the mic's loudness
 public/fonts/        the handwriting: Patrick Hand and Excalifont (OFL)
 public/buddy.js      the cursor buddy
 public/speech.js     snapshot mode's hold-to-talk (Web Speech) and spoken answers
@@ -467,7 +571,9 @@ public/lib/          pure code shared with the tests (and norm.js with the Worke
 | `?demo=1` | demo mode: no debug, the best voice, big card and captions, a clip from the task's start to its recap |
 | `?checkms=6000` | Claude live: the backup check timer, in ms (the tests make it quicker) |
 | `?stamp=0` | don't number the frames sent to the model |
-| `?lag=300` | how long after sending a frame the model can first have seen it, in ms (default 300) |
+| `?lag=600` | how long after sending a frame the model can first have seen it, in ms (default 600) |
+| `?hands=off` | no hand tracking (`real` to force it on; `fake` takes hands from the tests) |
+| `?outline=off` | no outlines (`real` to force them on; `fake` for the tests) |
 
 ## Testing
 
@@ -478,7 +584,9 @@ checklist need the real things.
 npm test
 ```
 
-83 unit tests: the cover mapping, homographies, cleaning model output (marks with a box and a point, notes,
+124 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
+your hands as shapes and pointing, outlines from a mask (regions, boundaries round necks, believable or not), the
+hands-free voice detector (a sentence, a click, a cough, a fan, showme's own echo), cleaning model output (marks with a box and a point, notes,
 sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
 the check rules and sensitivity, push to talk, the streamed "say first" parser, the models for each job, pointing
 (the close-up's crop and mapping back, hits), prices, the evals' scoring, and the Worker's routes: access codes,
@@ -490,12 +598,18 @@ body.
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-18 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+23 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
 side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
 frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
 each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
-- **Live, scripted:** marks stay on the port as the camera moves (error as a share of the screen width), step 1 →
-  step 2 → done, the task in History.
+- **Live, scripted:** marks stay on the port as the camera moves (error as a share of the screen width) and turn as it
+  rolls (against its true roll), step 1 → step 2 → done, the task in History.
+- **Hands:** a stand-in hand tracker (from the video's own hand going over the port): the marks and the buddy are
+  masked by it while it's there and never when it isn't; a fingertip on the port lights the arrow up with its ting;
+  pointing at the remote while holding the button shows the ring on it and tells the model.
+- **Outlines:** a stand-in segmenter's outline: the loop goes round that shape, not an oval.
+- **Hands-free:** its own browser, with a fake mic playing a voice-like WAV: a turn each time it plays (with the half
+  second before it noticed), the click in it ignored, the button pausing it and closing the mic.
 - **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (nine tools), a frame a second,
   mic audio only while the button's held, tool calls and responses, GoAway, a resumed reconnect.
 - **Falling back** to snapshot mode when live fails twice; **snapshot mode** (freeze, marks, steps, back to live).
@@ -524,7 +638,8 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **Push to talk** (tap mode), **History, the share card, a recorded clip and settings**, **AR mode** (a mark pinned
   in 3D from a frame seen 1.2 s earlier stays on the button, with a stand-in WebXR device), **the access code**.
 
-Latest full run: 20/20 and 102/102. Marks on the moving camera: the port's arrow median 1.6%, p90 2.4%; the Input
+Latest full run: 23/23 and 124/124. Ink on the surface turned with the camera to within 0.08° (median), 0.17° (p90)
+over turns of 6.8°. Marks on the moving camera: the port's arrow median 1.6%, p90 2.4%; the Input
 button's circle median 1.6%, p90 2.3% of the screen's width; in AR, median 1.0%. "Live, scripted" passed 12 runs out
 of 12 (arrow p90 2.3–2.4% each time); it used to fail its p90 limit (7%) about one run in five, after a re-point from
 a frame seen 1.4 s earlier, until the tracker refitted each frame's motion on all its inliers and dropped the points
@@ -551,7 +666,10 @@ the home-screen icon.
 
 ## What's verified and what isn't
 
-- **Verified here:** everything above, in headless Chromium. The Live WebSocket endpoint and its `access_token`
+- **Verified here:** everything above, in headless Chromium. MediaPipe's real hand landmarker and segmenter, loaded
+  through the app's own `vision.js` (its local copy) with Google's models, on real photos (MediaPipe's own test
+  pictures) and on the test video: hands found and pointing told apart; the ink going under a real hand; a loop
+  following the remote's button. The Live WebSocket endpoint and its `access_token`
   parameter were checked against Google's real server: a fake token was refused with "Missing or malformed auth
   token… pass it in an `access_token` query parameter", so the URL and parameter are right. The Worker bundles with
   `wrangler deploy --dry-run`.
@@ -565,6 +683,10 @@ the home-screen icon.
     conventions. The message shapes follow
     Google's `@google/genai` SDK (3.6.1): `setup`, `realtimeInput.audio` / `video` / `text`, `toolResponse`,
     `sessionResumption`, `auth_tokens` with `bidiGenerateContentSetup`.
+  - **Hand tracking and outlines on a phone.** Their speed there (GPU: tens of milliseconds a look is expected; in
+    headless Chromium, whose GPU is emulated, a look took about 0.5 s and an outline 1.4 s), and how they do in real
+    light with real hands.
+  - **Hands-free in a real room**, on a speaker: how much of showme's voice comes back through the mic.
   - **AR mode on a real Android phone.** The geometry, hit tests, anchors and camera-image readback are tested
     against the stand-in device; the WebXR calls follow the spec. Unchecked on real hardware: whether Chrome's
     camera image lines up exactly with the view (the spec says it does, and the code assumes it), and how ARCore's

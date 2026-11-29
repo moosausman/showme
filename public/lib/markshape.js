@@ -11,14 +11,15 @@
 // anchor, each in the marker's colour or one of its own. And what you draw with your finger ("finger": your strokes as
 // you drew them, in your own colour).
 import { COLORS, doodle, drawing, ellipse, polygon, route } from "./doodles.js";
-import { endAngle, handArc, handArrowBody, handBox, handCross, handCurve, handHead, handLine, handOval, handTick, pace, strokeLength } from "./hand.js";
+import { endAngle, handArc, handArrowBody, handBox, handCross, handCurve, handHead, handLine, handOutline, handOval, handTick, pace, strokeLength } from "./hand.js";
 import { FINE, HIGHLIGHTER, inkPath, MARKER, progressAt, strokeTimes } from "./pen.js";
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
-export const INK = "#ffd23f";
-export const GOOD = "#3ddc84";
-export const WRONG = "#ff9d4d";
+export const INK = "#f2709c"; // (the current step: drawn as the logo's gradient, INK_GRAD, where a canvas can)
+export const INK_GRAD = ["#FFB07C", "#F2709C", "#B07CFF"];
+export const GOOD = "#6fd19a";
+export const WRONG = "#ff8a7a";
 export const HALO = "rgba(0,0,0,0.6)";
 export const ACTIONS = ["press", "plug", "unplug", "rotate_cw", "rotate_ccw", "slide_left", "slide_right", "slide_up", "slide_down", "pull", "flip", "read"];
 export const SKETCH = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight", "doodle", "route", "drawing", "polygon", "ellipse"];
@@ -57,13 +58,18 @@ function arrow(tail, tip, seed, head = 14, bow = 1) {
  *  arrow: { strokes, pens, times, ms, tail, angle, dot: true }   (angle: the direction from the target to the tail)
  *  circle / box: { strokes, pens, times, ms, w, h, dot: false }  (w × h: the thing it goes round)
  *  and, for a step's action, `action`: { name, strokes, pens, times, ms, motion, dir } (see the top of this file) */
-export function markShape(kind, { seed = "", angle = -Math.PI / 4, length = 90, gap = 11, w = 40, h = 40, action = "" } = {}) {
+export function markShape(kind, { seed = "", angle = -Math.PI / 4, length = 90, gap = 11, w = 40, h = 40, action = "", outline = null } = {}) {
   let shape;
   if (kind === "arrow") {
     const dir = [Math.cos(angle), Math.sin(angle)];
     const tail = [dir[0] * length, dir[1] * length];
     const tip = [dir[0] * gap, dir[1] * gap];
     shape = { kind, ...timed(arrow(tail, tip, seed, 15)), tail, angle, dot: true, w, h };
+  } else if (outline?.length >= 4) {
+    // round the thing's own outline (outline.js), as wide and high as that is
+    const xs = outline.map((p) => p[0]), ys = outline.map((p) => p[1]);
+    const [ow, oh] = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+    shape = { kind, ...timed([{ pts: handOutline(outline, seed, clamp(Math.min(ow, oh) * 0.08 + 5, 5, 10)) }]), w: ow, h: oh, dot: false, outline: true };
   } else {
     const box = { x: -w / 2, y: -h / 2, w, h };
     shape = { kind, ...timed([{ pts: kind === "box" ? handBox(box, seed, 7) : handOval(box, seed) }]), w, h, dot: false };
@@ -224,20 +230,33 @@ export function actionMotion(action, t) {
 /** Draw a shape's ink on a 2D canvas with its target at (x, y), as it was `t` ms after it began (Infinity: all of it):
  *  a dark halo, then the ink (`color`), and for an arrow the target's dot. `k` scales it (a canvas bigger than the
  *  screen). */
-export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, color = INK } = {}) {
+export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, color = INK, M = null } = {}) {
   if (alpha <= 0 || typeof Path2D === "undefined") return;
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(k, k);
+  // (turned and tilted with the surface it's on: lib/surface.js, [a, b, c, d] row-major)
+  if (M) ctx.transform(M[0], M[2], M[1], M[3], 0, 0);
   ctx.globalAlpha = alpha;
   ctx.lineJoin = "round";
   const parts = [[shape, t], ...(shape.action?.strokes.length ? [[shape.action, t - shape.ms]] : [])];
+  // (the current step's ink: the logo's gradient across the whole drawing, as on screen)
+  let grad = null;
+  if (color === INK && typeof ctx.createLinearGradient === "function") {
+    const all = parts.flatMap(([s]) => s.strokes.flat());
+    if (all.length) {
+      const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+      const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+      grad = ctx.createLinearGradient(x0, y0, x1, y0 + (y1 - y0) * 0.35);
+      INK_GRAD.forEach((c, i) => grad.addColorStop(i / (INK_GRAD.length - 1), c));
+    }
+  }
   for (const [s, at] of parts) {
     const prog = progressAt(s.times, at);
     s.strokes.forEach((pts, i) => {
       if (prog[i] <= 0) return;
       const pen = s.pens[i];
-      const ink = s.colors?.[i] || color;
+      const ink = s.colors?.[i] || grad || color;
       const path = new Path2D(inkPath(pts, pen, prog[i]));
       if (pen.highlight) {
         ctx.globalAlpha = alpha * 0.38;
@@ -300,6 +319,11 @@ export function pillOffset(shape, pw, ph) {
 
 export function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
+  roundRectPath(ctx, x, y, w, h, r);
+}
+
+/** A rounded rectangle added to the path being built (as a hole in it, with "evenodd") */
+export function roundRectPath(ctx, x, y, w, h, r) {
   ctx.moveTo(x + r, y);
   ctx.arcTo(x + w, y, x + w, y + h, r);
   ctx.arcTo(x + w, y + h, x, y + h, r);

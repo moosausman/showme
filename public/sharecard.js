@@ -35,7 +35,7 @@ export async function renderCard({ shot, question, steps = [], done = false, say
   c.width = W;
   c.height = H;
   const ctx = c.getContext("2d");
-  ctx.fillStyle = "#0b0d10";
+  ctx.fillStyle = "#060508";
   ctx.fillRect(0, 0, W, H);
 
   // the picture, cropped to fill its band, centred on the marks
@@ -54,8 +54,8 @@ export async function renderCard({ shot, question, steps = [], done = false, say
     ctx.drawImage(img.el, ox, oy, img.w * scale, img.h * scale);
     // a soft fade into the text below
     const fade = ctx.createLinearGradient(0, PIC_H - 160, 0, PIC_H);
-    fade.addColorStop(0, "rgba(11,13,16,0)");
-    fade.addColorStop(1, "rgba(11,13,16,1)");
+    fade.addColorStop(0, "rgba(6,5,8,0)");
+    fade.addColorStop(1, "rgba(6,5,8,1)");
     ctx.fillStyle = fade;
     ctx.fillRect(0, PIC_H - 160, W, 160);
     // its marks, drawn as on the phone, a little bigger
@@ -86,7 +86,7 @@ export async function renderCard({ shot, question, steps = [], done = false, say
 
   // what was asked, and the steps
   let y = shot?.image ? PIC_H + 10 : 140;
-  ctx.fillStyle = "#f4f5f7";
+  ctx.fillStyle = "#eeedf1";
   ctx.font = `700 48px ${FONT}`;
   const q = question ? `“${question.replace(/[“”"]/g, "")}”` : say || "showme";
   for (const line of wrapLines(ctx, q, W - PAD * 2).slice(0, 2)) {
@@ -99,7 +99,7 @@ export async function renderCard({ shot, question, steps = [], done = false, say
   shown.forEach((s, i) => {
     if (y > H - 190) return;
     // the step's number in a dot
-    ctx.fillStyle = done ? "#3ddc84" : INK;
+    ctx.fillStyle = done ? "#6fd19a" : INK;
     ctx.beginPath();
     ctx.arc(PAD + 22, y + 22, 22, 0, Math.PI * 2);
     ctx.fill();
@@ -114,7 +114,7 @@ export async function renderCard({ shot, question, steps = [], done = false, say
     y += 24 + lines.length * 44;
   });
   if (steps.length > shown.length) {
-    ctx.fillStyle = "#8b929d";
+    ctx.fillStyle = "#8f8e98";
     ctx.fillText(`+ ${steps.length - shown.length} more`, PAD + 70, y + 34);
   }
 
@@ -132,7 +132,7 @@ export async function renderCard({ shot, question, steps = [], done = false, say
   ctx.closePath();
   ctx.fill();
   ctx.restore();
-  ctx.fillStyle = "#f4f5f7";
+  ctx.fillStyle = "#eeedf1";
   ctx.font = `800 40px ${FONT}`;
   ctx.fillText("showme", PAD + 40, fy + 30);
   if (done) {
@@ -140,7 +140,7 @@ export async function renderCard({ shot, question, steps = [], done = false, say
     ctx.font = `700 30px ${FONT}`;
     const tw = ctx.measureText(label).width;
     roundRect(ctx, W - PAD - tw - 36, fy - 6, tw + 36, 52, 26);
-    ctx.fillStyle = "#3ddc84";
+    ctx.fillStyle = "#6fd19a";
     ctx.fill();
     ctx.fillStyle = "#062b14";
     ctx.fillText(label, W - PAD - tw - 18, fy + 30);

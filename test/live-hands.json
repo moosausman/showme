@@ -1,0 +1,15 @@
+{
+  "name": "e2e: your hand in front of the marks (the ink goes under your fingers), pointing, and your fingertip on the target",
+  "events": [
+    { "at": 300, "type": "user-text", "text": "Which one do I press?" },
+    { "at": 600, "type": "tool", "name": "set_steps", "args": { "steps": [
+      { "text": "Press the button by your fingertip", "done_when": "the button is pressed", "action": "press" }
+    ] } },
+    { "at": 700, "type": "model-text", "text": "That one, right by your fingertip." },
+    { "at": 900, "type": "tool", "name": "point_at", "args": { "step": 1, "marks": [{ "kind": "circle", "label": "This one", "box": [140, 400, 260, 560] }] } },
+    { "at": 1000, "type": "tool", "name": "draw", "args": { "step": 1, "shapes": [
+      { "kind": "route", "points": [[320, 280], [330, 480], [320, 720]] },
+      { "kind": "ellipse", "points": [[420, 230], [760, 640]] }
+    ] } }
+  ]
+}

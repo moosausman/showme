@@ -30,6 +30,10 @@ const TYPES = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".y4m": "application/octet-stream",
+  ".wasm": "application/wasm",
+  ".task": "application/octet-stream",
+  ".tflite": "application/octet-stream",
+  ".woff2": "font/woff2",
 };
 
 async function devVars() {

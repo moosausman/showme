@@ -226,6 +226,12 @@ async function main() {
       covered: !!hh && ((HDMI[0] - hh.cx) / hh.rx) ** 2 + ((HDMI[1] - hh.cy) / hh.ry) ** 2 <= 1.3,
       plugged: t >= PLUG_AT,
       scale: cam.s,
+      roll: cam.th, // (radians: how far the camera has turned, for checking that marks turn with what they're on)
+      // the hand going over the port (an ellipse), in the frame: for a stand-in hand tracker in the tests
+      hand: hh ? (() => {
+        const c = worldToFrame(cam, [hh.cx, hh.cy]);
+        return { cx: c[0] / W, cy: c[1] / H, rx: (hh.rx * cam.s) / W, ry: (hh.ry * cam.s) / H };
+      })() : null,
     });
   }
   await new Promise((r) => file.end(r));

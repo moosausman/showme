@@ -233,6 +233,62 @@ export function handOval(b, seed, pad) {
   return shake(trace(ax, by), seed, 0.45);
 }
 
+/** A loop round the outline of a thing (a closed line round it, in px: lib/contour.js), as a hand draws one: a little
+ *  outside it all the way round (`pad`), started near its top, going on past where it began and not quite closing,
+ *  slightly uneven. Like handOval, but the shape of the thing itself: the pen goes round the real remote, not a
+ *  generic oval near it. */
+export function handOutline(poly, seed, pad = 7) {
+  const r = seeded(`outline:${seed}`);
+  if (!Array.isArray(poly) || poly.length < 4) return [];
+  // which way round it was traced (screen y is down: a positive area is clockwise on screen)
+  let area = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [a, b] = [poly[i], poly[(i + 1) % poly.length]];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  const cw = area > 0;
+  // outward, by `pad`: each point along its normal (its neighbours' direction, turned)
+  const n = poly.length;
+  const out = poly.map((p, i) => {
+    const a = poly[(i - 1 + n) % n], b = poly[(i + 1) % n];
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const L = Math.hypot(dx, dy) || 1;
+    const [nx, ny] = cw ? [-dy / L, dx / L] : [dy / L, -dx / L];
+    return [p[0] + nx * pad, p[1] + ny * pad];
+  });
+  // evenly spaced, about 3 px apart, starting at its top (a little either side), going anticlockwise mostly
+  let perim = 0;
+  const cum = [0];
+  for (let i = 1; i <= n; i++) cum.push((perim += dist(out[i - 1], out[i % n])));
+  const at = (d) => {
+    d = ((d % perim) + perim) % perim;
+    let i = 1;
+    while (i < cum.length - 1 && cum[i] < d) i++;
+    const k = (d - cum[i - 1]) / Math.max(1e-9, cum[i] - cum[i - 1]);
+    const [a, b] = [out[i - 1], out[i % n]];
+    return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+  };
+  let top = 0;
+  out.forEach((p, i) => p[1] < out[top][1] && (top = i));
+  const ccw = r() < 0.75;
+  // (going "anticlockwise on screen" means against the way it was traced when that was clockwise)
+  const sign = (ccw ? -1 : 1) * (cw ? 1 : -1);
+  const start = cum[top] + (r() - 0.5) * perim * 0.06;
+  const sweep = perim * (1.08 + r() * 0.07);
+  const steps = clamp(Math.round(sweep / 3), 30, 900);
+  const cx = out.reduce((s, p) => s + p[0], 0) / n, cy = out.reduce((s, p) => s + p[1], 0) / n;
+  const drift = 0.02 + r() * 0.03; // (it ends a little wider than it began: not quite closing)
+  const lump = [0.01 + r() * 0.01, r() * TAU];
+  const pts = [];
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const [x, y] = at(start + sign * sweep * f);
+    const rho = 1 + drift * f + lump[0] * Math.sin(TAU * 2 * f + lump[1]);
+    pts.push([r2(cx + (x - cx) * rho), r2(cy + (y - cy) * rho)]);
+  }
+  return shake(pts, seed, 0.45);
+}
+
 function windsRound(pts, c) {
   let total = 0;
   for (let i = 1; i < pts.length; i++) {

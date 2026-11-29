@@ -12,10 +12,13 @@
     "video": "node test/make-video.mjs",
     "test:e2e": "node test/e2e.mjs",
     "icons": "node test/make-icons.mjs",
-    "eval": "node test/eval-pointing.mjs"
+    "eval": "node test/eval-pointing.mjs",
+    "postinstall": "node scripts/vendor.mjs",
+    "vendor": "node scripts/vendor.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
+    "@mediapipe/tasks-vision": "1.2.3",
     "perfect-freehand": "1.2.3"
   },
   "devDependencies": {

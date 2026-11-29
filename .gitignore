@@ -10,3 +10,4 @@ test/pointing/*
 .DS_Store
 test/checks/*/
 test/checks/labels.json
+public/vendor/mediapipe/

@@ -82,7 +82,7 @@ export function loadSettings() {
       ...Object.fromEntries(JOBS.map(([k]) => [k, s[k]]).filter(([, v]) => typeof v === "string" && MODEL_RE.test(v))),
       ...(EFFORTS.some(([v]) => v && v === s.planEffort) ? { planEffort: s.planEffort } : {}),
       ...(typeof s.deep === "boolean" ? { deep: s.deep } : {}),
-      ...(s.talk === "hold" || s.talk === "tap" ? { talk: s.talk } : {}),
+      ...(s.talk === "hold" || s.talk === "tap" || s.talk === "free" ? { talk: s.talk } : {}),
       ...(typeof s.sounds === "boolean" ? { sounds: s.sounds } : {}),
       ...(typeof s.captions === "boolean" ? { captions: s.captions } : {}),
       ...(["careful", "normal", "quick"].includes(s.sensitivity) ? { sensitivity: s.sensitivity } : {}),
