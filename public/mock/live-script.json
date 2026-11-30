@@ -1,26 +1,218 @@
 {
   "name": "Connect a laptop to a TV (scripted demo; marks land at fixed spots on whatever the camera sees)",
   "events": [
-    { "at": 900, "type": "user-text", "text": "How do I connect this to the TV?" },
-    { "at": 2100, "type": "model-text", "text": "Easy, three steps. First, plug the HDMI cable into this port." },
-    { "at": 2200, "type": "tool", "name": "set_steps", "args": { "steps": [
-      { "text": "Plug the HDMI cable into this port", "done_when": "the plug is fully inside the HDMI port", "action": "plug" },
-      { "text": "Press Input on the TV remote", "done_when": "the TV's input menu is open", "action": "press" },
-      { "text": "Pick HDMI 1", "done_when": "the TV shows the laptop's screen", "action": "press" }
-    ] } },
-    { "at": 2500, "type": "tool", "name": "point_at", "seenAgo": 1100, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI port", "point": [560, 430] }] } },
-    { "at": 2700, "type": "tool", "name": "write", "seenAgo": 1000, "args": { "step": 1, "at": [560, 430], "text": "HDMI, not USB" } },
-    { "at": 4200, "type": "turn" },
-    { "at": 9000, "type": "tool", "name": "step_done", "args": { "step": 1 } },
-    { "at": 9100, "type": "model-text", "text": "Nice, it's in. Now grab the TV remote and press Input." },
-    { "at": 9400, "type": "tool", "name": "point_at", "seenAgo": 1000, "args": { "step": 2, "marks": [{ "kind": "circle", "label": "Input", "box": [300, 600, 440, 740] }] } },
-    { "at": 11500, "type": "turn" },
-    { "at": 16000, "type": "tool", "name": "step_done", "args": { "step": 2 } },
-    { "at": 16100, "type": "model-text", "text": "Good. Pick HDMI 1 in that menu." },
-    { "at": 16300, "type": "tool", "name": "point_at", "seenAgo": 900, "args": { "step": 3, "marks": [{ "kind": "box", "label": "HDMI 1", "box": [380, 330, 520, 670] }] } },
-    { "at": 18500, "type": "turn" },
-    { "at": 22000, "type": "tool", "name": "step_done", "args": { "step": 3 } },
-    { "at": 22100, "type": "model-text", "text": "You're on HDMI 1. You're done!" },
-    { "at": 23500, "type": "turn" }
-  ]
+    {
+      "at": 900,
+      "type": "user-text",
+      "text": "How do I connect this to the TV?"
+    },
+    {
+      "at": 2100,
+      "type": "model-text",
+      "text": "Easy, three steps. First, plug the HDMI cable into this port."
+    },
+    {
+      "at": 2200,
+      "type": "tool",
+      "name": "set_steps",
+      "args": {
+        "steps": [
+          {
+            "text": "Plug the HDMI cable into this port",
+            "done_when": "the plug is fully inside the HDMI port",
+            "action": "plug"
+          },
+          {
+            "text": "Press Input on the TV remote",
+            "done_when": "the TV's input menu is open",
+            "action": "press"
+          },
+          {
+            "text": "Pick HDMI 1",
+            "done_when": "the TV shows the laptop's screen",
+            "action": "press"
+          }
+        ]
+      }
+    },
+    {
+      "at": 2500,
+      "type": "tool",
+      "name": "point_at",
+      "seenAgo": 1100,
+      "args": {
+        "step": 1,
+        "marks": [
+          {
+            "kind": "arrow",
+            "label": "HDMI port",
+            "point": [
+              560,
+              430
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "at": 2700,
+      "type": "tool",
+      "name": "write",
+      "seenAgo": 1000,
+      "args": {
+        "step": 1,
+        "at": [
+          560,
+          430
+        ],
+        "text": "HDMI, not USB"
+      }
+    },
+    {
+      "at": 4200,
+      "type": "turn"
+    },
+    {
+      "at": 9000,
+      "type": "tool",
+      "name": "step_done",
+      "args": {
+        "step": 1
+      }
+    },
+    {
+      "at": 9100,
+      "type": "model-text",
+      "text": "Nice, it's in. Now grab the TV remote and press Input."
+    },
+    {
+      "at": 9400,
+      "type": "tool",
+      "name": "point_at",
+      "seenAgo": 1000,
+      "args": {
+        "step": 2,
+        "marks": [
+          {
+            "kind": "circle",
+            "label": "Input",
+            "box": [
+              300,
+              600,
+              440,
+              740
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "at": 11500,
+      "type": "turn"
+    },
+    {
+      "at": 16000,
+      "type": "tool",
+      "name": "step_done",
+      "args": {
+        "step": 2
+      }
+    },
+    {
+      "at": 16100,
+      "type": "model-text",
+      "text": "Good. Pick HDMI 1 in that menu."
+    },
+    {
+      "at": 16300,
+      "type": "tool",
+      "name": "point_at",
+      "seenAgo": 900,
+      "args": {
+        "step": 3,
+        "marks": [
+          {
+            "kind": "box",
+            "label": "HDMI 1",
+            "box": [
+              380,
+              330,
+              520,
+              670
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "at": 18500,
+      "type": "turn"
+    },
+    {
+      "at": 22000,
+      "type": "tool",
+      "name": "step_done",
+      "args": {
+        "step": 3
+      }
+    },
+    {
+      "at": 22100,
+      "type": "model-text",
+      "text": "You're on HDMI 1. You're done!"
+    },
+    {
+      "at": 23500,
+      "type": "turn"
+    }
+  ],
+  "replies": {
+    "hello": [
+      {
+        "at": 300,
+        "type": "model-text",
+        "text": "Hi! I can see your laptop's ports and a TV remote."
+      },
+      {
+        "at": 400,
+        "type": "tool",
+        "name": "label",
+        "seenAgo": 300,
+        "args": {
+          "labels": [
+            {
+              "text": "HDMI",
+              "at": {
+                "truth": "hdmi",
+                "or": [
+                  550,
+                  420
+                ]
+              }
+            },
+            {
+              "text": "USB-C",
+              "at": {
+                "truth": "usb_c",
+                "or": [
+                  550,
+                  655
+                ]
+              }
+            },
+            {
+              "text": "Input",
+              "at": {
+                "truth": "input",
+                "or": [
+                  330,
+                  650
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
 }

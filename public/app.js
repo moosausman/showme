@@ -6,7 +6,7 @@ import { Buddy } from "./buddy.js";
 import { checkShot, FrameGrabber, onEveryFrame, openCamera, openMic, spotShot } from "./camera.js";
 import { drawArt } from "./artist.js";
 import { Sound } from "./audio.js";
-import { normAnswer, normLiveSteps, normMarks, normNote, normSketch } from "./lib/norm.js";
+import { normAnswer, normLabels, normLiveSteps, normMarks, normNote, normSketch } from "./lib/norm.js";
 import { LiveClient } from "./live.js";
 import { MarkLayer } from "./marks.js";
 import { MockLive } from "./mock-live.js";
@@ -128,9 +128,10 @@ const marks = new MarkLayer({ svg: overlay, labels: $("labels"), tracker, safe: 
 const buddy = new Buddy(overlay, bounds, { onFly: (dx, ms) => sound.whoosh(dx, ms), onLand: () => sound.land() });
 // (a new mark draws itself in once the buddy has flown to it)
 marks.drawDelay = (sx, sy) => buddy.delayFor(sx, sy);
-// (the artist's drawing finished: the buddy's pleased, and a chime)
+// (the artist's drawing finished: the buddy says so, and a chime)
 marks.onArtDone = () => {
-  buddy.say("Ta-da!", 1600);
+  buddy.say("Done", 1400);
+  buddy.react("hop");
   sound.chime();
 };
 
@@ -344,6 +345,7 @@ function celebrate() {
   // a green flash round the screen, and a tick by the pen at what was done, and a word from the buddy
   S.celebrated = (S.celebrated || 0) + 1;
   buddy.say("Nice!");
+  buddy.react("hop");
   const flash = $("flash");
   flash.classList.remove("on");
   void flash.offsetWidth;
@@ -354,11 +356,7 @@ function celebrate() {
     const [u, v] = [m.u + 26 / (map.iw * map.scale), m.v - 30 / (map.ih * map.scale)];
     const tick = marks.add({ kind: "sketch", x: u, y: v, shapes: [{ kind: "tick", points: [[u, v]] }] }, { ref: tracker.tw ? tracker.ref() : null, step: -1, immediate: true });
     tick.g.classList.add("tick-done");
-    // (and a burst round it)
-    const r = Math.max(34, (m.built?.w || 0) / 2 + 14, (m.built?.h || 0) / 2 + 14);
-    const [du, dv] = [r / (map.iw * map.scale), r / (map.ih * map.scale)];
-    const pop = marks.add({ kind: "sketch", x: m.u, y: m.v, shapes: [{ kind: "doodle", name: "burst", points: [[m.u - du, m.v - dv], [m.u + du, m.v + dv]], color: "green" }] }, { ref: tracker.tw ? tracker.ref() : null, step: -1, immediate: true });
-    setTimeout(() => marks.clear((x) => x === tick || x === pop), 1300);
+    setTimeout(() => marks.clear((x) => x === tick), 1300);
   }
   sound.chime();
   navigator.vibrate?.(30);
@@ -483,6 +481,7 @@ function runTool(name, args) {
     }
     case "need_view": {
       banner("need_view", String(args.instruction || "Show me more of it.").slice(0, 140));
+      buddy.react("shrug");
       marks.setDim(true);
       return { ok: true };
     }
@@ -506,6 +505,17 @@ function runTool(name, args) {
       marks.add(note, { ref: frame?.ref ?? null, step });
       marks.setDim(false);
       return { ok: true, frame_id: frame?.id ?? null };
+    }
+    case "label": {
+      // several things named at once ("what are all these ports?"), laid out together; they replace the last set
+      const list = normLabels(args.labels, "gemini");
+      if (!list.length) return { ok: false, error: "no labels: each needs text and at: [y, x] in 0-1000" };
+      const frame = grabber.pick(Number(args.frame), LAG_MS);
+      const step = Number.isFinite(Number(args.step)) ? Math.round(Number(args.step)) : 0;
+      marks.clear((m) => !!m.spec.tag);
+      marks.addTags(list, { ref: frame?.ref ?? null, step });
+      marks.setDim(false);
+      return { ok: true, frame_id: frame?.id ?? null, labelled: list.length };
     }
     case "draw": {
       // a sketch round something: lines, arrows, curves, a loop or a box, a tick, a cross, an underline, a highlight;
@@ -669,6 +679,7 @@ function onCheck(v) {
     void card.offsetWidth;
     card.classList.add("shake");
     buddy.say("Not quite");
+    buddy.react("shrug");
     navigator.vibrate?.([60, 40, 60]);
     sound.cue("wrong");
     if (S.task) {
@@ -689,6 +700,7 @@ function onCheck(v) {
     const label = currentMark()?.label;
     const text = d.text || (label ? `Show me the ${label}.` : "I can't see it. Show me where you're working.");
     banner("need_view", text, 6000);
+    buddy.react("shrug");
     tell(text, "show");
   }
   return d;
@@ -779,6 +791,7 @@ async function notThere() {
     if (out?.notFound) {
       const text = `I can't find the ${m.label}. Show me more of it.`;
       banner("need_view", text, 6000);
+      buddy.react("shrug");
       tell(text, "show");
     }
     return;
@@ -977,6 +990,7 @@ async function startLive() {
       c.sendText(`[phone] Continuing a task from a previous session. Steps: ${list} We're on step ${S.current + 1}. Call point_at for it when you can see it. Don't call set_steps again unless the user asks for something new.`);
     }
     if (!e.detail.resumed && engine === "claude") prepareClips();
+    if (!e.detail.resumed) helloOnce(c);
     S.lastActivity = performance.now();
     // the session's time limit runs from its start (a resumed connection doesn't restart it)
     if (!e.detail.resumed) {
@@ -2327,6 +2341,10 @@ function seeHands(vw, vh, now) {
   // (your hands in view: you're doing something, so it keeps watching)
   if (hands.hands.length) S.lastActivity = now;
   const p = hands.pointing();
+  // (the buddy, resting, looks at your fingertip, and leans towards where you point)
+  const map = marks.map();
+  if (p?.at) buddy.attend(toScreen(map, p.at[0], p.at[1]), 14);
+  else if (hands.hands[0]?.lm?.[8]) buddy.attend(toScreen(map, hands.hands[0].lm[8][0], hands.hands[0].lm[8][1]), 5);
   if (p) {
     const was = S.pointing;
     const at = was ? [was.at[0] + (p.at[0] - was.at[0]) * 0.4, was.at[1] + (p.at[1] - was.at[1]) * 0.4] : p.at;
@@ -2433,6 +2451,8 @@ const pad = new FingerPad({
   // (each point where it is on the thing, in the frame the stroke began in: the phone may move while you draw)
   begin: () => (tracker.tw ? tracker.ref() : null),
   place: (x, y, ref) => {
+    // (the buddy comes over and trails your finger as you draw)
+    buddy.chase([x, y]);
     const [u, v] = toImage(marks.map(), x, y);
     return (ref && tracker.back(ref, u, v)) || [u, v];
   },
@@ -2543,7 +2563,7 @@ function markAt(x, y) {
 /** A mark in words, for the model: "your arrow on "HDMI port" (step 1)", "your note "push till it clicks"", "your
  *  crown (a doodle)", "your drawing" */
 function markWords(m, part = null) {
-  if (m.kind === "note") return `your note "${m.label}"`;
+  if (m.kind === "note") return m.spec.tag ? `your label "${m.label}"` : `your note "${m.label}"`;
   if (m.kind === "sketch") {
     const what = part ? (part.kind === "doodle" ? `${part.name} (a doodle)` : part.kind === "drawing" ? (part.name ? `drawing of ${part.name}` : "drawing") : part.kind) : "sketch";
     return `your ${what}${m.step > 0 ? ` on step ${m.step}` : ""}`;
@@ -2610,6 +2630,21 @@ function draw(now) {
 }
 requestAnimationFrame(draw);
 
+// the first time: before they've asked anything, the buddy says hi and names what it sees, to show it understands it
+const HELLO = "[phone] hello: it's their first time with showme. Say hi in one short sentence (under 12 words) that shows you can see what's in front of them, and label up to five of the useful things you can see (each its real name, as printed on it when you can read it: a port, a valve, a breaker, a button). No steps, no doodles, nothing decorative. Then wait for them to ask.";
+
+/** The first launch's hello (after the intro, or ?hello=1): once, a moment after the camera's on, unless they've
+ *  already started talking or a task's going: it says hi and labels a few of the things it can see */
+function helloOnce(c) {
+  if (!S.helloDue) return;
+  S.helloDue = false;
+  setTimeout(() => {
+    if (client !== c || !c.ready || S.phase !== "live" || S.steps.length || S.thinking || talk.active || S.redo) return;
+    S.helloed = true;
+    c.sendText(HELLO);
+  }, MOCK ? 700 : 1800);
+}
+
 /** First launch: point it, hold to talk, it checks your work; then why the browser asks for the camera and mic */
 function showIntro() {
   const intro = $("intro");
@@ -2662,7 +2697,12 @@ function showIntro() {
   $("captions").hidden = !S.settings.captions;
   sound.muted = !S.settings.sounds;
   // the first time: three quick cards, and what the browser's about to ask
-  if (!MOCK && !params.has("demo") && !introSeen()) showIntro();
+  if (!MOCK && !params.has("demo") && !introSeen()) {
+    showIntro();
+    // (and once the camera's on, the buddy says hi and names a few things it sees: helloOnce)
+    S.helloDue = true;
+  }
+  if (params.get("hello") === "1") S.helloDue = true;
   $("status").dataset.demo = MOCK && !DEMO ? "true" : "";
   if (DEMO) {
     app.dataset.demo = "true";

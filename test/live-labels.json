@@ -1,0 +1,22 @@
+{
+  "name": "labels",
+  "events": [
+    { "at": 400, "type": "user-text", "text": "What are all these ports?" },
+    { "at": 900, "type": "model-text", "text": "Here's what each one is." },
+    {
+      "at": 1000,
+      "type": "tool",
+      "name": "label",
+      "seenAgo": 500,
+      "args": {
+        "labels": [
+          { "text": "USB 3", "at": { "truth": "usb_blue", "or": [550, 190] } },
+          { "text": "HDMI", "at": { "truth": "hdmi", "or": [550, 420] } },
+          { "text": "USB-C", "at": { "truth": "usb_c", "or": [550, 655] } },
+          { "text": "Headphones", "at": { "truth": "jack", "or": [550, 810] } },
+          { "text": "Input", "at": { "truth": "input", "or": [330, 650] } }
+        ]
+      }
+    }
+  ]
+}

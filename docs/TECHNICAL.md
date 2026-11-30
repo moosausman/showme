@@ -367,7 +367,9 @@ the cute things that look best done by hand:
   uneven each time, drawn a stroke at a time. And a dashed **route** with an arrowhead ("the cable goes this way").
   Any sketch can be in colour: yellow, pink, red, orange, green, blue, purple, white. They stick to the thing like
   every mark, and show in recorded clips and the share card. While helping with a task the model keeps it sparse;
-  ask it to draw ("draw a crown on it", "make my desk fun", "draw how it goes") and it goes for it, up to 8 shapes.
+  it never decorates on its own (people use it for real work: plumbers, electricians, engineers), so a doodle only
+  when someone asks for one ("put a crown on it"), and drawings when asked to draw or show something ("draw how the
+  cable runs"), up to 8 shapes.
 - **You draw too.** Drag a finger on the camera view and your ink appears, in cyan (so it's never taken for the
   model's). Each point is placed on the thing under your finger as you draw it, so a loop round something stays round
   it even if the phone moved while you drew. Your drawing goes into the frames the model sees. Draw while you talk
@@ -376,7 +378,7 @@ the cute things that look best done by hand:
   start a new drawing.
 - **Tap to ask.** Tap any of the model's marks, notes or drawings: it lights up, and the model says what it is and
   what to do with it. A sketch's shapes are told apart, so a tap on the crown asks about the crown.
-- **A step done** gets a green burst round its target along with the tick.
+- **A step done** gets a tick by its target (nothing more: no bursts or sparkles).
 
 Try it with no keys: `?mock=live&script=mock/doodle-script.json` (the model doodles; then draw round something, or
 tap the crown).
@@ -415,8 +417,16 @@ draw:
    quick scribble of the pen across it. Strokes take 120 to 900 ms by their length; when the drawing comes faster
    than that, the pen goes quicker (it's never more than about 1.8 s behind), so it finishes soon after the artist.
    While it waits for the next stroke the buddy hovers where it lifted, thinking. Done, a glow runs over it, the
-   buddy says "Ta-da!" and there's a chime.
-6. **Then it's a mark like any other:** stuck to the surface (it turns and tilts with it), under your fingers, in
+   buddy says "Done" and there's a chime.
+6. **It comes alive.** The artist marks the parts that move (`data-move` on a group or a shape: sway, bob, spin,
+   flicker, pulse, swim or drift, about `data-pivot`, where a tail joins the body or a wheel's hub; without one, the
+   part's middle, or its base for what sways and flickers). Once the pen's done, each moves in its own way, eased in,
+   phased apart (`artMotion` in [`public/lib/art.js`](../public/lib/art.js)): a tail rocks a few degrees, fire
+   flickers in size and brightness, fish swim back and forth. Soft colour it made see-through with no outline (a glow,
+   water) shimmers a little. Each moving part's elements are wrapped in a group of their own as they arrive, so it
+   moves whole. The artist also grounds what it draws: a soft contact shadow under anything standing on something,
+   and its feet on what it stands on in the photo.
+7. **Then it's a mark like any other:** stuck to the surface (it turns and tilts with it), under your fingers, in
    recorded clips, and tapped, the model is told "your drawing of a red dragon…". Cleared while it's drawing, the
    request is cancelled. If the artist fails before drawing anything, the buddy says "My pen slipped!" and the empty
    mark goes.
@@ -424,6 +434,43 @@ draw:
 The scripted demo has a canned drawing so it can be seen with no keys (`?mock=live&script=mock/art-script.json`,
 [`public/mock/art/dragon.svg`](../public/mock/art/dragon.svg), drawn to the artist's brief and read as if it were
 being written). With keys, the artist draws whatever you ask.
+
+### Labels: "what are all these ports?" ([`public/lib/labels.js`](../public/lib/labels.js))
+
+Ask what things are and every one is named at once: Gemini Live's `label` tool, or `labels` in Claude's answer, up to
+12, each a name of one to three words (as printed on it when the model can read it) at its exact spot. A new set
+replaces the last.
+
+- **Laid out together** (`layoutTags`), not one by one: each label is tried round its thing (above first, then below,
+  the near-vertical slants, the diagonals, the sides; near before far, its nearest edge 32 to 114 px from the thing),
+  the most crowded first, and kept where it scores best: no overlap with another label, none on another label's
+  thing, inside the clear part of the screen (not under the top bar or the card), off the other marks, its line not
+  crossing another's or running over another thing. A row of close ports comes out above and below in turn. A dozen
+  labels take about 5 ms.
+- **Drawn as notes are,** in Max's hand: the pen writes each name, then a thin, even line from it to a small dot on
+  the thing, one label after another, left to right. They stick to their things as the camera moves, and a tap on
+  one tells the model "your label "HDMI"".
+
+### Screens
+
+Point it at a screen it can't run on (a TV's menu, a car's dashboard, a printer's, an oven's or a thermostat's
+panel, someone else's laptop) and it helps as with anything else, through the camera. Both live engines are told how
+(`SCREENS_HELP` in [`src/prompts.js`](../src/prompts.js)): point at the on-screen item itself (a box round a menu item,
+a setting or an icon), its label as it's written there; a step is one move (a menu to open, an item to choose, a key to
+press, and where that key is); its done_when is what the screen shows next ("the Input menu is open"); when the screen
+changes, point at what's on it now; glare or moiré: ask them to tilt the phone. The step check judges what the screen
+shows (the wrong item highlighted is "wrong"), and the close-up pointing pass boxes on-screen text tightly. The
+tracker follows the screen's frame and its surroundings; when a menu changes under a mark, the mark should lose its
+patch, fade and be pointed at again, as a moved thing is. That last part, and how it does with glare and moiré, is
+untested: there's no screen in the test video, so it needs a try on a real TV.
+
+### The first time: a hello
+
+The first time showme's opened (after the three intro cards), a moment after the camera's on and before anything's
+been asked, the model's told it's their first time: it says hi in one short sentence about something it can see and
+labels up to five of the useful things it sees, by their real names (a port, a valve, a breaker), so they know it
+understands what's in front of it. Nothing decorative. Only once, and not if they've already
+started talking. `?hello=1` makes it happen anyway (the scripted demo has one: `?mock=live&hello=1`).
 
 ### Ink on the thing, not on the glass ([`public/lib/surface.js`](../public/lib/surface.js))
 
@@ -452,6 +499,11 @@ ellipse, as if it were drawn there.
   screen; a sweep of air as the buddy flies, panned the way it goes; a tiny tick as it touches down; a soft "ting" for
   "that's it" (below). All made from filtered noise and two sine notes, no files; quiet under showme's voice; off with
   Settings → Sounds; through the same output as the voice, so clips have them.
+- **A little life of its own,** kept small: a hop when it's pleased ("Nice!", a drawing done), landing with its squash; a
+  quick shake for "not quite" and for "I can't see it"; resting, it turns to look at your fingertip when your hand's in
+  view, and leans towards where you point; while you draw with your finger it flies over and trails it, pointing at
+  your fingertip. Not while it's drawing (the pen stays on the stroke), and none of it with reduced motion. Clips show
+  it, through the buddy's own view.
 
 ### Your hands ([`public/hands.js`](../public/hands.js), [`public/lib/handshape.js`](../public/lib/handshape.js))
 
@@ -517,6 +569,7 @@ public/lib/hand.js   Max's hand: pace, loops, boxes, lines, arrows, arcs, ticks,
 public/lib/doodles.js  the 30 doodles, the dashed route, freehand drawings, polygons and ellipses in Max's hand; the colours
 public/lib/svgpath.js  reading a model's SVG path (every command) into strokes, bounded; fitting them into a box
 public/lib/svgart.js  reading the artist's SVG as it's written: each shape the moment it's whole, painted as its groups say
+public/lib/labels.js  "what are all these ports?": where each of many labels goes, worked out for all of them together
 public/lib/art.js    each of the artist's elements as the pen's strokes and fills on the screen, and how long each takes
 public/artist.js     asking the artist (or playing a canned drawing in the demo), each element to the drawing's mark
 public/fingerpad.js  drawing with your finger on the camera view, and tapping what's drawn
@@ -549,6 +602,7 @@ public/lib/          pure code shared with the tests (and norm.js with the Worke
 |---|---|
 | `?code=…` | the access code (kept on the phone, removed from the address bar) |
 | `?mock=live` / `?mock=1` | the scripted live demo / snapshot with a canned answer (no server calls) |
+| `?hello=1` | the first-launch hello (the buddy says hi and doodles on something) whether or not it's the first time |
 | `?mode=snapshot` | start in snapshot mode |
 | `?provider=claude` | snapshot mode asks Claude first |
 | `?debug` | tracker numbers, the last turn's, check's and pointing's timings, and the cost, on screen |
@@ -568,7 +622,7 @@ checklist need the real things.
 npm test
 ```
 
-143 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
+153 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
 your hands as shapes and pointing, outlines from a mask (regions, boundaries round necks, believable or not), the
 hands-free voice detector (a sentence, a click, a cough, a fan, showme's own echo), cleaning model output (marks with a box and a point, notes,
 sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
@@ -579,13 +633,15 @@ audio, `/api/check`, `/api/point` (Gemini's 0–1000 [y, x] and Claude's pixels)
 body; and the artist: its SVG read in pieces of any size (groups, transforms, styles, gradients, what's skipped, a
 background left out, the limits), each element as the pen's strokes and fills on the screen, the call (Opus 5.5, low
 effort, fast mode and its fallback to the usual speed, no thinking where a model can stop, deep thinking harder, a
-refusal, the stream stopped at its limit), Gemini's streamed events, and `/api/draw`.
+refusal, the stream stopped at its limit), Gemini's streamed events, and `/api/draw`; the moving parts (read, and how
+each moves); labels (cleaned, laid out: a row of ports above and below in turn, kept on the clear part of the screen,
+a crowd with no overlap, from both engines); and what the models are told about screens, labels and drawings.
 
 ```bash
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-26 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+28 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
 side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
 frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
 each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
@@ -598,15 +654,23 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **The artist:** "draw a dragon on the wall" (the canned drawing, written quicker than the pen draws): the buddy
   says it's sketching, the drawing comes in stroke by stroke and is coloured in as it goes, with the buddy on the
   pen; the pen keeps up (done a few seconds after the artist); its box all in view as it begins; it moves with the
-  scene; the glow and "Ta-da!" at the end; a clip draws it; tapped, the model's told "your drawing of a red
-  dragon…". A failed drawing: "My pen slipped!" and nothing left behind. Cleared while it's drawing: it stops coming.
+  scene; the glow and "Done" at the end; a clip draws it; tapped, the model's told "your drawing of a red
+  dragon…". It comes alive (its wings, tail, fire and embers move), and the buddy hops. A failed drawing: "My pen
+  slipped!" and nothing left behind. Cleared while it's drawing: it stops coming.
+- **Labels:** "what are all these ports?": five labels written one after another by the pen, none on another, each
+  line on its own port (from the video's truth, which has every port), staying on them; tapped, one is named.
+- **The hello:** the first time (`?hello=1`), the model's told, the buddy says hi and labels three things it sees,
+  nothing decorative;
+  not again.
+- **The buddy:** it shakes its head at "not quite" and hops at "nice", looks where you point, and trails your finger
+  while you draw.
 - **Checks (Claude), with a stand-in hand:** your hand at the port, then away: a look within half a second, with the
   before picture; its unsure "done" gets a second opinion from Sonnet, and the task finishes.
 - **Recorded clips** cut the ink out under your hand, as the screen does.
 - **A check that never gets an answer** (a stalled connection) gives up after 12 s, and the next one goes.
 - **Hands-free:** its own browser, with a fake mic playing a voice-like WAV: a turn each time it plays (with the half
   second before it noticed), the click in it ignored, the button pausing it and closing the mic.
-- **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (nine tools), a frame a second,
+- **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (ten tools), a frame a second,
   mic audio only while the button's held, tool calls and responses, GoAway, a resumed reconnect.
 - **Falling back** to snapshot mode when live fails twice; **snapshot mode** (freeze, marks, steps, back to live).
 - **Claude live:** a typed question, a spoken one streamed to a stand-in realtime speech-to-text socket, one sent as

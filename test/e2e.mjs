@@ -33,7 +33,13 @@ if (!existsSync(videoFile)) {
   console.log("making the fake camera video…");
   await run("node", [`${root}test/make-video.mjs`]);
 }
-const truth = JSON.parse(await readFile(`${root}test/videos/truth.json`, "utf8"));
+let truth = JSON.parse(await readFile(`${root}test/videos/truth.json`, "utf8"));
+if (!truth.truth?.[0]?.ports) {
+  // (an older truth.json, from before it had every port: made again, the same video with more truth)
+  console.log("making the fake camera video's truth again…");
+  await run("node", [`${root}test/make-video.mjs`]);
+  truth = JSON.parse(await readFile(`${root}test/videos/truth.json`, "utf8"));
+}
 
 function run(cmd, args) {
   return new Promise((resolve, reject) => {
@@ -104,6 +110,8 @@ function vision(T) {
       f,
       hdmi: { point: [Math.round(t.hdmi[1] * 1000), Math.round(t.hdmi[0] * 1000)] },
       input: { box: [t.input[1] - hy, t.input[0] - hx, t.input[1] + hy, t.input[0] + hx].map((v) => Math.round(v * 1000)) },
+      // (every port on the laptop's side, for labelling them all)
+      ...Object.fromEntries(Object.entries(t.ports || {}).map(([k, p]) => [k, { point: [Math.round(p[1] * 1000), Math.round(p[0] * 1000)] }])),
     };
   };
   window.__measure = () => {
@@ -294,7 +302,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   report.protocol = conns.map((c) => ({ url: c.url.replace(/access_token=[^&]+/, "access_token=…"), frames: c.frames, audio: c.audio, responses: c.responses, texts: c.texts, handle: c.setup?.sessionResumption?.handle ?? null }));
   const [a, b] = conns;
   check(a && a.url.includes("BidiGenerateContentConstrained?access_token=auth_tokens%2Ffake"), `first connection URL: ${a?.url}`);
-  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 9, "setup missing model or tools");
+  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 10, "setup missing model or tools");
   check(a.frames >= 3 && a.frames <= 6, `expected ~1 frame a second, got ${a.frames} in ~4 s`);
   check(before === 0, `audio was sent before the button was held (${before} chunks)`);
   check(afterTap.length === 0, `a 90 ms tap sent something: ${afterTap}`);
@@ -548,7 +556,8 @@ async function scenario(name, until, ms) {
     await page.waitForTimeout(250);
   }
   const texts = await page.evaluate(() => window.__showme.client?.texts ?? []);
-  return { context, page, seen, last: seen[seen.length - 1], texts };
+  const reactions = await page.evaluate(() => ({ ...(window.__showme.buddy.reactions || {}) }));
+  return { context, page, seen, last: seen[seen.length - 1], texts, reactions };
 }
 
 await test("pointing: a small target gets a close-up second look; Not there points again, with a red X where it isn't", async () => {
@@ -901,6 +910,13 @@ await test("hands: the ink goes under your fingers; your fingertip on the target
   // 3. pointing at the remote while holding the talk button: the ring shows, the frame has it, the model's told
   await page.evaluate(() => (window.__fakeHands = "point"));
   await page.waitForFunction(() => window.__showme.hands.pointing(), null, { timeout: 3000 });
+  // (the buddy, resting, looks where you point)
+  await page.waitForTimeout(300);
+  const attn = await page.evaluate(() => {
+    const b = window.__showme.buddy, a = b.attention;
+    return a ? { lean: a.lean, age: performance.now() - a.t } : null;
+  });
+  check(attn && attn.lean >= 10 && attn.age < 500, `the buddy doesn't look where you point: ${JSON.stringify(attn)}`);
   const tb = await page.locator("#btn-talk").boundingBox();
   await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
   await page.mouse.down();
@@ -1166,12 +1182,17 @@ await test("doodles: the model doodles on things in colour (they stick); you dra
   let at = await page.evaluate(() => window.__measure().hdmi);
   await page.mouse.move(at[0] + R, at[1]);
   await page.mouse.down();
+  const trail = [];
   for (let i = 1; i <= 26; i++) {
     at = await page.evaluate(() => window.__measure().hdmi);
     const a = (i / 24) * Math.PI * 2;
-    await page.mouse.move(at[0] + Math.cos(a) * R, at[1] + Math.sin(a) * R);
+    const [fx, fy] = [at[0] + Math.cos(a) * R, at[1] + Math.sin(a) * R];
+    await page.mouse.move(fx, fy);
+    // (the buddy comes over and trails your finger)
+    if (i > 12) trail.push(await page.evaluate(([x, y]) => ({ following: window.__showme.buddy.following, gap: Math.hypot(window.__showme.buddy.at[0] - x, window.__showme.buddy.at[1] - y) }), [fx, fy]));
   }
   await page.mouse.up();
+  check(trail.some((t) => t.following === "chase") && Math.min(...trail.map((t) => t.gap)) < 60, `the buddy didn't trail your finger: ${JSON.stringify(trail.slice(-3))}`);
   // your loop goes round the port (its middle on it), and stays round it
   const round = () => page.evaluate(() => {
     const m = window.__showme.marks.marks.find((x) => x.spec.finger);
@@ -1279,10 +1300,16 @@ await test("artist: a drawing asked for is drawn by the artist, stroke by stroke
   await page.waitForTimeout(300);
   const end = await page.evaluate(() => {
     const m = window.__showme.marks.marks.find((x) => x.art);
-    return { done: m.g.classList.contains("art-done"), bubble: window.__showme.buddy.bubble?.text || "", last: window.__showme.S.artLast, strokes: m.art.shape.strokes.length, fills: m.art.shape.fills.length };
+    return { done: m.g.classList.contains("art-done"), bubble: window.__showme.buddy.bubble?.text || "", hop: window.__showme.buddy.reactions?.hop || 0, last: window.__showme.S.artLast, strokes: m.art.shape.strokes.length, fills: m.art.shape.fills.length };
   });
-  check(end.done && end.bubble === "Ta-da!" && end.last?.n >= 50 && end.strokes > 60 && end.fills > 25, `the finish: ${JSON.stringify(end)}`);
+  check(end.done && end.bubble === "Done" && end.hop >= 1 && end.last?.n >= 50 && end.strokes > 60 && end.fills > 25, `the finish: ${JSON.stringify(end)}`);
   await shot(page, "artist-done");
+  // it comes alive: the parts the artist marked move (the wings and the tail sway, the fire flickers, the embers bob)
+  const pose = () => page.evaluate(() => window.__showme.marks.marks.find((x) => x.art).art.wraps.map((w) => w.node.getAttribute("transform") || ""));
+  const p1 = await pose();
+  await page.waitForTimeout(450);
+  const p2 = await pose();
+  check(p1.length >= 4 && p1.every((t, i) => t && t !== p2[i]), `the drawing didn't come alive: ${JSON.stringify({ p1, p2 })}`);
   // a clip draws it too: its fills and strokes, in its own colours (lib/markshape.js drawShape)
   const clip = await page.evaluate(async () => {
     const { drawShape } = await import("/lib/markshape.js");
@@ -1291,7 +1318,8 @@ await test("artist: a drawing asked for is drawn by the artist, stroke by stroke
     c.width = 500;
     c.height = 400;
     const ctx = c.getContext("2d");
-    drawShape(ctx, m.shape, 250, 200, { t: Infinity });
+    // (as it is a moment after it's done, its parts moving)
+    drawShape(ctx, m.shape, 250, 200, { t: m.total + 1500 });
     const d = ctx.getImageData(0, 0, c.width, c.height).data;
     let red = 0, gold = 0;
     for (let i = 0; i < d.length; i += 4) {
@@ -1336,6 +1364,95 @@ await test("artist: a drawing asked for is drawn by the artist, stroke by stroke
   });
   check(cut.marks === 0 && cut.busy === 0 && cut.penFree, `a cleared drawing kept coming: ${JSON.stringify(cut)}`);
   await c.context.close();
+});
+
+await test("labels: 'what are all these ports?' names every one at once, written one after another, none on another, each line to its own port, and they stay on them", async () => {
+  const { context, page } = await phone();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-labels.json`);
+  await page.click("#btn-start");
+  await page.waitForFunction(() => window.__showme.marks.marks.filter((m) => m.spec.tag).length === 5, null, { timeout: 8000 });
+  // written one after another, by the pen
+  const seen = [];
+  for (let i = 0; i < 160; i++) {
+    const st = await page.evaluate(() => {
+      const L = window.__showme.marks;
+      const tags = L.marks.filter((m) => m.spec.tag);
+      return { drawn: tags.filter((m) => m.drawn).length, writing: L.pen?.writing ? L.pen.mark.label : "", all: tags.every((m) => m.drawn) };
+    });
+    seen.push(st);
+    if (st.all) break;
+    await page.waitForTimeout(70);
+  }
+  const written = [...new Set(seen.map((x) => x.writing).filter(Boolean))];
+  check(written.length >= 4, `the labels weren't written one by one by the pen: ${written.join(", ")}`);
+  check(seen.some((x) => x.drawn > 0 && x.drawn < 5), "the labels all appeared at once");
+  check(seen[seen.length - 1].all, "the labels weren't all written");
+  await page.waitForTimeout(250);
+  const look = await page.evaluate(() => {
+    const T = window.__truth, v = document.getElementById("video");
+    const f = window.__decodeFrame(v, v.videoWidth, v.videoHeight);
+    const r = document.getElementById("overlay").getBoundingClientRect();
+    const scale = Math.max(r.width / v.videoWidth, r.height / v.videoHeight);
+    const offX = (r.width - v.videoWidth * scale) / 2, offY = (r.height - v.videoHeight * scale) / 2;
+    const at = ([u, w]) => [u * v.videoWidth * scale + offX, w * v.videoHeight * scale + offY];
+    const port = { "USB 3": "usb_blue", HDMI: "hdmi", "USB-C": "usb_c", Headphones: "jack" };
+    return {
+      W: innerWidth,
+      tags: window.__showme.marks.marks.filter((m) => m.spec.tag).map((m) => {
+        const p = m.pill.getBoundingClientRect();
+        const truth = port[m.label] ? at(T.truth[f].ports[port[m.label]]) : at(T.truth[f].input);
+        return { text: m.label, state: m.state, pill: { x0: p.left, y0: p.top, x1: p.right, y1: p.bottom }, dot: m.dot?.classList.contains("on"), ink: !!m.bodyPaths[0]?.ink.getAttribute("d"), off: Math.hypot(m.shown[0] - truth[0], m.shown[1] - truth[1]) };
+      }),
+    };
+  });
+  const tags = look.tags.filter((t) => t.state !== "off");
+  check(tags.length >= 4, `too few labels in view: ${JSON.stringify(look.tags.map((t) => [t.text, t.state]))}`);
+  for (const t of tags) {
+    check(t.dot && t.ink, `label "${t.text}" has no line or dot`);
+    check(t.off < 30, `label "${t.text}" isn't on its thing: ${t.off.toFixed(1)} px off`);
+    check(t.pill.x0 >= -1 && t.pill.x1 <= look.W + 1, `label "${t.text}" is off the screen`);
+  }
+  for (let a = 0; a < tags.length; a++) for (let b = a + 1; b < tags.length; b++) {
+    const A = tags[a].pill, B = tags[b].pill;
+    const ov = Math.max(0, Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0)) * Math.max(0, Math.min(A.y1, B.y1) - Math.max(A.y0, B.y0));
+    check(ov < 6, `labels "${tags[a].text}" and "${tags[b].text}" overlap: ${ov.toFixed(0)} px²`);
+  }
+  await shot(page, "labels");
+  // tapped, it's named
+  const hdmi = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.spec.tag && x.label === "HDMI");
+    const r = m.pill.getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  });
+  await page.mouse.click(hdmi[0], hdmi[1]);
+  await page.waitForFunction(() => window.__showme.client.texts.some((t) => t.startsWith("[phone] tapped")), null, { timeout: 3000 });
+  const tapped = await page.evaluate(() => window.__showme.client.texts.find((t) => t.startsWith("[phone] tapped")));
+  check(/your label "HDMI"/.test(tapped), `the model wasn't told what was tapped: ${tapped}`);
+  check(!errors.length, `page errors: ${errors.join("; ")}`);
+  await context.close();
+});
+
+await test("hello: the first time, before you've asked anything, the buddy says hi and names a few things it sees (nothing decorative); only once", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-hello.json&hello=1`);
+  await page.click("#btn-start");
+  await page.waitForFunction(() => window.__showme.client?.texts?.some((t) => t.startsWith("[phone] hello")), null, { timeout: 6000 });
+  await page.waitForFunction(() => window.__showme.marks.marks.filter((m) => m.spec.tag && m.drawn).length === 3, null, { timeout: 8000 });
+  const note = await page.evaluate(() => window.__showme.client.texts.find((t) => t.startsWith("[phone] hello")));
+  check(/first time/.test(note) && /label up to five/.test(note) && /no doodles, nothing decorative/.test(note), `the hello note: ${note}`);
+  check(await page.evaluate(() => !window.__showme.marks.marks.some((m) => m.kind === "sketch")), "the hello drew something decorative");
+  await page.waitForFunction(() => /I can see your laptop's ports/i.test(document.getElementById("cap-model")?.textContent || ""), null, { timeout: 5000 });
+  await shot(page, "hello");
+  const count = await page.evaluate(() => window.__showme.client.texts.filter((t) => t.startsWith("[phone] hello")).length);
+  check(count === 1, `it said hello ${count} times`);
+  // (not again: no intro, no ?hello=1)
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-hello.json`);
+  await page.click("#btn-start");
+  await page.waitForTimeout(2200);
+  check(await page.evaluate(() => !window.__showme.client?.texts?.some((t) => t.startsWith("[phone] hello"))), "it said hello again");
+  await context.close();
 });
 
 await test("first launch: three cards (point it, hold to talk, it checks your work), why the browser asks, then the camera", async () => {
@@ -1486,7 +1603,9 @@ await test("checks: 'done' waits for a second unsure done, then moves on and rec
 });
 
 await test("checks: 'wrong' says what's off, turns the card orange, points again; fixing it moves on; the recap counts the fix", async () => {
-  const { context, page, seen, last, texts } = await scenario("wrong", (x) => x.count === "All done", 22000);
+  const { context, page, seen, last, texts, reactions } = await scenario("wrong", (x) => x.count === "All done", 22000);
+  // (the buddy: a quick shake at "not quite", a hop at each "nice")
+  check(reactions.shrug >= 1 && reactions.hop >= 1, `the buddy didn't react: ${JSON.stringify(reactions)}`);
   const w = seen.find((x) => x.wrong);
   check(w, "the card never turned orange");
   check(w.note.includes("HDMI is the wider one"), `what's off isn't on the card: ${w.note}`);

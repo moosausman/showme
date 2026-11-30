@@ -1,0 +1,53 @@
+{
+  "name": "hello",
+  "events": [],
+  "replies": {
+    "hello": [
+      {
+        "at": 300,
+        "type": "model-text",
+        "text": "Hi! I can see your laptop's ports and a TV remote."
+      },
+      {
+        "at": 400,
+        "type": "tool",
+        "name": "label",
+        "seenAgo": 300,
+        "args": {
+          "labels": [
+            {
+              "text": "HDMI",
+              "at": {
+                "truth": "hdmi",
+                "or": [
+                  550,
+                  420
+                ]
+              }
+            },
+            {
+              "text": "USB-C",
+              "at": {
+                "truth": "usb_c",
+                "or": [
+                  550,
+                  655
+                ]
+              }
+            },
+            {
+              "text": "Input",
+              "at": {
+                "truth": "input",
+                "or": [
+                  330,
+                  650
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

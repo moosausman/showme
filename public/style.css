@@ -88,11 +88,14 @@ button { cursor: pointer; }
 .mark.art-done .body { animation: art-done 1200ms ease-out both; }
 @keyframes art-done {
   0% { filter: none; }
-  30% { filter: drop-shadow(0 0 10px rgba(255, 228, 246, 0.8)) brightness(1.14); }
+  30% { filter: drop-shadow(0 0 6px rgba(255, 240, 250, 0.45)) brightness(1.06); }
   100% { filter: none; }
 }
 .mark .dot { fill: var(--c); stroke: rgba(0, 0, 0, 0.55); stroke-width: 1.5; opacity: 0; transform-box: fill-box; transform-origin: center; }
 .mark .dot.on { opacity: 1; animation: pop 300ms both; }
+.mark .tagdot circle { fill: none; }
+.mark .tagdot .h { stroke: rgba(0, 0, 0, 0.55); stroke-width: 3.6; }
+.mark .tagdot .i { stroke: var(--c); stroke-width: 1.8; }
 .mark .ring { fill: none; stroke: var(--c); stroke-width: 2; opacity: 0; transform-box: fill-box; transform-origin: center; animation: ring 1.8s 300ms ease-out infinite; }
 .mark:not(.drawn) .ring { display: none; }
 .mark[data-action="press"] .ring { display: none; } /* (the press glyph pulses instead) */
@@ -154,6 +157,8 @@ button { cursor: pointer; }
   font-size: .82em; line-height: 1; vertical-align: .08em; background: rgba(0, 0, 0, .3); box-shadow: 0 0 3px rgba(0, 0, 0, .8);
 }
 .pill.hand.note { max-width: min(200px, 56vw); white-space: normal; font-size: 24px; line-height: 1.05; text-align: center; }
+/* one of several labels put up at once ("what are all these ports?"): a little smaller, so they all fit */
+.pill.hand.note.tag { max-width: min(132px, 38vw); font-size: 20px; line-height: 1; }
 .pill.hand.finding::after { content: ""; }
 .buddy.drawing .buddy-tri { filter: drop-shadow(0 0 5px var(--buddy-glow)); }
 .pill .num {

@@ -62,7 +62,8 @@ It's a web app, so it opens from a link with no App Store.
       <img src="docs/screenshots/artist-dragon.png" alt="A full-colour dragon breathing fire, drawn onto the scene by the pointer">
       <h3>Draws anything you ask</h3>
       "Draw a dragon on the wall." An AI artist draws a finished, full-colour illustration of anything you ask for.
-      The pointer draws it in stroke by stroke as it's written and colours each shape in. It stays on the wall.
+      The pointer draws it in stroke by stroke and colours each shape in. Then it comes alive: wings sway, fire
+      flickers. It stays on the wall.
     </td>
     <td width="33%" valign="top">
       <img src="docs/screenshots/check-wrong.png" alt="The step card turns coral: Not quite, that's the USB-C port">
@@ -91,12 +92,35 @@ It's a web app, so it opens from a link with no App Store.
       clicks and coughs, and lets you talk over it.
     </td>
   </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/labels.png" alt="Every port on a laptop named at once in handwriting, each with a thin line to it">
+      <h3>Labels everything</h3>
+      "What are all these ports?" Every one gets named at once, in handwriting, one after another. The labels are laid
+      out together so none sits on another, and each has a line to its own port.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/hello.png" alt="The ports and a remote's button named in handwriting: Hi! I can see your laptop's ports and a TV remote.">
+      <h3>Says hi first</h3>
+      The first time you open it, before you've asked anything, the pointer says hi and names a few of the things it
+      can see, so you know it understands what's in front of you.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/ar-pinned.png" alt="AR mode: a mark pinned on a red button">
+      <h3>Real 3D on Android</h3>
+      With WebXR, marks are pinned on real surfaces in 3D, so they stay put as you walk around.
+    </td>
+  </tr>
 </table>
 
 **And also:**
 
 - **Speaks first, fast.** Its spoken answer starts streaming while the AI is still working out the steps.
-- **Real 3D on Android.** With WebXR, marks are pinned on real surfaces in 3D, so they stay put as you walk around.
+- **Screens too.** Point it at a TV's menu, a car's dashboard, a printer's panel or someone else's laptop, and it
+  points at the menu items through the camera, one step per screen, and checks the screen changed. Clicky for every
+  screen Clicky can't run on.
+- **A pointer with a life.** It hops when you get it right, shakes its head at "not quite", looks at your fingertip,
+  and trails your finger when you draw.
 - **Two AI engines.** Claude by default, with a model for each job. Gemini Live is optional and gives instant
   two-way voice.
 - **Snapshot mode.** One photo and one answer, as a fallback.
@@ -122,7 +146,7 @@ Then open one of these:
 |---|---|
 | <http://127.0.0.1:8787/?mock=live> | A scripted live session on your own camera |
 | <http://127.0.0.1:8787/?mock=live&demo=1> | The HDMI demo: a wrong port caught, then the right one, then "All done" |
-| <http://127.0.0.1:8787/?mock=live&script=mock/doodle-script.json> | The AI doodles on things. Draw with your finger, or tap a drawing to ask about it |
+| <http://127.0.0.1:8787/?mock=live&script=mock/doodle-script.json> | Asked to, the AI doodles on things. Draw with your finger, or tap a drawing to ask about it |
 | <http://127.0.0.1:8787/?mock=live&script=mock/art-script.json> | "Draw a dragon on the wall": the artist's drawing, drawn in stroke by stroke (a canned one: with keys, it draws whatever you ask) |
 | <http://127.0.0.1:8787/?mock=1> | Snapshot mode with a canned answer |
 
@@ -236,7 +260,7 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (143 unit tests); Playwright with Chromium's fake camera and mic (26 end-to-end tests) |
+| **Tests** | `node:test` (153 unit tests); Playwright with Chromium's fake camera and mic (28 end-to-end tests) |
 
 ## Testing
 

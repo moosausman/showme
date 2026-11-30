@@ -135,7 +135,8 @@ export class Recorder {
         const inkAt = (which) => m.phases?.find((p) => p.type === "ink" && p.which === which)?.t0 ?? 0;
         // (through the surface's turn and tilt, and a sketch's growth: marks.js m.M)
         const M = m.M || null;
-        drawShape(ctx, { ...m.shape, action: null }, m.shown[0] * k, m.shown[1] * k, { k, M, t: m.drawn ? Infinity : t - inkAt("body"), alpha, color });
+        // (the artist's drawing goes on moving once it's drawn: its time, not "all of it")
+        drawShape(ctx, { ...m.shape, action: null }, m.shown[0] * k, m.shown[1] * k, { k, M, t: m.drawn && !m.art ? Infinity : t - inkAt("body"), alpha, color });
         if (m.shape.action?.strokes.length) drawShape(ctx, m.shape.action, m.shown[0] * k, m.shown[1] * k, { k, M: m.xf || null, t: m.drawn ? Infinity : t - inkAt("act"), alpha, color });
         if (m.pill) {
           const shown = m.glyphs ? m.glyphs.filter((g) => g.style.opacity !== "0").length : Infinity;

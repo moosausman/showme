@@ -28,6 +28,8 @@ export const LIMITS = {
   sketch: 8, // shapes in one sketch (a few doodles round something, say)
   sketchPoints: 10, // points in one shape (a route along a cable)
   subject: 240, // what the artist's to draw (a drawing with a subject: public/artist.js)
+  labels: 12, // "what are all these ports?": labels at once (lib/labels.js)
+  tag: 28, // one of them: a name
 };
 export const KINDS = ["arrow", "circle", "box"];
 
@@ -140,6 +142,23 @@ export function normNote(n, conv = "gemini", size = null) {
   if (!at || !text) return null;
   // (with no arrow: the words right at the spot, a label on the thing)
   return { kind: "note", x: at[0], y: at[1], text, ...(n.arrow === false ? { plain: true } : {}) };
+}
+
+/** Labels for several things at once ("what are all these ports?"): [{x, y (the thing, 0–1), text (its name)}], up
+ *  to 12, each a name of a few words; one that says the same as another at the same spot is left out */
+export function normLabels(list, conv = "gemini", size = null) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const l of list) {
+    if (!l || typeof l !== "object") continue;
+    const at = readPoint(l.at ?? l.point, conv, size);
+    const text = cleanText(typeof l.text === "string" ? l.text : typeof l.label === "string" ? l.label : "", LIMITS.tag);
+    if (!at || !text) continue;
+    if (out.some((o) => (o.text.toLowerCase() === text.toLowerCase() && Math.hypot(o.x - at[0], o.y - at[1]) < 0.05) || Math.hypot(o.x - at[0], o.y - at[1]) < 0.004)) continue;
+    out.push({ x: at[0], y: at[1], text });
+    if (out.length >= LIMITS.labels) break;
+  }
+  return out;
 }
 
 export const SKETCH_KINDS = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight", "doodle", "route", "drawing", "polygon", "ellipse"];

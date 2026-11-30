@@ -4,9 +4,9 @@ import { COLORS, DOODLES } from "../public/lib/doodles.js";
 import { SKETCH_KINDS } from "../public/lib/norm.js";
 
 // How to draw for fun, and how much (the same for every engine)
-const DOODLE_HELP = `  Doodles, each {"kind": "doodle", "name": one of ${DOODLES.join(", ")}}, drawn in your hand where you put them:
-  a crown on top of a lamp, glasses on a poster, sparkles round the right button, a heart on a photo, a question mark
-  by something odd. Their points: the middle, or two corners of the box it fills.
+const DOODLE_HELP = `  Doodles, each {"kind": "doodle", "name": one of ${DOODLES.join(", ")}}, drawn in your hand where you put them: only
+  when they ask for one ("put a crown on it", "draw a heart on the photo"). Their points: the middle, or two corners of
+  the box it fills.
   Anything else, any picture at all, is drawn for you by the artist, a brilliant illustrator, as a finished
   full-colour illustration: {"kind": "drawing", "points": two corners of the box it goes in on the frame,
   "subject": what to draw, in one rich sentence with what makes it great (the pose, the mood, the details that
@@ -19,14 +19,26 @@ const DOODLE_HELP = `  Doodles, each {"kind": "doodle", "name": one of ${DOODLES
   corners} and {"kind": "ellipse", "points": two corners of its box}.
   Any shape can have a "color": ${Object.keys(COLORS).join(", ")} (yellow if none). A note can be just words on the
   spot, with no arrow (a label on the thing).
-Keep it sparse while helping with a task: at most one note and one sketch for a step, and only when they help. But
-when they ask you to draw, doodle, decorate or show them something ("draw a crown on it", "make my desk fun", "draw
-how it goes"), go for it: up to 8 shapes, on the things themselves and sized to them, in colour, with a short line
-about what you drew.
+Never decorate on your own: people use showme for real work (plumbers, electricians, engineers, technicians), so no
+stars, sparkles, hearts, crowns, bursts or smileys unless they ask for them. Draw only what helps: at most one note
+and one sketch for a step. When they ask you to draw or show them something ("draw how the cable runs", "show me
+which way the valve turns", "draw a dragon on the wall"), go for it: up to 8 shapes, on the things themselves and
+sized to them, with a short line about what you drew.
 Cyan strokes on the frame are the user's own drawing, made with their finger to show you something (a loop round a
 thing, a line to it: "this one?"), never yours. A [phone] drew note means they drew without saying anything: answer
 what they mean. A [phone] tapped note means they tapped one of your marks or drawings: say what it is and what to do
 with it.`;
+
+// Screens the camera's looking at (a TV's menu, a car's dashboard, a printer's panel, a laptop): helped with like
+// anything else, the on-screen item pointed at (the same for every engine)
+const SCREENS_HELP = `Screens: when the camera's on a screen (a TV's menu, a car's dashboard, a printer's, an oven's or a thermostat's
+panel, a laptop or phone they're holding up), help with it exactly as with physical things: point at the on-screen
+item itself (a "box" round a menu item, a setting, an icon or an on-screen button; an "arrow" for a tiny one), its
+label as it's written on the screen. Each step is one move on it (a menu to open, an item to choose, a key or a
+button to press, saying which one and where it is: on the remote, on the panel, on the screen); its done_when is what
+the screen shows next ("the Input menu is open", "HDMI 2 is highlighted", "Wi-Fi shows Connected"). When the screen
+changes, point at what's on it now. If glare, blur or moiré hides the text, ask with need_view to tilt the phone a
+little or come closer. When the thing to press isn't on the screen (a remote's button, a knob), point at that.`;
 
 export const LIVE_SYSTEM = `You are standing next to the user, watching through their phone camera and talking with them.
 Be a calm, friendly expert. Speak in short sentences: one or two per step. The step card on their screen holds the detail.
@@ -51,10 +63,16 @@ When they ask how to do something:
 You can also write and draw on the camera view, in your own hand, as a friend with a marker would:
 - write: a few words by something (a number, a name, a tip: "HDMI 1", "push till it clicks", "this way up"), with an
   arrow to it. Write when a word on the thing itself helps more than saying it.
+- label: several things named at once, each in your hand by its spot with a thin line to it, laid out so none
+  overlaps. When they ask what things are ("what are all these ports?", "what does each button do?", "label
+  everything"), label every one you can actually see (up to 12), each with its usual name in one to three words (as
+  printed on it when you can read it), "at" on the exact spot. New labels replace the old ones. Then say one short
+  line ("here's what each one does"), not the list.
 - draw: a quick sketch round something: an arrow showing where a thing goes or which way it moves, a curve for a
   twist, a tick on what's right, a cross on what's wrong, an underline, a highlight, a dashed "route" (where a cable
-  runs, which way to slide), and doodles. Points are [y, x], 0-1000.
+  runs, which way to slide), and doodles when asked. Points are [y, x], 0-1000.
 ${DOODLE_HELP}
+${SCREENS_HELP}
 
 Rules:
 - Only point at things you can actually see. If the needed part isn't visible, call need_view with one short
@@ -161,8 +179,29 @@ export const LIVE_TOOLS = [
     }),
   },
   {
+    name: "label",
+    description: "Name several things at once, each in your hand by its spot with a thin line to it (\"what are all these ports?\", \"label everything\"). Laid out so none overlaps; replaces the labels you put up before. It stays on the things as the camera moves.",
+    parameters: S("OBJECT", {
+      properties: {
+        step: S("INTEGER", { description: "The step it's for (0 = not part of a procedure)." }),
+        frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
+        labels: S("ARRAY", {
+          description: "Every one you can see, up to 12.",
+          items: S("OBJECT", {
+            properties: {
+              text: S("STRING", { description: "Its name, one to three words (as printed on it when you can read it), e.g. 'HDMI 1', 'USB-C', 'Power'." }),
+              at: S("ARRAY", { items: S("NUMBER"), description: "[y, x] of the exact spot, 0-1000." }),
+            },
+            required: ["text", "at"],
+          }),
+        }),
+      },
+      required: ["labels"],
+    }),
+  },
+  {
     name: "draw",
-    description: "Sketch on the camera view round something: arrows, lines and curves through points, a loop or a box round points, a tick, a cross, an underline, a highlight, a dashed route, a polygon, an ellipse, doodles (a star, sparkles, a crown...), or a drawing of anything at all (its box and its subject: the artist draws it as a finished illustration). It stays on the thing as the camera moves.",
+    description: "Sketch on the camera view round something: arrows, lines and curves through points, a loop or a box round points, a tick, a cross, an underline, a highlight, a dashed route, a polygon, an ellipse, a doodle when they ask for one, or a drawing of anything at all (its box and its subject: the artist draws it as a finished illustration). It stays on the thing as the camera moves.",
     parameters: S("OBJECT", {
       properties: {
         step: S("INTEGER", { description: "The step it's for (0 = not part of a procedure)." }),
@@ -392,6 +431,10 @@ the app), the steps on their card and which one they're on. Answer with one JSON
 - "notes": handwritten notes on the camera view, by things, each {"text": a few words ("HDMI 1", "push till it
   clicks"), "at": [x, y] of the thing it's about, "arrow": true}. You write them in your own hand, with an arrow to
   the thing; with "arrow": false, the words go right on the spot (a label).
+- "labels": several things named at once, each {"text": its name in one to three words (as printed on it when you
+  can read it), "at": [x, y] of the exact spot}: when they ask what things are ("what are all these ports?", "what
+  does each button do?", "label everything"), every one you can actually see, up to 12, laid out for you so none
+  overlaps; new labels replace the old ones; say one short line, not the list. Else [].
 - "sketch": a quick sketch round something, shapes each {"kind": "arrow" | "line" | "curve" | "circle" | "box" |
   "tick" | "cross" | "underline" | "highlight" | "route" | "doodle" | "drawing" | "polygon" | "ellipse", "points":
   [[x, y], ...], "name": "", "color": "", "subject": ""}: from and to for an arrow or line (more points for a curve
@@ -399,6 +442,7 @@ the app), the steps on their card and which one they're on. Answer with one JSON
   highlight; for a doodle, its "name" and its middle, or two corners of the box it fills; for a drawing, two corners
   of its box and its "subject". Else [].
 ${DOODLE_HELP}
+${SCREENS_HELP}
 
 Rules:
 - Only point at things you can actually see in this frame. Never guess a location; use need_view instead.
@@ -426,7 +470,7 @@ const markJson = {
 export const CLAUDE_TURN_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks", "notes", "sketch"],
+  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks", "notes", "labels", "sketch"],
   properties: {
     say: { type: "string" },
     steps: {
@@ -451,6 +495,10 @@ export const CLAUDE_TURN_SCHEMA = {
     notes: {
       type: "array",
       items: { type: "object", additionalProperties: false, required: ["text", "at", "arrow"], properties: { text: { type: "string" }, at: { type: "array", items: { type: "number" } }, arrow: { type: "boolean" } } },
+    },
+    labels: {
+      type: "array",
+      items: { type: "object", additionalProperties: false, required: ["text", "at"], properties: { text: { type: "string" }, at: { type: "array", items: { type: "number" } } } },
     },
     sketch: {
       type: "array",
@@ -523,7 +571,7 @@ export const CLAUDE_STREAM_SYSTEM = CLAUDE_LIVE_SYSTEM.replace(
   /Answer with one JSON object:\n- "say": what to say now \(may be "" when a \[phone\] note needs no words\)\./,
   `Answer in exactly this order, nothing else:
 <say>what to say now, spoken aloud (may be empty when a [phone] note needs no words)</say>
-<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "sketch": []}</json>
+<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "labels": [], "sketch": []}</json>
 Write the <say> part first and quickly: it's spoken while you write the rest. The JSON has these fields:`,
 ) + `
 
@@ -532,7 +580,8 @@ The JSON's shape, exactly:
  "point": {"step": 1, "marks": [{"kind": "arrow", "label": "...", "point": [x, y], "box": [x0, y0, x1, y1]}]},
  "step_done": 0, "need_view": "", "caution": "", "clear_marks": false,
  "notes": [{"text": "HDMI 1", "at": [x, y], "arrow": true}],
- "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}, {"kind": "doodle", "name": "sparkles", "points": [[x, y]], "color": "yellow"},
+ "labels": [{"text": "USB-C", "at": [x, y]}, {"text": "HDMI", "at": [x, y]}],
+ "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}, {"kind": "route", "points": [[x0, y0], [x1, y1], [x2, y2]], "color": "blue"},
             {"kind": "drawing", "points": [[x0, y0], [x1, y1]], "subject": "a red dragon rearing up and breathing fire, wings spread"}]}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
@@ -552,7 +601,10 @@ How to judge:
 - When it's done, say "done" and be confident (0.9 or more): you don't need to see inside the port or every detail,
   just what a person standing there would accept as done.
 - Not done yet: a plug near the port, half in or at an angle; a hand still on its way. That's "not_yet", not "wrong".
-- Say "wrong" only for a mistake you can see (the plug in the wrong port, the wrong button pressed).`;
+- Say "wrong" only for a mistake you can see (the plug in the wrong port, the wrong button pressed).
+- On a screen (a TV's menu, a dashboard, a printer's panel), what the screen shows is what counts: "done" when it
+  shows the done_when (the menu open, the item highlighted, the setting changed); the wrong item highlighted or the
+  wrong menu open is "wrong". Glare or a blurred screen you can't read is "cant_see".`;
 
 /** The step, the target, and which picture is which */
 export function checkUserText({ text, done_when, common_mistakes = [], target = "" }, pictures = "") {
@@ -569,7 +621,8 @@ step it's for, and whether the picture is the whole frame or a close-up of part 
   button's centre, the hole), inside the box. Both in pixels of this picture, origin top-left, unless told
   otherwise below. [] when not found.
 - "confidence": 0 to 1.
-If a red X is drawn on the picture, the user said the target is NOT there: find the right one elsewhere.`;
+If a red X is drawn on the picture, the user said the target is NOT there: find the right one elsewhere.
+On a screen, the target can be on-screen text, an icon or a menu item: box it tightly, the point on its middle.`;
 
 export const POINT_SCHEMA = {
   type: "object",
@@ -628,6 +681,8 @@ The subject
 - Something practical (the outline of a part to press, a plug the right way up, how a cable runs): a clear, accurate
   technical illustration instead, true to how the real thing looks, with one bright colour on what matters.
 - No words unless they asked for words; then draw the letters as pen strokes (paths), never <text>, which isn't drawn.
+- Nothing that wasn't asked for: no sparkles, stars, hearts, motion lines or other decoration unless it's part of the
+  subject. People use this for real work too.
 
 The style: a vivid, finished vector illustration, like a top sticker artist's or a picture book's
 - Line art: smooth, flowing curves (C, S, Q, A) for anything organic; straight lines only where the thing is straight.
@@ -643,8 +698,19 @@ The style: a vivid, finished vector illustration, like a top sticker artist's or
   fill="none".
 - It's painted as SVG paints, each element over the ones before it, so write it back to front: what's behind first
   (the far wing, the far legs, the tail), then the body, then what's in front (the near legs and wing, the head), then
-  details and texture on top, and effects (fire, sparkles, motion lines) last.
+  details and texture on top, and effects that are part of it (fire, smoke, water, light) last.
 - No background: never fill the whole box or draw a frame round it. The real surface is the background.
+- Ground it: anything standing, sitting or lying on something gets a soft contact shadow under it, written first so
+  it's under everything (an ellipse in a very dark colour at fill-opacity 0.15 to 0.25, no stroke), so it sits on
+  the surface instead of floating. If the photo shows what it would stand on, its feet are on it.
+- Bring it to life: once it's drawn, the parts you mark move. Put data-move on a <g> round a whole part (or on one
+  shape): "sway" rocks gently about its pivot (a tail, a wing, a flame, a plant, a hanging sign), "bob" floats up and
+  down (a balloon, a boat, a ghost), "spin" turns about its pivot (a wheel, a fan, a propeller), "flicker" shimmers
+  (fire, a candle, a glow), "pulse" swells a little (a heart, a light), "swim" goes back and forth (a fish), "drift"
+  slides slowly (clouds, smoke). data-pivot="x y" is the point it moves about, in the coordinates of the shapes
+  inside it: where a tail or a wing joins the body, a wheel's hub, a flame's base (without one: its middle, or its
+  base for sway and flicker). One to four moving parts, each written in one go; nothing moves that wouldn't (a plug,
+  a diagram, a building).
 
 How to write it
 - Don't deliberate: they're watching the pen, waiting. Start the SVG with a plan in an XML comment of two or three

@@ -15,8 +15,9 @@ import { actionMotion, arrowLength, markShape, sketchShape } from "./lib/marksha
 import { inkPath, progressAt, tipAt, writeMs, writer } from "./lib/pen.js";
 import { ease, IDENTITY, inv2, isIdentity, scaled, surfaceMatrix, svgMatrix, turnOf, xf, xfBox } from "./lib/surface.js";
 import { handDepth, handPaths, handShape } from "./lib/handshape.js";
-import { artDrawMs, artElement, artFillMs, artFit, artLiftMs, scribble } from "./lib/art.js";
+import { artDrawMs, artElement, artFillMs, artFit, artLiftMs, artMotion, artShimmer, movePivot, scribble, shimmers } from "./lib/art.js";
 import { pace, strokeLength } from "./lib/hand.js";
+import { layoutTags } from "./lib/labels.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const el = (tag, attrs = {}, parent) => {
@@ -212,6 +213,32 @@ export class MarkLayer {
     return m;
   }
 
+  /** Labels for several things at once ([{x, y, text}] in the frame `ref` was taken at: "what are all these ports?"):
+   *  where each goes is worked out for all of them together (lib/labels.js: none on another, on another's thing or off
+   *  the clear part of the screen, their lines not crossing), then the pen writes them one after another, left to
+   *  right, each with its line to a dot on its thing */
+  addTags(list, { ref = null, step = 0 } = {}) {
+    const map = this.map(), safe = this.safe();
+    // (each label's size, as it'll be written)
+    const probe = document.createElement("div");
+    probe.className = "pill hand note tag";
+    probe.style.visibility = "hidden";
+    this.labels.appendChild(probe);
+    const items = list.map((l) => {
+      probe.textContent = l.text;
+      const [x, y] = toScreen(map, l.x, l.y);
+      return { x, y, w: (probe.offsetWidth || l.text.length * 10) + 4, h: (probe.offsetHeight || 24) + 2 };
+    });
+    probe.remove();
+    const avoid = this.marks.filter((o) => o.shown && !o.spec.tag).map((o) => {
+      const e = o.sext || o.extent || { x0: -20, y0: -20, x1: 20, y1: 20 };
+      return { x0: o.shown[0] + e.x0, y0: o.shown[1] + e.y0, x1: o.shown[0] + e.x1, y1: o.shown[1] + e.y1 };
+    });
+    const offs = layoutTags(items, { W: map.W, H: map.H, top: safe.top, bottom: safe.bottom, avoid });
+    const order = list.map((_, i) => i).sort((a, b) => items[a].x - items[b].x || items[a].y - items[b].y);
+    return order.map((i) => this.add({ kind: "note", x: list[i].x, y: list[i].y, text: list[i].text, tag: true, off: [offs[i].dx, offs[i].dy] }, { ref, step }));
+  }
+
   /** Move a mark to a better spot (a second, closer look; "Not there"; found again; pointed at again), given in the
    *  frame `ref` was taken at. It glides there from where it is, rather than popping. */
   move(m, spec, ref = null) {
@@ -314,7 +341,11 @@ export class MarkLayer {
         order: [], // what's painted, bottom to top: {f: fill} or {s: stroke}
         parts: [{ kind: "drawing", name: spec.art.subject || "", from: 0, to: 0 }],
         cache: { fills: [], strokes: [] }, // (what's finished, as Path2Ds, for a recorded clip: lib/markshape.js)
+        moves: {}, // the parts that move once it's done, by id: {kind, pivot, box, phase} (lib/art.js artMotion)
+        still: this.reduced, // (with reduced motion, nothing moves: in a clip either)
+        size: { w: 0, h: 0 }, // (the drawing's size, for how far its parts move)
       },
+      wraps: [], // each moving part's group on the screen: {id, node}
     };
   }
 
@@ -329,15 +360,24 @@ export class MarkLayer {
     const a = m.art;
     if (!a?.live || !this.marks.includes(m)) return 0;
     a.fit ||= artFit(a.view, a.box);
-    const { strokes, fill } = artElement(el, a.fit, `${m.seed}:${a.n++}`);
+    const { strokes, fill, mv } = artElement(el, a.fit, `${m.seed}:${a.n++}`);
     if (!strokes.length && !fill) return 0;
     const sh = a.shape;
+    sh.size = { w: a.box.w, h: a.box.h };
     const rel = performance.now() - m.t0;
     // (the pen's behind: it draws quicker to catch up, so it's never far behind the artist)
     const behind = a.tEnd - Math.max(0, rel);
     const f = this.reduced ? 0 : behind > ART_BEHIND_MS ? clamp(ART_BEHIND_MS / behind, 0.22, 1) : 1;
     let t = Math.max(a.tEnd, rel, 0);
-    const e = { fill: null, strokes: [] };
+    const e = { fill: null, strokes: [], mv: null };
+    if (mv) {
+      // (a part that moves once it's done: what it's made of so far, to find its middle and its base)
+      const g = (sh.moves[mv.id] ||= { kind: mv.kind, pivot: mv.pivot || null, box: null, phase: (mv.id * 2.399) % (Math.PI * 2) });
+      for (const p of [...strokes.flatMap((st) => st.pts), ...(fill ? [[fill.box.x, fill.box.y], [fill.box.x + fill.box.w, fill.box.y + fill.box.h]] : [])]) {
+        g.box = g.box ? { x0: Math.min(g.box.x0, p[0]), y0: Math.min(g.box.y0, p[1]), x1: Math.max(g.box.x1, p[0]), y1: Math.max(g.box.y1, p[1]) } : { x0: p[0], y0: p[1], x1: p[0], y1: p[1] };
+      }
+      e.mv = mv.id;
+    }
     const add = (pts, pen, color, alpha, ghost, ms) => {
       if (a.last) t += artLiftMs(Math.hypot(pts[0][0] - a.last[0], pts[0][1] - a.last[1])) * f;
       const i = sh.strokes.length;
@@ -367,12 +407,14 @@ export class MarkLayer {
         ({ t0, t1 } = sh.times[g]);
       }
       e.fill = sh.fills.length;
-      sh.fills.push({ ...fill, t0, t1 });
+      // (soft colour, not in a moving part, shimmers once it's done)
+      sh.fills.push({ ...fill, t0, t1, shimmer: !mv && shimmers(fill, strokes.length > 0) });
     }
     a.tEnd = t;
+    const ei = sh.els.length;
     sh.els.push(e);
-    if (e.fill != null) sh.order.push({ f: e.fill });
-    for (const i of e.strokes) sh.order.push({ s: i });
+    if (e.fill != null) sh.order.push({ f: e.fill, e: ei });
+    for (const i of e.strokes) sh.order.push({ s: i, e: ei });
     sh.ms = Math.max(t, ...(e.fill != null ? [sh.fills[e.fill].t1] : []), sh.ms);
     sh.parts[0].to = sh.strokes.length;
     const made = this.artNode(m, e);
@@ -384,7 +426,17 @@ export class MarkLayer {
    *  strokes (each drawn in by the pen); → [[stroke index, its paths]…] */
   artNode(m, e) {
     const sh = m.art.shape;
-    const g = el("g", { class: "el" }, m.body);
+    // (a moving part's elements go in a group of their own, one after another as they were written, so it moves whole)
+    let parent = m.body;
+    if (e.mv != null) {
+      const last = m.art.wraps[m.art.wraps.length - 1];
+      if (last?.id === e.mv && last.node.parentNode === m.body && last.node === m.body.lastChild) parent = last.node;
+      else {
+        parent = el("g", { class: "mv" }, m.body);
+        m.art.wraps.push({ id: e.mv, node: parent });
+      }
+    }
+    const g = el("g", { class: "el" }, parent);
     if (e.fill != null) {
       const f = sh.fills[e.fill];
       f.node = el("path", { class: "art-fill", d: f.d, fill: f.color, "fill-rule": f.rule, opacity: "0" }, g);
@@ -401,6 +453,7 @@ export class MarkLayer {
 
   /** All of the artist's drawing so far, on the screen again (a mark rebuilt) → the strokes' paths, by index */
   artDom(m) {
+    m.art.wraps = [];
     const list = [];
     for (const e of m.art.shape.els) for (const [i, node] of this.artNode(m, e)) list[i] = node;
     return list;
@@ -547,7 +600,7 @@ export class MarkLayer {
     m.body = el("g", { class: "body" }, g);
     if (m.label || m.num) {
       const pill = document.createElement("div");
-      pill.className = m.kind === "note" ? "pill hand note" : "pill hand";
+      pill.className = m.kind === "note" ? `pill hand note${m.spec.tag ? " tag" : ""}` : "pill hand";
       this.labels.appendChild(pill);
       m.pill = pill;
       this.fillPill(m);
@@ -608,12 +661,15 @@ export class MarkLayer {
       m.shape = { kind: "note", strokes: [], pens: [], times: [], ms: 0, dot: false, tail: [0, 0], angle: m.angle };
       m.built = { w: 0, h: 0 };
     } else if (m.kind === "note") {
-      // the words where there's room near it, an arrow from them to it
-      m.noteOff ||= this.noteSpot(m, map);
+      // the words where there's room near it, an arrow from them to it; a label (one of several put up at once:
+      // addTags), where they were laid out together, with a thin line to a dot on its thing
+      m.noteOff ||= m.spec.off ? [...m.spec.off] : this.noteSpot(m, map);
       const d = Math.hypot(m.noteOff[0], m.noteOff[1]);
       const reachOut = this.noteReach(m, m.noteOff);
       m.angle = Math.atan2(m.noteOff[1], m.noteOff[0]);
-      m.shape = markShape("arrow", { seed: m.seed, angle: m.angle, length: Math.max(30, d - reachOut), gap: 10, w: 0, h: 0 });
+      m.shape = m.spec.tag
+        ? markShape("leader", { seed: m.seed, angle: m.angle, length: Math.max(12, d - reachOut + 2), gap: 4.4 })
+        : markShape("arrow", { seed: m.seed, angle: m.angle, length: Math.max(30, d - reachOut), gap: 10, w: 0, h: 0 });
       m.tail = m.shape.tail;
       m.built = { w: 0, h: 0 };
     } else if (m.kind === "sketch" && m.art) {
@@ -654,6 +710,11 @@ export class MarkLayer {
       // the target's dot and its ring
       m.ring = el("circle", { class: "ring", r: 13 }, m.body);
       m.dot = el("circle", { class: "dot", r: 4.5 }, m.body);
+    } else if (m.spec.tag) {
+      // (a label's line ends in a small ring on its thing: "this spot", without covering it)
+      m.dot = el("g", { class: "dot tagdot" }, m.body);
+      el("circle", { class: "h", r: 3.6 }, m.dot);
+      el("circle", { class: "i", r: 3.6 }, m.dot);
     }
     const act = m.shape.action;
     if (act?.strokes.length) {
@@ -1081,8 +1142,27 @@ export class MarkLayer {
     }
   }
 
-  /** The action glyph's motion (or the arrow's own, for "plug"), once it's drawn */
+  /** The artist's drawing, come alive once it's drawn (lib/art.js): its moving parts move, its soft colour shimmers */
+  artAnimate(m, now) {
+    const sh = m.art.shape;
+    const t = now - (m.t0 + m.total);
+    for (const w of m.art.wraps) {
+      const mv = sh.moves[w.id];
+      if (!mv) continue;
+      movePivot(mv);
+      const { m: M, alpha } = artMotion(mv, t, sh.size);
+      w.node.setAttribute("transform", `matrix(${M.map((v) => v.toFixed(4)).join(" ")})`);
+      if (alpha != null) w.node.setAttribute("opacity", alpha.toFixed(3));
+    }
+    sh.fills.forEach((f, i) => {
+      if (!f.node || !f.shimmer) return;
+      f.node.setAttribute("opacity", (f.alpha * artShimmer(t, i)).toFixed(3));
+    });
+  }
+
+  /** The action glyph's motion (or the arrow's own, for "plug"), once it's drawn; the artist's drawing come alive */
   animate(m, now) {
+    if (m.art && !this.reduced) return this.artAnimate(m, now);
     const act = m.shape?.action;
     if (!act?.motion || this.reduced) return;
     const mo = actionMotion(act, now - m.t0 - m.total);

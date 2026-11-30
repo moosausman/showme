@@ -6,10 +6,16 @@
 // paths, patterns, <use> and anything inside <defs> but gradients are skipped. Bounded: so many elements, so long a
 // path, so much text in all.
 //
+// A part can move once the drawing's done: data-move="sway" (or bob, spin, flicker, pulse, swim, drift) on a group or a
+// shape, and data-pivot="x y" (in the coordinates of the shapes inside) for what it moves about. Each shape in it says
+// so (`mv`: {id, kind, pivot?}, the pivot in the SVG's own units); a moving part inside another doesn't move by itself.
+//
 // Shared: the server reads the model's SVG with it (and sends the phone its elements), and the scripted demo reads its
 // own canned drawings with it on the phone (public/artist.js).
 
 export const ART_LIMITS = { elements: 360, pathChars: 9000, textChars: 200000 };
+// how a part may move once the drawing's done (data-move on a group or a shape: public/lib/art.js artMotion)
+export const MOVES = ["sway", "bob", "spin", "flicker", "pulse", "swim", "drift"];
 
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -182,6 +188,7 @@ export class SvgStream {
     this.defs = 0;
     this.grads = new Map(); // gradient id → its middle colour
     this.grad = null; // the gradient being read: {id, href, stops: [{offset, color}]}
+    this.moves = 0; // moving parts so far
   }
 
   feed(text) {
@@ -376,6 +383,13 @@ export class SvgStream {
     if (["round", "butt", "square"].includes(a["stroke-linecap"])) s.cap = a["stroke-linecap"];
     if (a.transform) s.m = mulAffine(p.m, parseTransform(a.transform));
     if (a.display === "none" || a.visibility === "hidden") s.hidden = true;
+    // (a part that moves once it's drawn: its pivot in the SVG's own units)
+    const move = String(a["data-move"] || "").toLowerCase().trim();
+    if (MOVES.includes(move) && !p.mv) {
+      const pv = (String(a["data-pivot"] || "").match(/[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi) || []).map(Number);
+      const m = s.m;
+      s.mv = { id: ++this.moves, kind: move, ...(pv.length >= 2 ? { pivot: [r2(m[0] * pv[0] + m[2] * pv[1] + m[4]), r2(m[1] * pv[0] + m[3] * pv[1] + m[5])] } : {}) };
+    }
     return s;
   }
 
@@ -418,6 +432,7 @@ export class SvgStream {
     if (!isIdentity(s.m)) el.m = s.m.map((v) => Math.round(v * 10000) / 10000);
     if (s.rule === "evenodd") el.rule = "evenodd";
     if (s.cap !== "round") el.cap = s.cap;
+    if (s.mv) el.mv = s.mv;
     this.count++;
     this.onElement(el);
   }

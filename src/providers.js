@@ -1,7 +1,7 @@
 // Snapshot answers: one photo and a question in, one cleaned answer out (public/lib/norm.js). Gemini answers in its
 // own 0–1000 [y, x] convention; Claude in pixels of the photo. Both are normalised to the same shape.
 import Anthropic from "@anthropic-ai/sdk";
-import { normAnswer, normLiveSteps, normMarks, normNote, normSketch, parseLooseJson } from "../public/lib/norm.js";
+import { normAnswer, normLabels, normLiveSteps, normMarks, normNote, normSketch, parseLooseJson } from "../public/lib/norm.js";
 import { cleanVerdict } from "../public/lib/verdict.js";
 import { modelFor, thinkingOff } from "./models.js";
 import { SayParser } from "./saystream.js";
@@ -190,6 +190,9 @@ export function turnActions(raw, req) {
     const note = normNote(n, "pixels", { width: req.width, height: req.height });
     if (note) actions.push({ name: "write", args: { step, at: g2(note.x, note.y), text: note.text, ...(note.plain ? { arrow: false } : {}) } });
   }
+  // several things named at once ("what are all these ports?")
+  const labels = normLabels(raw.labels, "pixels", { width: req.width, height: req.height });
+  if (labels.length) actions.push({ name: "label", args: { step: Math.max(0, Math.round(Number(raw.point?.step)) || 0), labels: labels.map((l) => ({ text: l.text, at: g2(l.x, l.y) })) } });
   const sketch = normSketch(raw.sketch, "pixels", { width: req.width, height: req.height });
   if (sketch) actions.push({ name: "draw", args: { step, shapes: sketch.shapes.map((sh) => ({ ...sh, points: sh.points.map(([u, v]) => g2(u, v)) })) } });
   return actions;

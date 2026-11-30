@@ -327,3 +327,37 @@ test("a Claude turn's drawing goes to the phone with its subject (the artist dra
   // (in Gemini's 0–1000 [y, x], as the phone takes it)
   assert.deepEqual(draw.args.shapes[0].points[0], [156, 125]);
 });
+
+test("parts that move: read from data-move and data-pivot (through their group's transform), one id a part", () => {
+  const { els } = read(`<svg viewBox="0 0 100 100"><g transform="translate(0 10)" data-move="sway" data-pivot="50 50"><path d="M0 0L5 5" stroke="red"/><g data-move="spin"><circle r="3" fill="blue"/></g></g><rect x="1" y="1" width="3" height="3" fill="red" data-move="pulse"/><circle r="2" fill="red" data-move="dance"/></svg>`);
+  assert.deepEqual(els.map((e) => e.mv), [{ id: 1, kind: "sway", pivot: [50, 60] }, { id: 1, kind: "sway", pivot: [50, 60] }, { id: 2, kind: "pulse" }, undefined]);
+  // (the dragon's: its wings, its tail, its fire, its embers)
+  const kinds = [...new Map(read(DRAGON).els.filter((e) => e.mv).map((e) => [e.mv.id, e.mv.kind])).values()];
+  assert.deepEqual(kinds, ["sway", "sway", "sway", "flicker", "bob"]);
+});
+
+test("how a moving part moves: eased in, then each in its own way about its pivot; soft colour shimmers", async () => {
+  const { artMotion, artShimmer, movePivot, shimmers } = await import("../../public/lib/art.js");
+  const size = { w: 400, h: 300 };
+  const at = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  // (at the start, nothing's moved yet)
+  for (const kind of ["sway", "bob", "flicker", "pulse", "swim", "drift"]) {
+    const { m } = artMotion({ kind, pivot: [100, 200], phase: 0.3 }, 0, size);
+    assert.deepEqual(at(m, 120, 150).map((v) => Math.round(v * 1000) / 1000), [120, 150], kind);
+  }
+  // a sway turns about its pivot: the pivot stays put, a point above it moves
+  const sway = artMotion({ kind: "sway", pivot: [100, 200], phase: 1 }, 2000, size).m;
+  assert.deepEqual(at(sway, 100, 200).map(Math.round), [100, 200]);
+  assert.ok(Math.abs(at(sway, 100, 100)[0] - 100) > 0.5);
+  // a spin goes all the way round; a bob only up and down; a flicker dims a little
+  const spin = artMotion({ kind: "spin", pivot: [0, 0] }, 0.35 * 1000 + 1600, size).m;
+  assert.ok(Math.abs(spin[0] + 1) < 1e-6, "half a turn in 1.6 s");
+  const bob = artMotion({ kind: "bob", phase: 0 }, 650, size).m;
+  assert.equal(bob[4], 0);
+  assert.ok(Math.abs(bob[5]) > 1);
+  assert.ok(artMotion({ kind: "flicker", pivot: [0, 0], phase: 0 }, 1000, size).alpha < 1);
+  assert.deepEqual(movePivot({ kind: "sway", box: { x0: 0, y0: 0, x1: 10, y1: 20 } }), [5, 20]);
+  assert.deepEqual(movePivot({ kind: "spin", box: { x0: 0, y0: 0, x1: 10, y1: 20 } }), [5, 10]);
+  assert.equal(artShimmer(0), 1);
+  assert.ok(shimmers({ alpha: 0.6 }, false) && !shimmers({ alpha: 0.2 }, false) && !shimmers({ alpha: 0.6 }, true) && !shimmers({ alpha: 1 }, false));
+});
