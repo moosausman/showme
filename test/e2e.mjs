@@ -1230,6 +1230,114 @@ await test("doodles: the model doodles on things in colour (they stick); you dra
   await context.close();
 });
 
+await test("artist: a drawing asked for is drawn by the artist, stroke by stroke and coloured in, the buddy sketching; it stays on the wall, all of it in view; tapped, it's named; clips have it", async () => {
+  const { context, page } = await phone();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  // (the canned drawing, written a little quicker than a model in fast mode would: the pen has to keep up)
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-art.json&artrate=2500`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#overlay .mark.art", { timeout: 8000 });
+  const samples = [];
+  for (let i = 0; i < 220; i++) {
+    samples.push(await page.evaluate(() => {
+      const L = window.__showme.marks, b = window.__showme.buddy;
+      const m = L.marks.find((x) => x.art);
+      if (!m) return null;
+      return {
+        t: performance.now(), strokes: m.art.shape.strokes.length, live: m.art.live, drawn: !!m.drawn,
+        inked: m.bodyPaths.filter((p) => p?.ink.getAttribute("d")).length,
+        filled: m.art.shape.fills.filter((f) => +f.node?.getAttribute("opacity") > 0).length,
+        pen: L.pen ? { waiting: !!L.pen.waiting, coming: !!L.pen.coming, mine: L.pen.mark === m } : null,
+        gap: L.pen && !L.pen.coming && b.at ? Math.hypot(b.at[0] - L.pen.at[0], b.at[1] - L.pen.at[1]) : null,
+        bubble: b.bubble?.text || "", mode: b.mode, shown: m.shown.slice(), anchor: !!m.anchor,
+        box: { ...m.art.box }, at: m.art.at.slice(), W: innerWidth, H: innerHeight,
+      };
+    }));
+    if (samples[samples.length - 1]?.drawn) break;
+    await page.waitForTimeout(80);
+  }
+  const ok = samples.filter(Boolean);
+  check(ok.length > 10 && ok[ok.length - 1].drawn, `the drawing wasn't finished: ${JSON.stringify(ok[ok.length - 1])}`);
+  check(ok.some((x) => x.bubble === "Sketching…"), "the buddy didn't say it was sketching");
+  // drawn as it came, a stroke at a time, by the pen, and coloured in as it went
+  const inked = ok.map((x) => x.inked);
+  check(inked.some((n) => n > 5 && n < inked[inked.length - 1] / 2), `it wasn't drawn in stroke by stroke: ${inked.filter((_, i) => i % 6 === 0).join(",")}`);
+  const filled = ok.map((x) => x.filled);
+  check(filled.some((n) => n > 2 && n < filled[filled.length - 1]), `it wasn't coloured in as it went: ${filled.filter((_, i) => i % 6 === 0).join(",")}`);
+  const drawing = ok.filter((x) => x.pen?.mine && !x.pen.coming && x.gap != null);
+  check(drawing.length > 5 && drawing.every((x) => x.gap < 3), `the buddy isn't on the pen while it draws: ${JSON.stringify(drawing.slice(0, 4))}`);
+  // the pen kept up: it was done soon after the artist was (the stream took ~3.5 s; the pen, at most a few more)
+  const streamEnd = ok.find((x) => !x.live), last = ok[ok.length - 1];
+  check(streamEnd && last.t - streamEnd.t < 9000, `the pen fell behind: done ${((last.t - (streamEnd?.t || 0)) / 1000).toFixed(1)} s after the artist`);
+  // all of it in view as it began; and it's stuck to the scene (it moves with it)
+  const first = ok[0];
+  const [x0, y0, x1, y1] = [first.at[0] + first.box.x, first.at[1] + first.box.y, first.at[0] + first.box.x + first.box.w, first.at[1] + first.box.y + first.box.h];
+  check(first.anchor && x0 >= 0 && x1 <= first.W && y0 >= 0 && y1 <= first.H, `the drawing's box wasn't all in view: ${JSON.stringify({ x0, y0, x1, y1, W: first.W, H: first.H })}`);
+  const moved = Math.max(...ok.map((x) => Math.hypot(x.shown[0] - first.shown[0], x.shown[1] - first.shown[1])));
+  check(moved > 4, `the drawing didn't move with the scene: ${moved.toFixed(1)} px`);
+  await page.waitForTimeout(300);
+  const end = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.art);
+    return { done: m.g.classList.contains("art-done"), bubble: window.__showme.buddy.bubble?.text || "", last: window.__showme.S.artLast, strokes: m.art.shape.strokes.length, fills: m.art.shape.fills.length };
+  });
+  check(end.done && end.bubble === "Ta-da!" && end.last?.n >= 50 && end.strokes > 60 && end.fills > 25, `the finish: ${JSON.stringify(end)}`);
+  await shot(page, "artist-done");
+  // a clip draws it too: its fills and strokes, in its own colours (lib/markshape.js drawShape)
+  const clip = await page.evaluate(async () => {
+    const { drawShape } = await import("/lib/markshape.js");
+    const m = window.__showme.marks.marks.find((x) => x.art);
+    const c = document.createElement("canvas");
+    c.width = 500;
+    c.height = 400;
+    const ctx = c.getContext("2d");
+    drawShape(ctx, m.shape, 250, 200, { t: Infinity });
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let red = 0, gold = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] > 200 && d[i + 1] < 100 && d[i + 2] > 60 && d[i + 2] < 130) red++;
+      if (d[i] > 230 && d[i + 1] > 170 && d[i + 2] < 110) gold++;
+    }
+    return { red, gold };
+  });
+  check(clip.red > 2000 && clip.gold > 200, `a clip doesn't draw the drawing: ${JSON.stringify(clip)}`);
+  // tapped, it's named for the model
+  const at = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.art);
+    return [m.shown[0], m.shown[1]];
+  });
+  await page.mouse.click(at[0], at[1]);
+  await page.waitForFunction(() => window.__showme.client.texts.some((t) => t.startsWith("[phone] tapped")), null, { timeout: 3000 });
+  const tapped = await page.evaluate(() => window.__showme.client.texts.find((t) => t.startsWith("[phone] tapped")));
+  check(/your drawing of a red dragon/.test(tapped), `the model wasn't told what was tapped: ${tapped}`);
+  check(!errors.length, `page errors: ${errors.join("; ")}`);
+  await context.close();
+
+  // the artist gone wrong: the buddy says so and the empty drawing goes; the artist's drawing cleared while it's
+  // drawing stops coming
+  const f = await phone();
+  await f.page.route("**/mock/art/*.svg", (r) => r.fulfill({ status: 500, body: "no" }));
+  await f.page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-art.json`);
+  await f.page.click("#btn-start");
+  await f.page.waitForFunction(() => window.__showme.S.artLast?.error, null, { timeout: 8000 });
+  await f.page.waitForTimeout(400);
+  const failed = await f.page.evaluate(() => ({ marks: window.__showme.marks.marks.filter((m) => m.art).length, bubble: window.__showme.buddy.bubble?.text || "", busy: window.__showme.S.artBusy }));
+  check(failed.marks === 0 && failed.bubble === "My pen slipped!" && failed.busy === 0, `a failed drawing: ${JSON.stringify(failed)}`);
+  await f.context.close();
+  const c = await phone();
+  await c.page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-art.json&artrate=600`);
+  await c.page.click("#btn-start");
+  await c.page.waitForFunction(() => window.__showme.marks.marks.find((m) => m.art)?.art.shape.strokes.length > 3, null, { timeout: 10000 });
+  const cut = await c.page.evaluate(async () => {
+    const L = window.__showme.marks;
+    L.clear();
+    await new Promise((r) => setTimeout(r, 1500));
+    return { marks: L.marks.length, busy: window.__showme.S.artBusy, penFree: Number.isFinite(L.penFree) };
+  });
+  check(cut.marks === 0 && cut.busy === 0 && cut.penFree, `a cleared drawing kept coming: ${JSON.stringify(cut)}`);
+  await c.context.close();
+});
+
 await test("first launch: three cards (point it, hold to talk, it checks your work), why the browser asks, then the camera", async () => {
   const { context, page } = await phone({ intro: true });
   await page.goto(`${BASE}/?code=test`);

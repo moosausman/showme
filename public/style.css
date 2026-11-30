@@ -81,6 +81,16 @@ button { cursor: pointer; }
 .mark:not(.wrong):not(.done):not(.tick-done) .st:not(.own) .ink { fill: url(#ink-grad); }
 .mark .st .halo { fill: rgba(0, 0, 0, 0.6); stroke: rgba(0, 0, 0, 0.6); stroke-width: 3.6; stroke-linejoin: round; }
 .mark .st.hl .ink { opacity: 0.38; }
+/* the artist's drawings (marks.js artPush): its own colours and line weights, no halo (its ink lines are its edge),
+   each shape coloured in under its outline; a glow runs over it when it's done */
+.mark.art .st .ink { transition: none; }
+.mark .art-fill { pointer-events: none; }
+.mark.art-done .body { animation: art-done 1200ms ease-out both; }
+@keyframes art-done {
+  0% { filter: none; }
+  30% { filter: drop-shadow(0 0 10px rgba(255, 228, 246, 0.8)) brightness(1.14); }
+  100% { filter: none; }
+}
 .mark .dot { fill: var(--c); stroke: rgba(0, 0, 0, 0.55); stroke-width: 1.5; opacity: 0; transform-box: fill-box; transform-origin: center; }
 .mark .dot.on { opacity: 1; animation: pop 300ms both; }
 .mark .ring { fill: none; stroke: var(--c); stroke-width: 2; opacity: 0; transform-box: fill-box; transform-origin: center; animation: ring 1.8s 300ms ease-out infinite; }
@@ -421,7 +431,7 @@ video.preview { max-height: 56vh; }
 @media (prefers-reduced-motion: reduce) {
   .card.shake { animation: none; }
   .mark .dot, .pill { animation-delay: 0ms !important; }
-  .mark .ring, .buddy-pulse, .buddy-spin, .buddy-tri { animation: none !important; }
+  .mark .ring, .buddy-pulse, .buddy-spin, .buddy-tri, .mark.art-done .body { animation: none !important; }
   .spot, .leader, .mark .ink, .pill { transition: none; }
 }
 @media (min-width: 700px) {

@@ -19,6 +19,9 @@ DEFAULT_PROVIDER = "claude"
 # CLAUDE_POINT_MODEL = "claude-haiku-5-5"      pointing again, the close-up second look
 # CLAUDE_SNAPSHOT_MODEL = "claude-opus-5-5"    snapshot answers (CLAUDE_SNAPSHOT_EFFORT = "high")
 # CLAUDE_DEEP_MODEL = "claude-opus-5-5"        deep mode
+# CLAUDE_DRAW_MODEL = "claude-opus-5-5"        the artist: drawings of what you ask for (CLAUDE_DRAW_EFFORT = "low")
+# CLAUDE_DRAW_SPEED = "fast"                   fast mode for the artist where the model has it ("standard": off)
+# DRAW_PROVIDER = "auto"                       who draws: Claude when there's a key for it, else Gemini (GEMINI_DRAW_MODEL)
 # Pointing: Gemini when there's a key for it, else Claude; one pass or two (the close-up)
 # POINT_PROVIDER = "auto"
 # POINT_PASSES = "two"

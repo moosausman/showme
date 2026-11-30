@@ -163,7 +163,8 @@ is built from turns, each stage arranged so the first word comes as soon as it c
 - **Warm:** pressing the button pings the server, so the connection's open by the time you let go.
 
 **A model for each job** (Settings → Claude, or on the server: `CLAUDE_PLAN_MODEL`, `CLAUDE_CHECK_MODEL`,
-`CLAUDE_POINT_MODEL`, `CLAUDE_SNAPSHOT_MODEL`, `CLAUDE_DEEP_MODEL`; see [`src/models.js`](../src/models.js)):
+`CLAUDE_POINT_MODEL`, `CLAUDE_SNAPSHOT_MODEL`, `CLAUDE_DEEP_MODEL`, `CLAUDE_DRAW_MODEL`; see
+[`src/models.js`](../src/models.js)):
 
 | job | default | why |
 |---|---|---|
@@ -172,6 +173,7 @@ is built from turns, each stage arranged so the first word comes as soon as it c
 | pointing again (after a mistake or a lost mark) | Haiku 5.5 | just a mark, no words |
 | snapshot answers | Opus 5.5, high effort | there's no hurry, so the best answer |
 | deep mode (Settings → Deep mode) | Opus 5.5, high effort, for planning | for hard tasks, slower |
+| drawing what you ask for (the artist) | Opus 5.5, low effort, fast mode (`CLAUDE_DRAW_SPEED=standard` turns it off) | the best drawings, and it starts drawing at once; deep mode gives it high effort |
 
 Each can be set to any model (or a `claude-…` name you type). Planning's effort is a setting too. If Haiku turns
 out worse at the checks in the eval (`node test/eval-checks.mjs --models claude-haiku-5-5,claude-sonnet-5-5`), set
@@ -350,11 +352,11 @@ The pen, the hand and the buddy's flight are ported from Max ([`moosausman/max`]
 
 As in Max, the model draws on the spot from what it describes, out of building blocks, and has a set of doodles for
 the cute things that look best done by hand:
-- **Its own drawings.** For anything that isn't a doodle (a cat, a little TV, a plug the right way up, the outline of
-  the part to press), the model writes an SVG path in a 0–100 box and says which box on the frame it goes in. Every
-  command is followed (M L H V C S Q T A Z, relative too); curves and arcs are flattened; each M is a pen lift. The
-  strokes are fitted into the box and drawn in Max's hand, a stroke at a time, short ones tapering less. A big
-  drawing is drawn in 4.5 s at most. Paths are bounded (2,400 characters, 40 strokes, 2,400 points).
+- **Drawings of anything: the artist.** For anything that isn't a doodle, the live model gives the box on the frame
+  and a subject ("a red dragon rearing up and breathing fire, wings spread"), and the artist draws it as a finished
+  illustration (see "The artist" below). A drawing the old way, an SVG path in a 0–100 box with no subject, still
+  works: every command is followed (M L H V C S Q T A Z, relative too), curves and arcs flattened, each M a pen lift,
+  fitted into the box and drawn in Max's hand in 4.5 s at most, bounded at 2,400 characters, 40 strokes, 2,400 points.
 - **Max's building blocks:** lines, arrows, curves, loops, boxes, ticks, crosses, underlines, highlights, dashed
   routes, polygons and ellipses; and words, as a note with an arrow to the thing or as a plain label on it.
 
@@ -378,6 +380,50 @@ the cute things that look best done by hand:
 
 Try it with no keys: `?mock=live&script=mock/doodle-script.json` (the model doodles; then draw round something, or
 tap the crown).
+
+### The artist: drawings of anything ([`src/artist.js`](../src/artist.js), [`public/lib/svgart.js`](../public/lib/svgart.js), [`public/lib/art.js`](../public/lib/art.js), [`public/artist.js`](../public/artist.js))
+
+"Draw a dragon on the wall" used to get the live model's own dozen-stroke line drawing, written in a 0–100 box in the
+middle of a quick spoken turn, and it looked like it. Now a drawing has its own call, to a model told only how to
+draw:
+
+1. **The live model says what and where**, not how: a box on the frame and a subject in one rich sentence. It says
+   what it's drawing in a few words and stops talking.
+2. **The phone puts the drawing's mark there** (the box kept all in view, off the screen's edges, the top bar and the
+   card), the buddy flies to it and says "Sketching…", and it sends `/api/draw` the subject, the box's shape as a
+   viewBox (1000 on its long side), how big it is on the screen, the colour asked for, and a close-up of the spot
+   (512 px), so the artist can choose colours that stand out on that surface and put the subject on a shelf if it's
+   standing on one.
+3. **The artist** is Opus 5.5 at low effort (it barely thinks: a plan of two or three lines in an XML comment, then
+   it draws), in fast mode where the account has it (about 2.5 times the tokens a second; turned down, it draws at
+   the usual speed), with the server-side refusal fallback. Its prompt (`ART_SYSTEM` in
+   [`src/prompts.js`](../src/prompts.js)) asks for a finished vector illustration: flowing Bézier contours in a dark
+   ink with weights for contours, inner lines and detail; flat fills from a small palette with shadow and highlight
+   shapes (light from the top left); closed shapes filled and outlined in one element; written back to front (what's
+   behind first), effects last; no background; 60 to 140 elements, under 5,000 tokens. With no Claude key, Gemini
+   draws (`GEMINI_DRAW_MODEL`); `DRAW_PROVIDER` chooses.
+4. **The SVG is read as it's written.** `SvgStream` finds each tag the moment it's whole and hands on each shape
+   (path, circle, ellipse, line, polyline, polygon, rect) as one element: its outline as path data, its transform
+   with its groups' composed, and its paint inherited from its groups as SVG does (a gradient as its middle colour;
+   an open line with no fill said is a line, not SVG's black blob). Text, images, filters, masks, clip paths,
+   patterns, `<use>` and `<defs>` (but gradients) are skipped. It's bounded: 360 elements (then the stream's stopped,
+   so the rest isn't paid for), 9,000 characters a path, 200,000 in all. Each element goes to the phone as one
+   newline-delimited JSON event the moment it's read.
+5. **The pen draws each element as it comes**, in painter's order: its outline a stroke at a time in the element's
+   colour and width (scaled to the screen, in Max's ink, barely shaken: the illustrator's line is the point), then
+   it's coloured in as the outline closes; a shape with no outline (a shadow, a highlight, fire) is coloured in by a
+   quick scribble of the pen across it. Strokes take 120 to 900 ms by their length; when the drawing comes faster
+   than that, the pen goes quicker (it's never more than about 1.8 s behind), so it finishes soon after the artist.
+   While it waits for the next stroke the buddy hovers where it lifted, thinking. Done, a glow runs over it, the
+   buddy says "Ta-da!" and there's a chime.
+6. **Then it's a mark like any other:** stuck to the surface (it turns and tilts with it), under your fingers, in
+   recorded clips, and tapped, the model is told "your drawing of a red dragon…". Cleared while it's drawing, the
+   request is cancelled. If the artist fails before drawing anything, the buddy says "My pen slipped!" and the empty
+   mark goes.
+
+The scripted demo has a canned drawing so it can be seen with no keys (`?mock=live&script=mock/art-script.json`,
+[`public/mock/art/dragon.svg`](../public/mock/art/dragon.svg), drawn to the artist's brief and read as if it were
+being written). With keys, the artist draws whatever you ask.
 
 ### Ink on the thing, not on the glass ([`public/lib/surface.js`](../public/lib/surface.js))
 
@@ -446,6 +492,8 @@ src/worker.js        routes, access code, rate limits, /api/session, /api/live-t
 src/providers.js     snapshot: gemini(), claude() (Anthropic SDK, structured output, server-side refusal fallback);
                      Claude live: the streamed turn (words, then speech, then actions), the quick check
 src/models.js        which Claude model and effort each job uses
+src/artist.js        the artist: a drawing asked for, drawn by its own model call (Claude, else Gemini), its SVG read as
+                     it streams and sent to the phone element by element (POST /api/draw)
 public/pointing.js   the close-up second pass, "Not there", finding a mark again (POST /api/point)
 public/lib/pointing.js  the close-up's crop, mapping it back, hit and overlap (shared with the pointing eval)
 public/lib/prices.js the prices (Claude, Gemini, ElevenLabs), in one place
@@ -468,6 +516,9 @@ public/lib/markshape.js  each mark's strokes, its action glyph, sketches; drawn 
 public/lib/hand.js   Max's hand: pace, loops, boxes, lines, arrows, arcs, ticks, crosses
 public/lib/doodles.js  the 30 doodles, the dashed route, freehand drawings, polygons and ellipses in Max's hand; the colours
 public/lib/svgpath.js  reading a model's SVG path (every command) into strokes, bounded; fitting them into a box
+public/lib/svgart.js  reading the artist's SVG as it's written: each shape the moment it's whole, painted as its groups say
+public/lib/art.js    each of the artist's elements as the pen's strokes and fills on the screen, and how long each takes
+public/artist.js     asking the artist (or playing a canned drawing in the demo), each element to the drawing's mark
 public/fingerpad.js  drawing with your finger on the camera view, and tapping what's drawn
 public/lib/finger.js  your strokes tidied and put in words for the model; which mark a tap is on
 public/lib/pen.js    Max's pen: marker ink (perfect-freehand), stroke and letter timing
@@ -517,7 +568,7 @@ checklist need the real things.
 npm test
 ```
 
-124 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
+143 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
 your hands as shapes and pointing, outlines from a mask (regions, boundaries round necks, believable or not), the
 hands-free voice detector (a sentence, a click, a cough, a fan, showme's own echo), cleaning model output (marks with a box and a point, notes,
 sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
@@ -525,13 +576,16 @@ the check rules and sensitivity, push to talk, the streamed "say first" parser, 
 (the close-up's crop and mapping back, hits), prices, the evals' scoring, and the Worker's routes: access codes,
 origin, rate limits, the daily spending cap per code, photo checks, provider fallback, the streamed turn with its
 audio, `/api/check`, `/api/point` (Gemini's 0–1000 [y, x] and Claude's pixels), ElevenLabs, the Live token's exact
-body.
+body; and the artist: its SVG read in pieces of any size (groups, transforms, styles, gradients, what's skipped, a
+background left out, the limits), each element as the pen's strokes and fills on the screen, the call (Opus 5.5, low
+effort, fast mode and its fallback to the usual speed, no thinking where a model can stop, deep thinking harder, a
+refusal, the stream stopped at its limit), Gemini's streamed events, and `/api/draw`.
 
 ```bash
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-25 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+26 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
 side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
 frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
 each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
@@ -541,6 +595,11 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   masked by it while it's there and never when it isn't; a fingertip on the port lights the arrow up with its ting;
   pointing at the remote while holding the button shows the ring on it and tells the model.
 - **Outlines:** a stand-in segmenter's outline: the loop goes round that shape, not an oval.
+- **The artist:** "draw a dragon on the wall" (the canned drawing, written quicker than the pen draws): the buddy
+  says it's sketching, the drawing comes in stroke by stroke and is coloured in as it goes, with the buddy on the
+  pen; the pen keeps up (done a few seconds after the artist); its box all in view as it begins; it moves with the
+  scene; the glow and "Ta-da!" at the end; a clip draws it; tapped, the model's told "your drawing of a red
+  dragon…". A failed drawing: "My pen slipped!" and nothing left behind. Cleared while it's drawing: it stops coming.
 - **Checks (Claude), with a stand-in hand:** your hand at the port, then away: a look within half a second, with the
   before picture; its unsure "done" gets a second opinion from Sonnet, and the task finishes.
 - **Recorded clips** cut the ink out under your hand, as the screen does.
@@ -611,6 +670,9 @@ the home-screen icon.
   token… pass it in an `access_token` query parameter", so the URL and parameter are right. The Worker bundles with
   `wrangler deploy --dry-run`.
 - **Not verified:**
+  - **The artist with a real model.** Its prompt, the stream reader and the pen are tested with a canned drawing and
+    stand-in streams; how good and how quick real drawings are (and whether fast mode's open to your account) needs
+    keys. `node test/serve.mjs`, then ask for a drawing; `?debug=1` shows the last one.
   - **A real Claude, Gemini or ElevenLabs call.** There were no API keys here, so the latency, check-loop and
     pointing numbers have to come from running the evals with yours. The Claude calls use the Anthropic SDK
     (streaming, structured output, prompt caching, refusal fallback). The ElevenLabs calls follow its official SDK

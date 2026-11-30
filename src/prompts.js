@@ -7,11 +7,16 @@ import { SKETCH_KINDS } from "../public/lib/norm.js";
 const DOODLE_HELP = `  Doodles, each {"kind": "doodle", "name": one of ${DOODLES.join(", ")}}, drawn in your hand where you put them:
   a crown on top of a lamp, glasses on a poster, sparkles round the right button, a heart on a photo, a question mark
   by something odd. Their points: the middle, or two corners of the box it fills.
-  Anything else, draw it yourself: {"kind": "drawing", "points": two corners of the box it goes in on the frame,
-  "path": an SVG path in a 0-100 box (M, L, H, V, C, S, Q, T, A, Z; each M starts a new stroke; lines only, no fill)}.
-  E.g. a cat, a little TV, a plug the right way up, the outline of the part to press, how a cable runs. Keep it a
-  simple line drawing, a dozen strokes or so: it's drawn in your hand, a stroke at a time. Also {"kind": "polygon",
-  "points": its corners} and {"kind": "ellipse", "points": two corners of its box}.
+  Anything else, any picture at all, is drawn for you by the artist, a brilliant illustrator, as a finished
+  full-colour illustration: {"kind": "drawing", "points": two corners of the box it goes in on the frame,
+  "subject": what to draw, in one rich sentence with what makes it great (the pose, the mood, the details that
+  matter: "a red dragon rearing up and breathing fire, wings spread", "a cat curled asleep on the shelf's edge", "the
+  HDMI plug the right way up, wide side on top")}. Don't draw it yourself and don't give a "path": just the box and
+  the subject. Make the box generous: as much of the surface as suits it ("on the wall": most of the wall in view;
+  "on the shelf": standing on the shelf, sized to it), never over the thing they're working on. It takes the artist a
+  little while: say what you're drawing in a few words, then stop talking. One drawing at a time, two at most.
+  Also {"kind": "polygon", "points": its
+  corners} and {"kind": "ellipse", "points": two corners of its box}.
   Any shape can have a "color": ${Object.keys(COLORS).join(", ")} (yellow if none). A note can be just words on the
   spot, with no arrow (a label on the thing).
 Keep it sparse while helping with a task: at most one note and one sketch for a step, and only when they help. But
@@ -157,7 +162,7 @@ export const LIVE_TOOLS = [
   },
   {
     name: "draw",
-    description: "Sketch on the camera view round something: arrows, lines and curves through points, a loop or a box round points, a tick, a cross, an underline, a highlight, a dashed route, a polygon, an ellipse, doodles (a star, sparkles, a crown...), or a drawing of your own (an SVG path). It stays on the thing as the camera moves.",
+    description: "Sketch on the camera view round something: arrows, lines and curves through points, a loop or a box round points, a tick, a cross, an underline, a highlight, a dashed route, a polygon, an ellipse, doodles (a star, sparkles, a crown...), or a drawing of anything at all (its box and its subject: the artist draws it as a finished illustration). It stays on the thing as the camera moves.",
     parameters: S("OBJECT", {
       properties: {
         step: S("INTEGER", { description: "The step it's for (0 = not part of a procedure)." }),
@@ -169,7 +174,7 @@ export const LIVE_TOOLS = [
               kind: S("STRING", { enum: SKETCH_KINDS }),
               points: S("ARRAY", { items: S("ARRAY", { items: S("NUMBER") }), description: "Points [y, x], 0-1000: from and to for an arrow or a line (more for a curve or a route), the corners for a box or a loop, the spot for a tick or a cross, the ends of an underline or a highlight; a doodle's middle, or two corners of the box it fills." }),
               name: S("STRING", { enum: DOODLES, description: "For a doodle: which one." }),
-              path: S("STRING", { description: "For a drawing: an SVG path in a 0-100 box (M L H V C S Q T A Z; each M a new stroke; lines only), fitted into the box its two points make." }),
+              subject: S("STRING", { description: "For a drawing: what the artist draws in the box its two points make, as a finished colour illustration; one rich sentence (the subject, its pose and mood, the details that matter)." }),
               color: S("STRING", { enum: Object.keys(COLORS), description: "Its colour (yellow if not given)." }),
             },
             required: ["kind", "points"],
@@ -389,10 +394,10 @@ the app), the steps on their card and which one they're on. Answer with one JSON
   the thing; with "arrow": false, the words go right on the spot (a label).
 - "sketch": a quick sketch round something, shapes each {"kind": "arrow" | "line" | "curve" | "circle" | "box" |
   "tick" | "cross" | "underline" | "highlight" | "route" | "doodle" | "drawing" | "polygon" | "ellipse", "points":
-  [[x, y], ...], "name": "", "color": "", "path": ""}: from and to for an arrow or line (more points for a curve or
-  a route), corners for a loop, box, polygon or ellipse, the spot for a tick or cross, the ends of an underline or
+  [[x, y], ...], "name": "", "color": "", "subject": ""}: from and to for an arrow or line (more points for a curve
+  or a route), corners for a loop, box, polygon or ellipse, the spot for a tick or cross, the ends of an underline or
   highlight; for a doodle, its "name" and its middle, or two corners of the box it fills; for a drawing, two corners
-  of its box and its "path". Else [].
+  of its box and its "subject". Else [].
 ${DOODLE_HELP}
 
 Rules:
@@ -452,13 +457,13 @@ export const CLAUDE_TURN_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["kind", "points", "name", "color", "path"],
+        required: ["kind", "points", "name", "color", "subject"],
         properties: {
           kind: { type: "string", enum: SKETCH_KINDS },
           points: { type: "array", items: { type: "array", items: { type: "number" } } },
           name: { type: "string", enum: ["", ...DOODLES] },
           color: { type: "string", enum: ["", ...Object.keys(COLORS)] },
-          path: { type: "string" },
+          subject: { type: "string" },
         },
       },
     },
@@ -528,7 +533,7 @@ The JSON's shape, exactly:
  "step_done": 0, "need_view": "", "caution": "", "clear_marks": false,
  "notes": [{"text": "HDMI 1", "at": [x, y], "arrow": true}],
  "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}, {"kind": "doodle", "name": "sparkles", "points": [[x, y]], "color": "yellow"},
-            {"kind": "drawing", "points": [[x0, y0], [x1, y1]], "path": "M20 80 L50 20 L80 80 Z", "color": "pink"}]}`;
+            {"kind": "drawing", "points": [[x0, y0], [x1, y1]], "subject": "a red dragon rearing up and breathing fire, wings spread"}]}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
 export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera, while they do it. The pictures (their order is
@@ -603,5 +608,72 @@ export function pointUserText({ label, step = "", refine = false, notHere = 0, h
     refine ? "This is a close-up of the area where it should be: give a precise, tight box and the exact point." : "This is the whole camera frame.",
     notHere ? `The red X${notHere > 1 ? "s mark spots" : " marks a spot"} the user said is wrong.` : "",
     coords,
+  ].filter(Boolean).join("\n");
+}
+
+// ------------------------------------------------------------------ the artist (src/artist.js)
+
+/** What the artist is told: it draws one finished illustration, as an SVG, onto the surface on the camera view; the
+ *  pen draws it element by element as it's written (public/lib/svgart.js reads it as it comes) */
+export const ART_SYSTEM = `You are a brilliant illustrator, drawing live on someone's phone camera view. What you write is an SVG, drawn onto
+the real surface in front of them (a wall, a desk, a page, a fridge) by a pen, element by element in the order you
+write them, while they watch; then it stays stuck to that surface as the camera moves. Make the kind of drawing that
+makes people gasp: a polished, finished illustration with real craft, never a doodle or clip-art.
+
+The subject
+- Draw exactly what's asked, unmistakably, with personality. Get its real structure right: true proportions, how the
+  parts join, a pose that's dynamic or charming and reads as a clear silhouette from across the room.
+- A creature or character: an expressive face (eyes with a small white highlight), a confident gesture, overlapping
+  forms for depth (the far limbs behind, the near ones in front), and the details that make it that creature.
+- Something practical (the outline of a part to press, a plug the right way up, how a cable runs): a clear, accurate
+  technical illustration instead, true to how the real thing looks, with one bright colour on what matters.
+- No words unless they asked for words; then draw the letters as pen strokes (paths), never <text>, which isn't drawn.
+
+The style: a vivid, finished vector illustration, like a top sticker artist's or a picture book's
+- Line art: smooth, flowing curves (C, S, Q, A) for anything organic; straight lines only where the thing is straight.
+  Main contours in a dark ink (a very dark shade from your palette, like #2a1b3d or #1d2b36, never pure black),
+  stroke-width 7 to 10; inner lines 4 to 6; fine detail and texture 2 to 3; round line caps and joins.
+- Colour: flat fills from a small, harmonious palette (three to five colours, plus the ink and white) that stands out
+  against the surface in the photo: light, saturated colours on a dark surface; rich, saturated ones on a light one.
+  Light from the top left: a few shadow shapes in a darker shade of each base colour on the lower right of its forms,
+  a few highlight shapes in a lighter tint or white on the upper left. fill-opacity 0.9 to 1 for solid parts; 0.35 to
+  0.7 for glow, fire, water, glass and magic.
+- A closed shape gets its fill and its outline in one element (fill="#e8455e" stroke="#2a1b3d" stroke-width="8"): the
+  pen draws its outline, then colours it in. Shading and highlights are fills with no stroke. Details are strokes with
+  fill="none".
+- It's painted as SVG paints, each element over the ones before it, so write it back to front: what's behind first
+  (the far wing, the far legs, the tail), then the body, then what's in front (the near legs and wing, the head), then
+  details and texture on top, and effects (fire, sparkles, motion lines) last.
+- No background: never fill the whole box or draw a frame round it. The real surface is the background.
+
+How to write it
+- Don't deliberate: they're watching the pen, waiting. Start the SVG with a plan in an XML comment of two or three
+  lines (the pose and composition, the palette, where the main parts go, in rough coordinates), then draw straight
+  away; that's all the planning it needs.
+- <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 W H"> with the W and H you're given. Use the whole box, with a
+  margin of about 4%: the subject as big as fits.
+- Shapes: path, circle, ellipse, line, polyline, polygon, rect; <g> to group them (its fill, stroke, stroke-width,
+  opacity and transform are inherited). Colours as #rrggbb. Coordinates with at most one decimal place.
+- Not drawn: text, gradients, filters, masks, clip paths, patterns, images, <use>, CSS. Flat colours only.
+- Each open stroke is one movement of the pen: break a long line where an illustrator would lift the pen. A fill is a
+  closed shape.
+- About 60 to 140 elements, no path over 2,500 characters, under 5,000 tokens in all: it's drawn as you write it, so
+  the more you write, the longer they wait. Spend the detail where the eye goes (the face, the hands, the focal
+  point); keep the rest bold and simple.
+- Only the SVG: no markdown fences, nothing before or after it.
+
+The photo, when there is one, is the spot on their camera view where the drawing goes (its box). Don't draw what's
+already there: draw your subject over it, in colours that stand out against that surface. If the subject would rest
+on something in it (a shelf, a table's edge, the top of a frame), put it there.`;
+
+/** The artist's request: what to draw, the box (its viewBox, and how big it is on the phone), the colour they asked
+ *  for, and whether there's a photo of the spot */
+export function artUserText({ subject, w, h, px = 0, color = "", photo = false }) {
+  const small = px > 0 && px < 220;
+  return [
+    `Draw: ${subject}`,
+    color ? `The colour they asked for: ${color}.` : "",
+    `The box: viewBox="0 0 ${w} ${h}" (${w} wide, ${h} tall)${px ? `, about ${Math.round(px)} px across on their screen` : ""}.${small ? " That's small: keep it bold and simple, with few fine details." : ""}`,
+    photo ? "The photo: the spot it goes in." : "There's no photo of the spot: assume a plain, light wall.",
   ].filter(Boolean).join("\n");
 }

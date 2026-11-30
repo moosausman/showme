@@ -27,6 +27,7 @@ export const LIMITS = {
   note: 48, // a handwritten note: a few words
   sketch: 8, // shapes in one sketch (a few doodles round something, say)
   sketchPoints: 10, // points in one shape (a route along a cable)
+  subject: 240, // what the artist's to draw (a drawing with a subject: public/artist.js)
 };
 export const KINDS = ["arrow", "circle", "box"];
 
@@ -144,8 +145,8 @@ export function normNote(n, conv = "gemini", size = null) {
 export const SKETCH_KINDS = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight", "doodle", "route", "drawing", "polygon", "ellipse"];
 const ONE_POINT = ["tick", "cross", "circle", "box", "doodle", "drawing", "ellipse"]; // (the rest need two, a polygon three)
 
-/** A sketch: shapes ({kind, points}, a doodle with its `name`, any with a `color`) with their points 0–1, anchored at
- *  the first point; or null */
+/** A sketch: shapes ({kind, points}, a doodle with its `name`, a drawing with its `path` or its `subject` (the
+ *  artist draws it), any with a `color`) with their points 0–1, anchored at the first point; or null */
 export function normSketch(list, conv = "gemini", size = null) {
   if (!Array.isArray(list)) return null;
   const shapes = list
@@ -155,14 +156,19 @@ export function normSketch(list, conv = "gemini", size = null) {
       const points = (Array.isArray(sh.points) ? sh.points : []).slice(0, LIMITS.sketchPoints).map((p) => readPoint(p, conv, size)).filter(Boolean);
       const out = { kind, points };
       if (kind === "doodle") out.name = doodleName(sh.name ?? sh.doodle);
-      if (kind === "drawing") out.path = cleanPath(sh.path ?? sh.d);
+      if (kind === "drawing") {
+        out.path = cleanPath(sh.path ?? sh.d);
+        // (what the artist's to draw: a drawing with one is the artist's, src/artist.js; its path, if any, is a stand-in)
+        const subject = cleanText(typeof sh.subject === "string" ? sh.subject : typeof sh.what === "string" ? sh.what : "", LIMITS.subject);
+        if (subject) out.subject = subject;
+      }
       const color = typeof sh.color === "string" ? sh.color.toLowerCase().trim() : "";
       if (COLORS[color]) out.color = color;
       return out;
     })
     .filter((sh) => SKETCH_KINDS.includes(sh.kind) && sh.points.length >= (ONE_POINT.includes(sh.kind) ? 1 : sh.kind === "polygon" ? 3 : 2))
     .filter((sh) => sh.kind !== "doodle" || sh.name)
-    .filter((sh) => sh.kind !== "drawing" || parsePath(sh.path).length)
+    .filter((sh) => sh.kind !== "drawing" || sh.subject || parsePath(sh.path).length)
     .slice(0, LIMITS.sketch);
   if (!shapes.length) return null;
   const [x, y] = shapes[0].points[0];

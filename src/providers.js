@@ -122,6 +122,9 @@ function claudeError(err) {
 /** Images then text, as message content */
 const content = (images, text) => [...images.filter(Boolean).map((data) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } })), { type: "text", text }];
 
+// (for the artist, src/artist.js)
+export { anthropic as claudeClient, send as claudeSend, claudeError, content as claudeContent };
+
 /** One structured Claude call: the parsed JSON, retried once if it isn't JSON. The fixed system prompt is cached. */
 async function claudeJson(env, clientImpl, { model, system, images, text, schema, effort = "low", thinking = null, maxTokens = 4000 }) {
   const client = anthropic(env, clientImpl);

@@ -3,7 +3,8 @@
 //
 // Phases: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; ended; error.
 import { Buddy } from "./buddy.js";
-import { checkShot, FrameGrabber, onEveryFrame, openCamera, openMic } from "./camera.js";
+import { checkShot, FrameGrabber, onEveryFrame, openCamera, openMic, spotShot } from "./camera.js";
+import { drawArt } from "./artist.js";
 import { Sound } from "./audio.js";
 import { normAnswer, normLiveSteps, normMarks, normNote, normSketch } from "./lib/norm.js";
 import { LiveClient } from "./live.js";
@@ -127,6 +128,11 @@ const marks = new MarkLayer({ svg: overlay, labels: $("labels"), tracker, safe: 
 const buddy = new Buddy(overlay, bounds, { onFly: (dx, ms) => sound.whoosh(dx, ms), onLand: () => sound.land() });
 // (a new mark draws itself in once the buddy has flown to it)
 marks.drawDelay = (sx, sy) => buddy.delayFor(sx, sy);
+// (the artist's drawing finished: the buddy's pleased, and a chime)
+marks.onArtDone = () => {
+  buddy.say("Ta-da!", 1600);
+  sound.chime();
+};
 
 // (Settings → "Hands and outlines" off, or ?hands=off / ?outline=off, and they're not loaded, or not used once they are)
 const hands = new Hands({ mode: params.get("hands") ?? (S.settings.vision === false ? "off" : null) });
@@ -175,7 +181,8 @@ function updateStatus() {
     el.dataset.text = text;
   }
   el.dataset.tone = tone;
-  buddy.setMode(S.busy || S.thinking ? "thinking" : sound.playing || S.saying || S.mockTalking ? "talking" : talk.active ? "listening" : "idle");
+  // (thinking, too, while it waits on the artist's next stroke)
+  buddy.setMode(S.busy || S.thinking || marks.pen?.waiting ? "thinking" : sound.playing || S.saying || S.mockTalking ? "talking" : talk.active ? "listening" : "idle");
   const btn = $("btn-talk");
   const state = S.mode === "live" && S.phase === "live" ? talkState() : "off";
   if (btn.dataset.state !== state) {
@@ -501,17 +508,78 @@ function runTool(name, args) {
       return { ok: true, frame_id: frame?.id ?? null };
     }
     case "draw": {
-      // a sketch round something: lines, arrows, curves, a loop or a box, a tick, a cross, an underline, a highlight
+      // a sketch round something: lines, arrows, curves, a loop or a box, a tick, a cross, an underline, a highlight;
+      // and a drawing of something with a subject, which the artist draws (startArt)
       const sketch = normSketch(args.shapes, "gemini");
       if (!sketch) return { ok: false, error: "nothing to draw: shapes need a kind and points, [y, x] in 0-1000" };
       const frame = grabber.pick(Number(args.frame), LAG_MS);
       const step = Number.isFinite(Number(args.step)) ? Math.round(Number(args.step)) : S.steps.length ? S.current + 1 : 0;
-      marks.add(sketch, { ref: frame?.ref ?? null, step });
+      // (two of the artist's drawings at a time at most: each is a model call of its own)
+      const asked = artists() ? sketch.shapes.filter((sh) => sh.kind === "drawing" && sh.subject) : [];
+      const art = asked.slice(0, 2);
+      const rest = sketch.shapes.filter((sh) => !asked.includes(sh));
+      if (rest.length) marks.add({ ...sketch, x: rest[0].points[0][0], y: rest[0].points[0][1], shapes: rest }, { ref: frame?.ref ?? null, step });
+      for (const sh of art) startArt(sh, frame, step);
       marks.setDim(false);
-      return { ok: true, frame_id: frame?.id ?? null, drawn: sketch.shapes.length };
+      return { ok: true, frame_id: frame?.id ?? null, drawn: rest.length, ...(art.length ? { drawing: art.length, note: "the artist is drawing it now, in the box you gave: it takes a little while" } : {}) };
     }
     default:
       return { ok: false, error: `unknown tool ${name}` };
+  }
+}
+
+// ------------------------------------------------------------------ the artist's drawings
+
+/** Whether there's an artist to draw what's asked for (the server's, or the scripted demo's canned drawings) */
+const artists = () => MOCK === "live" || !!S.server?.artist;
+
+/** A drawing the model asked for ({kind: "drawing", subject, points: two corners of its box}): its mark goes where the
+ *  box is, the buddy flies there and starts sketching, and the artist's drawing (artist.js, src/artist.js) is drawn
+ *  into it stroke by stroke as it comes. With a close-up of the spot, so it can pick colours that stand out on it. */
+async function startArt(sh, frame, step) {
+  const P = sh.points;
+  // (its box: as given, at least a fair size; round its one point if it only gave one)
+  let [x0, y0, x1, y1] = P.length >= 2 ? [Math.min(P[0][0], P[1][0]), Math.min(P[0][1], P[1][1]), Math.max(P[0][0], P[1][0]), Math.max(P[0][1], P[1][1])] : [P[0][0] - 0.2, P[0][1] - 0.18, P[0][0] + 0.2, P[0][1] + 0.18];
+  const grow = (a, b, least) => (b - a >= least ? [a, b] : [(a + b) / 2 - least / 2, (a + b) / 2 + least / 2]);
+  [x0, x1] = grow(x0, x1, 0.14);
+  [y0, y1] = grow(y0, y1, 0.12);
+  const box = [x0, y0, x1, y1];
+  const m = marks.add({ kind: "sketch", x: (x0 + x1) / 2, y: (y0 + y1) / 2, shapes: [{ kind: "drawing", subject: sh.subject, points: [[x0, y0], [x1, y1]] }], art: { box, subject: sh.subject } }, { ref: frame?.ref ?? null, step });
+  // (the viewBox it's asked to draw in: the box's shape on the screen, 1000 on its long side)
+  const bw = Math.max(1, m.art.box.w), bh = Math.max(1, m.art.box.h);
+  const aspect = Math.min(2.5, Math.max(0.4, bw / bh));
+  const [w, h] = aspect >= 1 ? [1000, Math.round(1000 / aspect)] : [Math.round(1000 * aspect), 1000];
+  const ctl = new AbortController();
+  m.art.cancel = () => ctl.abort();
+  S.artBusy = (S.artBusy || 0) + 1;
+  buddy.say("Sketching…", 2200);
+  const t0 = performance.now();
+  let first = null;
+  try {
+    const image = MOCK ? null : await spotShot(video, { x0, y0, x1, y1 }).catch(() => null);
+    const info = await drawArt({
+      body: { subject: sh.subject, w, h, px: Math.round(Math.max(bw, bh)), color: sh.color || "", image: image || undefined, ...claudeChoice(S.settings, "draw") },
+      stream: apiStream,
+      mock: MOCK === "live",
+      rate: Number(params.get("artrate")) || 0,
+      signal: ctl.signal,
+      onView: (v) => marks.artView(m, v),
+      onElement: (el) => {
+        first ??= performance.now() - t0;
+        marks.artPush(m, el);
+      },
+    });
+    if (info?.usage) meter.call({ provider: info.provider, model: info.model, usage: info.usage });
+    S.artLast = { subject: sh.subject, n: info?.n || 0, model: info?.model || "", speed: info?.usage?.speed || "", first, ms: performance.now() - t0, stop: info?.stop || "", at: Date.now() };
+  } catch (err) {
+    if (!ctl.signal.aborted) {
+      console.warn("the artist couldn't draw that:", err?.message || err);
+      S.artLast = { subject: sh.subject, error: String(err?.message || err).slice(0, 160), first, ms: performance.now() - t0, at: Date.now() };
+      if (!capReached(err) && !m.art.shape.strokes.length) buddy.say("My pen slipped!", 2000);
+    }
+  } finally {
+    S.artBusy--;
+    marks.artEnd(m);
   }
 }
 
@@ -1480,12 +1548,13 @@ async function api(path, opts = {}) {
 }
 
 /** A streamed request (newline-delimited JSON): the Response, once its headers are in */
-async function apiStream(path, body) {
+async function apiStream(path, body, { signal = null } = {}) {
   // (the answer has to start within 30 s and be done within 3 minutes, or it's given up: a turn that hangs would keep
-  // showme "thinking" for good, with no checks and no new turns)
+  // showme "thinking" for good, with no checks and no new turns; `signal` gives up on it sooner)
   const ctl = new AbortController();
   const start = setTimeout(() => ctl.abort(), 30000);
   setTimeout(() => ctl.abort(), 180000);
+  signal?.addEventListener("abort", () => ctl.abort(), { once: true });
   let res;
   try {
     res = await fetch(path, { method: "POST", signal: ctl.signal, headers: { "content-type": "application/json", "x-access-code": code() || S.code || "" }, body: JSON.stringify(body) });
@@ -2225,6 +2294,15 @@ function timingText() {
   const e = client?.checkError;
   if (e) out.push(`  check failed ×${client.checkErrors}: ${e.status || ""} ${e.message}`);
   if (S.steps.length && !S.done && framesPaused()) out.push("  paused: nothing's happened for a while (talk or move to wake it)");
+  // the artist's last drawing: how soon its first shape came, how many, how long it all took
+  const a = S.artLast;
+  if (a) {
+    const ms = (v) => (v == null ? "–" : Math.round(v));
+    out.push(a.error
+      ? `draw "${a.subject.slice(0, 30)}": failed after ${ms(a.ms)} ms: ${a.error}`
+      : `draw (${a.model || "?"}${a.speed ? `, ${a.speed}` : ""}): 1st shape ${ms(a.first)} ms, ${a.n} shapes in ${ms(a.ms)} ms${a.stop && a.stop !== "end_turn" && a.stop !== "stop" ? ` (${a.stop})` : ""}`);
+  }
+  if (S.artBusy) out.push(`  drawing ${S.artBusy} now`);
   return out.length ? `\n${out.join("\n")}` : "";
 }
 
@@ -2467,7 +2545,7 @@ function markAt(x, y) {
 function markWords(m, part = null) {
   if (m.kind === "note") return `your note "${m.label}"`;
   if (m.kind === "sketch") {
-    const what = part ? (part.kind === "doodle" ? `${part.name} (a doodle)` : part.kind === "drawing" ? "drawing" : part.kind) : "sketch";
+    const what = part ? (part.kind === "doodle" ? `${part.name} (a doodle)` : part.kind === "drawing" ? (part.name ? `drawing of ${part.name}` : "drawing") : part.kind) : "sketch";
     return `your ${what}${m.step > 0 ? ` on step ${m.step}` : ""}`;
   }
   return `your ${m.kind} on "${m.label}"${m.step > 0 ? ` (step ${m.step})` : ""}`;

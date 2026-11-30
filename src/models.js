@@ -6,6 +6,7 @@
 //   point      pointing again (after a mistake, or when the tracker lost a mark)   claude-haiku-5-5, low effort
 //   snapshot   one photo, one careful answer                                       claude-opus-5-5, high effort
 //   deep       planning, when "deep" is on in Settings                             claude-opus-5-5, high effort
+//   draw       the artist: a drawing asked for, as a finished illustration          claude-opus-5-5, low effort, fast
 
 export const JOB_DEFAULTS = {
   plan: { model: "claude-sonnet-5-5", effort: "low" },
@@ -13,6 +14,7 @@ export const JOB_DEFAULTS = {
   point: { model: "claude-haiku-5-5", effort: "low" },
   snapshot: { model: "claude-opus-5-5", effort: "high" },
   deep: { model: "claude-opus-5-5", effort: "high" },
+  draw: { model: "claude-opus-5-5", effort: "low" },
 };
 
 const ENV = {
@@ -21,6 +23,7 @@ const ENV = {
   point: ["CLAUDE_POINT_MODEL", null],
   snapshot: ["CLAUDE_SNAPSHOT_MODEL", "CLAUDE_SNAPSHOT_EFFORT"],
   deep: ["CLAUDE_DEEP_MODEL", null],
+  draw: ["CLAUDE_DRAW_MODEL", "CLAUDE_DRAW_EFFORT"],
 };
 
 /** The model and effort for a job: what the request asked for, else the server's setting for the job, else the

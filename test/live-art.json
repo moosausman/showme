@@ -1,0 +1,19 @@
+{
+  "name": "artist",
+  "events": [
+    { "at": 400, "type": "user-text", "text": "Draw a dragon on the wall" },
+    { "at": 900, "type": "model-text", "text": "Ooh, a dragon. Coming right up." },
+    {
+      "at": 1000,
+      "type": "tool",
+      "name": "draw",
+      "seenAgo": 500,
+      "args": {
+        "step": 0,
+        "shapes": [
+          { "kind": "drawing", "subject": "a red dragon breathing fire, its wings up", "points": [[200, 60], [620, 940]] }
+        ]
+      }
+    }
+  ]
+}

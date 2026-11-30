@@ -2,7 +2,9 @@
 // a stroke at a time in marker ink (lib/hand.js, lib/pen.js), writes its label by hand a letter at a time, and moves
 // on. Marks follow the thing they're on (the tracker), on a spring; a spotlight dims everything but the current
 // target; a glyph shows the step's action (press, plug, rotate…). The model can also write a note by something
-// (kind "note": the words, then an arrow to it) and sketch round it (kind "sketch": lines, arrows, ticks…).
+// (kind "note": the words, then an arrow to it) and sketch round it (kind "sketch": lines, arrows, ticks…). And the
+// artist's drawings (a sketch with `art`: lib/art.js): a whole illustration, its strokes and colour coming as it's
+// drawn (artPush), the pen drawing each as it comes, colouring each shape in, and keeping up when they come quickly.
 //
 // A mark the tracker loses fades ("finding it…"); one off screen is shown as an arrow at the screen's edge.
 // Colours: the current step's marks in the accent colour, a step with a mistake in orange, a step done in green.
@@ -13,6 +15,8 @@ import { actionMotion, arrowLength, markShape, sketchShape } from "./lib/marksha
 import { inkPath, progressAt, tipAt, writeMs, writer } from "./lib/pen.js";
 import { ease, IDENTITY, inv2, isIdentity, scaled, surfaceMatrix, svgMatrix, turnOf, xf, xfBox } from "./lib/surface.js";
 import { handDepth, handPaths, handShape } from "./lib/handshape.js";
+import { artDrawMs, artElement, artFillMs, artFit, artLiftMs, scribble } from "./lib/art.js";
+import { pace, strokeLength } from "./lib/hand.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const el = (tag, attrs = {}, parent) => {
@@ -32,6 +36,8 @@ const SIZE = { min: 36, maxW: 0.8, maxH: 0.6 }; // a circle or box: at least thi
 const HOP_MS = 260; // the pen's hop from one mark to the next, at least
 const GAP_MS = 60; // between a mark's parts (its loop, its glyph, its label)
 const SURFACE = { tilt: 0.8, maxAniso: 1.9, followMs: 70 }; // ink on the surface (lib/surface.js): how much of its tilt to show, the most squash, how quickly it follows
+const ART_BEHIND_MS = 1800; // the most the pen lets an artist's drawing get ahead of it before it goes quicker
+const GHOST_PEN = { size: 1, ghost: true }; // (the pen colouring a shape in: it moves, but leaves no line)
 
 export const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -179,11 +185,13 @@ export class MarkLayer {
         m.conf = a.conf;
       }
     }
+    if (spec.art) m.art = this.artStart(spec, m);
     this.marks.push(m);
     this.build(m);
+    if (m.art) m.g.classList.add("art");
     // when the pen gets to it: after what it's drawing now, and after the buddy's flown there
     const now = performance.now();
-    if (this.reduced || drawn) {
+    if ((this.reduced || drawn) && !m.art) {
       // (all there at once: with reduced motion, or already drawn, by your finger)
       m.t0 = now - m.total - 1;
       m.drawn = true;
@@ -268,6 +276,182 @@ export class MarkLayer {
     return true;
   }
 
+  // ---------------------------------------------------------------- the artist's drawings (lib/art.js)
+
+  /** A drawing the artist is about to draw ({kind: "sketch", x, y, art: {box: [u0, v0, u1, v1], subject}}): the box it
+   *  goes in, in px round its anchor as it is on the screen now (where the thing it's on has got to since the frame
+   *  the model saw), kept all in view: off the screen's edges, the top bar and the card. Its strokes and fills come as
+   *  it's drawn (artPush). */
+  artStart(spec, m) {
+    const map = this.map();
+    const [ax, ay] = toScreen(map, spec.x, spec.y);
+    const b = spec.art.box;
+    const [bx0, by0] = toScreen(map, b[0], b[1]), [bx1, by1] = toScreen(map, b[2], b[3]);
+    // (the anchor now, and the box round it as it was round the model's point)
+    const [nx, ny] = toScreen(map, m.u, m.v);
+    let [x0, y0, x1, y1] = [Math.min(bx0, bx1) - ax + nx, Math.min(by0, by1) - ay + ny, Math.max(bx0, bx1) - ax + nx, Math.max(by0, by1) - ay + ny];
+    const safe = this.safe();
+    const lo = [10, safe.top + 8], hi = [map.W - 10, map.H - safe.bottom - 8];
+    if (hi[0] - lo[0] > 80 && hi[1] - lo[1] > 80) {
+      [x0, y0, x1, y1] = [Math.max(lo[0], x0), Math.max(lo[1], y0), Math.min(hi[0], x1), Math.min(hi[1], y1)];
+      // (a box that's mostly out of view: the clear part of the screen instead)
+      if (x1 - x0 < 60 || y1 - y0 < 60) [x0, y0, x1, y1] = [lo[0], lo[1], hi[0], hi[1]];
+    }
+    return {
+      live: true,
+      box: { x: x0 - nx, y: y0 - ny, w: x1 - x0, h: y1 - y0 },
+      at: [nx, ny], // (where its anchor was on the screen as it began)
+      view: null,
+      fit: null,
+      tEnd: 0, // when (ms after the mark's t0) the pen's done with what's come so far
+      last: null, // where the pen lifted last
+      n: 0, // elements read
+      shape: {
+        kind: "sketch", art: true, dot: false, ms: 0,
+        strokes: [], pens: [], times: [], colors: [], alphas: [], ghost: [],
+        fills: [], // {d, color, alpha, rule, box, t0, t1}
+        els: [], // each element: {fill: index | null, strokes: [index…]}
+        order: [], // what's painted, bottom to top: {f: fill} or {s: stroke}
+        parts: [{ kind: "drawing", name: spec.art.subject || "", from: 0, to: 0 }],
+        cache: { fills: [], strokes: [] }, // (what's finished, as Path2Ds, for a recorded clip: lib/markshape.js)
+      },
+    };
+  }
+
+  /** The artist's SVG's viewBox (before any of its elements: what they're fitted into the box by) */
+  artView(m, view) {
+    if (m.art && !m.art.fit && view?.w > 0 && view?.h > 0) m.art.view = { x: +view.x || 0, y: +view.y || 0, w: +view.w, h: +view.h };
+  }
+
+  /** One element of the artist's drawing (lib/svgart.js), as it comes: its strokes and fill, timed after what the pen
+   *  has still to draw (quicker when it's behind), and its ink on the screen. How many things it added. */
+  artPush(m, el) {
+    const a = m.art;
+    if (!a?.live || !this.marks.includes(m)) return 0;
+    a.fit ||= artFit(a.view, a.box);
+    const { strokes, fill } = artElement(el, a.fit, `${m.seed}:${a.n++}`);
+    if (!strokes.length && !fill) return 0;
+    const sh = a.shape;
+    const rel = performance.now() - m.t0;
+    // (the pen's behind: it draws quicker to catch up, so it's never far behind the artist)
+    const behind = a.tEnd - Math.max(0, rel);
+    const f = this.reduced ? 0 : behind > ART_BEHIND_MS ? clamp(ART_BEHIND_MS / behind, 0.22, 1) : 1;
+    let t = Math.max(a.tEnd, rel, 0);
+    const e = { fill: null, strokes: [] };
+    const add = (pts, pen, color, alpha, ghost, ms) => {
+      if (a.last) t += artLiftMs(Math.hypot(pts[0][0] - a.last[0], pts[0][1] - a.last[1])) * f;
+      const i = sh.strokes.length;
+      sh.strokes.push(pts);
+      sh.pens.push(pen);
+      sh.colors.push(color);
+      sh.alphas.push(alpha);
+      sh.ghost.push(ghost);
+      sh.times.push({ t0: t, t1: t + ms * f });
+      t += ms * f;
+      a.last = pts[pts.length - 1];
+      return i;
+    };
+    for (const s of strokes) {
+      const pts = pace(s.pts);
+      e.strokes.push(add(pts, s.pen, s.color, s.alpha, false, artDrawMs(strokeLength(pts))));
+    }
+    if (fill) {
+      let t0, t1;
+      if (strokes.length) {
+        // (coloured in as its outline closes)
+        t0 = Math.max(0, t - 90 * f);
+        t1 = t0 + 340 * Math.max(f, 0.4);
+      } else {
+        // (a shape with no outline: the pen scribbles across it and the colour floods in as it goes)
+        const g = add(scribble(fill.box, `${m.seed}:${a.n}`), GHOST_PEN, null, 0, true, artFillMs(fill.box));
+        ({ t0, t1 } = sh.times[g]);
+      }
+      e.fill = sh.fills.length;
+      sh.fills.push({ ...fill, t0, t1 });
+    }
+    a.tEnd = t;
+    sh.els.push(e);
+    if (e.fill != null) sh.order.push({ f: e.fill });
+    for (const i of e.strokes) sh.order.push({ s: i });
+    sh.ms = Math.max(t, ...(e.fill != null ? [sh.fills[e.fill].t1] : []), sh.ms);
+    sh.parts[0].to = sh.strokes.length;
+    const made = this.artNode(m, e);
+    for (const [i, node] of made) m.bodyPaths[i] = node;
+    return strokes.length + (fill ? 1 : 0);
+  }
+
+  /** One element's ink on the screen, under what comes after it: its fill (unseen until it's coloured in), then its
+   *  strokes (each drawn in by the pen); → [[stroke index, its paths]…] */
+  artNode(m, e) {
+    const sh = m.art.shape;
+    const g = el("g", { class: "el" }, m.body);
+    if (e.fill != null) {
+      const f = sh.fills[e.fill];
+      f.node = el("path", { class: "art-fill", d: f.d, fill: f.color, "fill-rule": f.rule, opacity: "0" }, g);
+      f.k = 0;
+    }
+    return e.strokes.map((i) => {
+      const st = el("g", { class: "st own" }, g);
+      st.style.setProperty("--c", sh.colors[i]);
+      const ink = el("path", { class: "ink" }, st);
+      if (sh.alphas[i] < 0.999) ink.setAttribute("opacity", sh.alphas[i].toFixed(3));
+      return [i, { halo: null, ink, k: -1 }];
+    });
+  }
+
+  /** All of the artist's drawing so far, on the screen again (a mark rebuilt) → the strokes' paths, by index */
+  artDom(m) {
+    const list = [];
+    for (const e of m.art.shape.els) for (const [i, node] of this.artNode(m, e)) list[i] = node;
+    return list;
+  }
+
+  /** The artist's drawing colouring in: each fill as far as it's come in `t` ms after the mark began (Infinity: all) */
+  renderFills(m, t) {
+    for (const f of m.art?.shape.fills || []) {
+      if (!f.node) continue;
+      const p = clamp((t - f.t0) / Math.max(1, f.t1 - f.t0), 0, 1);
+      const k = p >= 1 ? 1 : Math.round(p * 24) / 24;
+      if (k === f.k) continue;
+      f.k = k;
+      f.node.setAttribute("opacity", (f.alpha * k).toFixed(3));
+    }
+  }
+
+  /** The artist's done (or gave up): the drawing ends once the pen's drawn what came; one that drew nothing goes.
+   *  What was waiting for the pen is drawn after it. */
+  artEnd(m) {
+    const a = m.art;
+    if (!a?.live) return;
+    a.live = false;
+    if (!this.marks.includes(m)) return;
+    if (!a.shape.strokes.length && !a.shape.fills.length) {
+      this.clear((x) => x === m);
+      return;
+    }
+    const end = Math.max(a.tEnd, ...a.shape.fills.map((f) => f.t1));
+    a.shape.ms = end;
+    m.total = end;
+    if (m.phases[0]) m.phases[0].t1 = end;
+    this.repen();
+  }
+
+  /** When the pen's free again, and when each mark still waiting for it gets it (one after another, after what's
+   *  being drawn; a drawing still coming holds up what's after it) */
+  repen() {
+    const now = performance.now();
+    let free = now;
+    for (const x of [...this.marks].sort((p, q) => p.id - q.id)) {
+      if (x.drawn) continue;
+      if (!Number.isFinite(x.t0)) {
+        x.t0 = Number.isFinite(free) ? Math.max(now, free + HOP_MS) : Infinity;
+        x.delay = x.t0 - now;
+      }
+      free = Math.max(free, x.t0 + x.total);
+    }
+    this.penFree = free;
+  }
+
   /** Follow marks that were put on a frozen frame, from the frame `ref` was taken at (back to the live video) */
   follow(ref) {
     if (!this.tracker?.ready) return;
@@ -298,6 +482,11 @@ export class MarkLayer {
       }
       if (m.anchor) this.tracker?.drop(m.anchor);
       for (const id of m.wrongSpots || []) this.tracker?.drop(id);
+      // (an artist's drawing that's going: no more of it)
+      if (m.art?.live) {
+        m.art.live = false;
+        m.art.cancel?.();
+      }
       if (m.pin) this.ar?.drop(m.pin);
       if (as) {
         m.g.classList.add(as);
@@ -314,8 +503,7 @@ export class MarkLayer {
     }
     this.marks = keep;
     // (what's gone isn't waiting for the pen)
-    const now = performance.now();
-    this.penFree = Math.max(now, ...this.marks.filter((m) => !m.drawn).map((m) => m.t0 + m.total));
+    this.repen();
   }
 
   setDim(on) {
@@ -428,6 +616,11 @@ export class MarkLayer {
       m.shape = markShape("arrow", { seed: m.seed, angle: m.angle, length: Math.max(30, d - reachOut), gap: 10, w: 0, h: 0 });
       m.tail = m.shape.tail;
       m.built = { w: 0, h: 0 };
+    } else if (m.kind === "sketch" && m.art) {
+      // the artist's drawing: what's come of it so far (artPush adds the rest as it comes)
+      m.shape = m.art.shape;
+      m.sketchScale ||= m.scale || 1;
+      m.built = { w: 1, h: 1 };
     } else if (m.kind === "sketch") {
       // (its points, in pixels round the first one, as they are on the screen now)
       const [ax, ay] = toScreen(map, m.spec.x, m.spec.y);
@@ -449,9 +642,9 @@ export class MarkLayer {
       const g = el("g", { class: hl ? "st hl" : "st" }, parent);
       return { halo: hl ? null : el("path", { class: "halo" }, g), ink: el("path", { class: "ink" }, g), k: -1 };
     });
-    m.bodyPaths = paths(m.body, m.shape);
+    m.bodyPaths = m.shape.art ? this.artDom(m) : paths(m.body, m.shape);
     // (a stroke with a colour of its own: a pink heart, your finger's ink)
-    m.shape.colors?.forEach((c, i) => {
+    if (!m.shape.art) m.shape.colors?.forEach((c, i) => {
       if (!c || !m.bodyPaths[i]) return;
       const g = m.bodyPaths[i].ink.parentNode;
       g.style.setProperty("--c", c);
@@ -485,7 +678,12 @@ export class MarkLayer {
       phases.push({ type: "write", t0: t, t1: t + ms });
       t += ms + GAP_MS;
     };
-    if (m.kind === "note") {
+    if (m.shape.art) {
+      // (the artist's: one phase, as long as what's come so far; open-ended while more's coming)
+      const end = m.art.live ? Infinity : m.shape.ms;
+      phases.push({ type: "ink", which: "body", shape: m.shape, t0: 0, t1: end });
+      t = end + GAP_MS;
+    } else if (m.kind === "note") {
       write();
       ink("body", m.shape);
     } else {
@@ -496,14 +694,16 @@ export class MarkLayer {
     m.phases = phases;
     m.total = Math.max(0, t - GAP_MS);
     // (a mark redrawn after it was drawn, or with reduced motion: all at once)
-    if (m.drawn || this.reduced) {
+    if (m.drawn || (this.reduced && !m.art?.live)) {
       this.renderInk(m, Infinity);
+      if (m.art) this.renderFills(m, Infinity);
       m.dot?.classList.add("on");
       m.g.classList.add("drawn");
     }
-    // how far the drawing reaches round its target (its label goes outside it)
+    // how far the drawing reaches round its target (its label goes outside it; the artist's: the box it goes in)
     const pts = [...m.shape.strokes, ...(act?.strokes || [])].flat();
-    m.extent = pts.length
+    const ab = m.art?.box;
+    m.extent = ab ? { x0: ab.x, y0: ab.y, x1: ab.x + ab.w, y1: ab.y + ab.h } : pts.length
       ? { x0: Math.min(...pts.map((p) => p[0])), y0: Math.min(...pts.map((p) => p[1])), x1: Math.max(...pts.map((p) => p[0])), y1: Math.max(...pts.map((p) => p[1])) }
       : { x0: -20, y0: -20, x1: 20, y1: 20 };
   }
@@ -653,8 +853,21 @@ export class MarkLayer {
       // the stroke under way (or, between two, on its way from one to the next)
       const local = t - ph.t0;
       const times = ph.shape.times;
+      // (the artist's drawing, before its first stroke: in the middle of where it goes)
+      if (!times.length) {
+        const b = m.art?.box;
+        const q = b ? xf(m.M, b.x + b.w / 2, b.y + b.h / 2) : [0, 0];
+        return { at: [sx + q[0], sy + q[1]], writing: false, waiting: true };
+      }
       let i = times.findIndex((s) => local <= s.t1);
-      if (i < 0) i = times.length - 1;
+      if (i < 0) {
+        // (the artist's drawing, with more to come: where the pen lifted last)
+        if (ph.shape.art && m.art?.live) {
+          const q = xf(m.M, ...tipAt(ph.shape.strokes[times.length - 1], 1));
+          return { at: [sx + q[0], sy + q[1]], writing: false, waiting: true };
+        }
+        i = times.length - 1;
+      }
       const s = times[i];
       let p;
       if (local < s.t0 && i > 0) {
@@ -816,11 +1029,22 @@ export class MarkLayer {
           this.renderInk(m, Infinity);
           this.renderWrite(m, 1);
           m.dot?.classList.add("on");
+          if (m.art) {
+            // (the artist's drawing, finished: a glow across it, and the buddy's pleased)
+            this.renderFills(m, Infinity);
+            m.g.classList.add("art-done");
+            this.onArtDone?.(m);
+          }
         } else if (t >= 0) {
           m.inked = true;
           this.renderInk(m, t);
+          if (m.art) this.renderFills(m, t);
           if (t > (m.phases[0]?.t1 ?? 0) * 0.5) m.dot?.classList.add("on");
-          if (!this.pen) this.pen = { ...this.tipOf(m, t), mark: m };
+          if (!this.pen) {
+            // (between the artist's strokes, waiting for the next: hovering by where it lifted, thinking)
+            const tip = this.tipOf(m, t);
+            this.pen = tip?.waiting ? { at: tip.at, mark: m, coming: true, inMs: 0, waiting: true } : { ...tip, mark: m };
+          }
         } else if (!this.pen) {
           // coming: the pen's on its way to where it starts
           const first = m.phases[0];

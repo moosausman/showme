@@ -239,6 +239,11 @@ export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, co
   if (M) ctx.transform(M[0], M[2], M[1], M[3], 0, 0);
   ctx.globalAlpha = alpha;
   ctx.lineJoin = "round";
+  if (shape.art) {
+    drawArt(ctx, shape, t, alpha);
+    ctx.restore();
+    return;
+  }
   const parts = [[shape, t], ...(shape.action?.strokes.length ? [[shape.action, t - shape.ms]] : [])];
   // (the current step's ink: the logo's gradient across the whole drawing, as on screen)
   let grad = null;
@@ -282,6 +287,33 @@ export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, co
     ctx.stroke();
   }
   ctx.restore();
+}
+
+/** The artist's drawing (marks.js artPush) on a canvas, as it was `t` ms in: each element's fill (as far as it's
+ *  coloured in) then its strokes (as far as they're drawn), bottom to top, in its own colours. What's finished is kept
+ *  (its Path2D), so a long clip doesn't outline every stroke again every frame. */
+function drawArt(ctx, shape, t, alpha) {
+  const prog = progressAt(shape.times, t);
+  // (the drawing's own cache: a recorded clip draws a copy of the shape each frame, the cache in it the same object)
+  const done = shape.cache || { fills: [], strokes: [] };
+  for (const o of shape.order) {
+    if (o.f != null) {
+      const f = shape.fills[o.f];
+      const p = clamp((t - f.t0) / Math.max(1, f.t1 - f.t0), 0, 1);
+      if (p <= 0) continue;
+      ctx.globalAlpha = alpha * f.alpha * p;
+      ctx.fillStyle = f.color;
+      ctx.fill((done.fills[o.f] ||= new Path2D(f.d)), f.rule || "nonzero");
+      continue;
+    }
+    const i = o.s;
+    if (shape.ghost[i] || prog[i] <= 0) continue;
+    const path = prog[i] >= 1 ? (done.strokes[i] ||= new Path2D(inkPath(shape.strokes[i], shape.pens[i], 1))) : new Path2D(inkPath(shape.strokes[i], shape.pens[i], prog[i]));
+    ctx.globalAlpha = alpha * (shape.alphas[i] ?? 1);
+    ctx.fillStyle = shape.colors[i] || INK;
+    ctx.fill(path);
+  }
+  ctx.globalAlpha = alpha;
 }
 
 /** The handwriting's font: Max's (Patrick Hand, then Excalifont for what it hasn't) */
