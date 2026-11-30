@@ -528,7 +528,7 @@ body.
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-23 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+24 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
 side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
 frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
 each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
@@ -538,6 +538,9 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   masked by it while it's there and never when it isn't; a fingertip on the port lights the arrow up with its ting;
   pointing at the remote while holding the button shows the ring on it and tells the model.
 - **Outlines:** a stand-in segmenter's outline: the loop goes round that shape, not an oval.
+- **Checks (Claude), with a stand-in hand:** your hand at the port, then away: a look within half a second, with the
+  before picture; its unsure "done" gets a second opinion from Sonnet, and the task finishes.
+- **Recorded clips** cut the ink out under your hand, as the screen does.
 - **Hands-free:** its own browser, with a fake mic playing a voice-like WAV: a turn each time it plays (with the half
   second before it noticed), the click in it ignored, the button pausing it and closing the mic.
 - **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (nine tools), a frame a second,
@@ -568,7 +571,7 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **Push to talk** (tap mode), **History, the share card, a recorded clip and settings**, **AR mode** (a mark pinned
   in 3D from a frame seen 1.2 s earlier stays on the button, with a stand-in WebXR device), **the access code**.
 
-Latest full run: 23/23 and 124/124. Ink on the surface turned with the camera to within 0.08° (median), 0.17° (p90)
+Latest full run: 24/24 and 124/124. Ink on the surface turned with the camera to within 0.08° (median), 0.17° (p90)
 over turns of 6.8°. Marks on the moving camera: the port's arrow median 1.6%, p90 2.4%; the Input
 button's circle median 1.6%, p90 2.3% of the screen's width; in AR, median 1.0%. "Live, scripted" passed 12 runs out
 of 12 (arrow p90 2.3–2.4% each time); it used to fail its p90 limit (7%) about one run in five, after a re-point from

@@ -875,6 +875,29 @@ await test("hands: the ink goes under your fingers; your fingertip on the target
   const touched = await page.evaluate(() => ({ lock: window.__showme.sound.stats.lock, touches: window.__showme.S.touches }));
   await shot(page, "hands-2-touch");
   check(touched.lock >= 1 && touched.touches === 1, `no "that's it": ${JSON.stringify(touched)}`);
+  // a recorded clip has the ink under the hand too: its ink layer has a hole where the hand is
+  const clip = await page.evaluate(async () => {
+    const rec = window.__showme.recorder;
+    rec.start();
+    await new Promise((r) => setTimeout(r, 700));
+    const L = rec.layer, k = rec.k, m = window.__measure();
+    const sh = window.__showme.marks.handShapes[0];
+    const out = { layer: !!L };
+    if (L && sh) {
+      const g = L.getContext("2d");
+      // the middle of the palm: under the hand; anything drawn there was cut out
+      const palm = sh.palm.reduce((a, p) => [a[0] + p[0] / sh.palm.length, a[1] + p[1] / sh.palm.length], [0, 0]);
+      out.underHand = g.getImageData(Math.round(palm[0] * k), Math.round(palm[1] * k), 1, 1).data[3];
+      const all = g.getImageData(0, 0, L.width, L.height).data;
+      let inked = 0;
+      for (let i = 3; i < all.length; i += 4 * 97) if (all[i] > 0) inked++;
+      out.inked = inked;
+      out.port = m.hdmi;
+    }
+    await rec.stop();
+    return out;
+  });
+  check(clip.layer && clip.underHand === 0 && clip.inked > 0, `the clip's ink wasn't cut out under the hand: ${JSON.stringify(clip)}`);
   // 3. pointing at the remote while holding the talk button: the ring shows, the frame has it, the model's told
   await page.evaluate(() => (window.__fakeHands = "point"));
   await page.waitForFunction(() => window.__showme.hands.pointing(), null, { timeout: 3000 });

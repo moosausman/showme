@@ -754,7 +754,9 @@ export class MarkLayer {
       this.spring(m, toScreen(map, m.u, m.v), dt);
       const [sx, sy] = m.shown;
       // the surface under it: its drawing turns and tilts with the thing (eased, so the tracker's jitter doesn't show)
-      const target = m.anchor ? surfaceMatrix(this.tracker.surface?.(m.anchor), SURFACE) : IDENTITY;
+      // (when the tracker can't say, it keeps the turn it had rather than swinging back flat)
+      const J = m.anchor ? this.tracker.surface?.(m.anchor) : null;
+      const target = J ? surfaceMatrix(J, SURFACE) : m.anchor ? m.xf : IDENTITY;
       if (this.reduced) m.xf = target;
       else m.xf = ease(m.xf, target, 1 - Math.exp(-dt / SURFACE.followMs)) || m.xf;
       m.M = scaled(m.xf, m.kind === "sketch" ? (m.scale || 1) / (m.sketchScale || 1) : 1);

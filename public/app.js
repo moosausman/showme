@@ -128,8 +128,10 @@ const buddy = new Buddy(overlay, bounds, { onFly: (dx, ms) => sound.whoosh(dx, m
 // (a new mark draws itself in once the buddy has flown to it)
 marks.drawDelay = (sx, sy) => buddy.delayFor(sx, sy);
 
-const hands = new Hands({ mode: params.get("hands") });
-const outliner = new Outliner({ mode: params.get("outline") });
+// (Settings → "Hands and outlines" off, or ?hands=off / ?outline=off, and they're not loaded, or not used once they are)
+const hands = new Hands({ mode: params.get("hands") ?? (S.settings.vision === false ? "off" : null) });
+const outliner = new Outliner({ mode: params.get("outline") ?? (S.settings.vision === false ? "off" : null) });
+const visionOn = (which) => !!params.get(which) || S.settings.vision !== false;
 marks.occlude(buddy.wrap);
 window.__showme = { S, marks, buddy, tracker, grabber, sound, meter, hands, outliner, get client() { return client; }, get talk() { return talk; } };
 
@@ -845,8 +847,14 @@ async function startLive() {
   setPhase("connecting");
   banner(null);
   // your hands (the ink goes under them; pointing; checks), then outlines of what's ringed: loaded in the background,
-  // one after the other, and used once they're ready
-  hands.start().then(() => outliner.start());
+  // one after the other, a moment after the session's up (not competing with its first answer for the connection),
+  // and used once they're ready
+  setTimeout(() => {
+    if (S.mode !== "live" || S.phase === "idle") return;
+    if (visionOn("hands")) hands.mode = params.get("hands") || null;
+    if (visionOn("outline")) outliner.mode = params.get("outline") || null;
+    (visionOn("hands") ? hands.start() : Promise.resolve()).then(() => visionOn("outline") && outliner.start());
+  }, MOCK ? 0 : 2500);
   const engine = MOCK === "live" ? "mock" : liveEngine();
   S.engine = engine;
   if (!engine) return fallBack("Live mode needs a Claude or Gemini key on the server. Switched to snapshot mode.");
@@ -1827,7 +1835,7 @@ async function settingsSheet() {
           if (v === "free") armHandsFree();
           else talk.disarm();
         }),
-        h("small", {}, "The mic is only on while you talk; the phone's mic light shows it.")),
+        h("small", {}, "Hold or tap: the mic is only on while you talk. Hands-free: it stays on, listening for you. The phone's mic light shows it either way.")),
       h("label", { class: "field" }, "Live mode runs on", select("set-engine", [["claude", "Claude"], ["gemini", "Gemini Live"]], st.engine, (v) => changed({ engine: v }, "This starts with the next session.")),
         h("small", {}, "Claude answers each thing you say, and checks the step when it sees you do something. Gemini Live talks back instantly, but needs a Gemini key on the server.")),
       claudeFields(st, select, changed),
@@ -1852,6 +1860,16 @@ async function settingsSheet() {
           changed({ sounds: v === "on" });
           sound.muted = v !== "on";
         })),
+      h("label", { class: "field" }, "Hands and outlines",
+        select("set-vision", [["on", "On: ink goes under your hand, point with your finger, outlines"], ["off", "Off"]], st.vision === false ? "off" : "on", (v) => {
+          changed({ vision: v === "on" });
+          if (v !== "on") {
+            marks.setHands([]);
+            hands.clear();
+            S.pointing = null;
+          }
+        }),
+        h("small", {}, "Found on this phone, nothing sent anywhere. About 23 MB to download the first time.")),
       h("label", { class: "field" }, "Timings and tracking on screen (debug)",
         select("set-debug", [["off", "Off"], ["on", "On (from the next start)"]], st.debug ? "on" : "off", (v) => changed({ debug: v === "on" }))),
     );
@@ -1948,13 +1966,14 @@ const recorder = new Recorder({
   sound,
   scene: () => {
     const src = S.ar ? S.ar.camera : S.frozen ? frozen : video;
-    return { source: src, iw: src.videoWidth || src.width, ih: src.videoHeight || src.height, marks: marks.marks, buddy, root: app, spot: marks.spot };
+    return { source: src, iw: src.videoWidth || src.width, ih: src.videoHeight || src.height, marks: marks.marks, buddy, root: app, spot: marks.spot, hands: marks.handShapes, reticle: S.reticleAt || null };
   },
   onTick: (ms) => {
     const sec = Math.floor(ms / 1000);
     $("rec-time").textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
   },
 });
+window.__showme.recorder = recorder;
 
 function startRecording() {
   if (!canRecord()) return toast("This browser can't record clips.");
@@ -2202,7 +2221,7 @@ function timingText() {
 function seeHands(vw, vh, now) {
   // (only when there's something for it to do: marks to go under, or you talking, to point while you do; the battery)
   const wanted = marks.marks.some((m) => m.step >= 0 || m.spec.finger) || talk.active;
-  if (!hands.ready || !wanted || S.frozen || S.ar || S.phase === "idle" || S.mode !== "live") {
+  if (!hands.ready || !visionOn("hands") || !wanted || S.frozen || S.ar || S.phase === "idle" || S.mode !== "live") {
     if (marks.handShapes.length) marks.setHands([]);
     S.pointing = null;
     return;
@@ -2227,7 +2246,7 @@ function seeHands(vw, vh, now) {
 /** A circle or box mark just placed: the outline of the thing it rings (outline.js), for the pen to go round instead
  *  of an oval; looked at on the next frame, while the buddy's still flying there */
 function traceOutline(m) {
-  if (!outliner.ready || S.frozen || S.ar) return;
+  if (!outliner.ready || !visionOn("outline") || S.frozen || S.ar) return;
   requestAnimationFrame(() => {
     const vw = video.videoWidth, vh = video.videoHeight;
     if (!vw || !marks.marks.includes(m) || m.drawn) return;
@@ -2303,9 +2322,11 @@ function placeReticle(now) {
   const p = S.pointing || S.pointedInTalk;
   const show = !!p && (talk.active || (S.pointedInTalk && now - S.pointedInTalk.last < 1500)) && !S.frozen;
   reticle.classList.toggle("on", show);
+  S.reticleAt = null;
   if (!show) return;
   const [x, y] = toScreen(marks.map(), p.at[0], p.at[1]);
   reticle.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
+  S.reticleAt = [x, y];
 }
 
 const INK_FADE_MS = 25000; // your drawing goes this long after you made it
@@ -2359,9 +2380,12 @@ function drawingDone(strokes) {
 
 /** What you drew, on each frame that goes to the model (in your colour, so it can tell it's yours) */
 grabber.overlay = (ctx, w, h) => {
-  // where you're pointing with your finger, while you talk: a cyan ring on the spot
-  const p = S.pointing || S.pointedInTalk;
-  if (p && (talk.active || S.pointedInTalk)) {
+  // where you're pointing with your finger, while you talk (or just after: the frame that goes with what you said): a
+  // cyan ring on the spot
+  const recent = S.pointedInTalk && performance.now() - S.pointedInTalk.last < 4000 ? S.pointedInTalk : null;
+  if (S.pointedInTalk && !recent && !talk.active) S.pointedInTalk = null;
+  const p = talk.active ? S.pointing || recent : recent;
+  if (p) {
     const r = Math.max(w, h) * 0.03;
     ctx.save();
     for (const [color, width] of [["rgba(0,0,0,0.6)", 7], [FINGER, 3.5]]) {
