@@ -14,7 +14,7 @@
   <img alt="Gemini Live" src="https://img.shields.io/badge/optional-Gemini%20Live-7c8cff?style=flat-square">
   <img alt="MediaPipe on device" src="https://img.shields.io/badge/on%20device-MediaPipe-6fd19a?style=flat-square">
   <img alt="Cloudflare Workers" src="https://img.shields.io/badge/runs%20on-Cloudflare%20Workers-F38020?style=flat-square">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-124%20unit%20%C2%B7%2024%20end--to--end-6fd19a?style=flat-square">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-124%20unit%20%C2%B7%2025%20end--to--end-6fd19a?style=flat-square">
 </p>
 
 <p align="center">
@@ -228,7 +228,7 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (124 unit tests); Playwright with Chromium's fake camera and mic (24 end-to-end tests) |
+| **Tests** | `node:test` (124 unit tests); Playwright with Chromium's fake camera and mic (25 end-to-end tests) |
 
 ## Testing
 

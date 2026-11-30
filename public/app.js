@@ -1453,18 +1453,26 @@ function keepCode(c) {
 }
 
 async function api(path, opts = {}) {
+  // (a request that hangs, on a phone's patchy connection, gives up instead of holding everything after it up: a step
+  // check waiting for an answer that never comes stopped every check after it)
+  const { timeoutMs = 90000, ...rest } = opts;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
   let res;
   try {
-    res = await fetch(path, { ...opts, headers: { "content-type": "application/json", "x-access-code": code() || S.code || "", ...(opts.headers || {}) } });
+    res = await fetch(path, { ...rest, signal: ctl.signal, headers: { "content-type": "application/json", "x-access-code": code() || S.code || "", ...(rest.headers || {}) } });
   } catch {
+    clearTimeout(timer);
+    if (ctl.signal.aborted) throw Object.assign(new Error("The server took too long to answer."), { status: 0, timeout: true });
     throw Object.assign(new Error(navigator.onLine ? "Couldn't reach the server." : "You're offline."), { status: 0 });
   }
   let data = null;
   try {
     data = await res.json();
   } catch {
-    /* not JSON */
+    /* not JSON (or it timed out reading it) */
   }
+  clearTimeout(timer);
   if (!res.ok) {
     throw Object.assign(new Error(data?.message || data?.error || `HTTP ${res.status}`), { status: res.status, code: data?.error, retryAfter: data?.retryAfter });
   }
@@ -1473,12 +1481,20 @@ async function api(path, opts = {}) {
 
 /** A streamed request (newline-delimited JSON): the Response, once its headers are in */
 async function apiStream(path, body) {
+  // (the answer has to start within 30 s and be done within 3 minutes, or it's given up: a turn that hangs would keep
+  // showme "thinking" for good, with no checks and no new turns)
+  const ctl = new AbortController();
+  const start = setTimeout(() => ctl.abort(), 30000);
+  setTimeout(() => ctl.abort(), 180000);
   let res;
   try {
-    res = await fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-access-code": code() || S.code || "" }, body: JSON.stringify(body) });
+    res = await fetch(path, { method: "POST", signal: ctl.signal, headers: { "content-type": "application/json", "x-access-code": code() || S.code || "" }, body: JSON.stringify(body) });
   } catch {
+    clearTimeout(start);
+    if (ctl.signal.aborted) throw Object.assign(new Error("The server took too long to answer."), { status: 0, timeout: true });
     throw Object.assign(new Error(navigator.onLine ? "Couldn't reach the server." : "You're offline."), { status: 0 });
   }
+  clearTimeout(start);
   if (!res.ok) {
     const data = await res.json().catch(() => null);
     throw Object.assign(new Error(data?.message || data?.error || `HTTP ${res.status}`), { status: res.status, code: data?.error });

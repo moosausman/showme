@@ -109,6 +109,7 @@ export class Pointer {
 
   ask({ image, w, h, label, step, hint, refine, notHere }) {
     return this.api("/api/point", {
+      timeoutMs: 15000, // (a mark found later than this would land where the thing was, not where it is)
       method: "POST",
       body: JSON.stringify({ image, width: w, height: h, label: label || "the target", step, hint, refine, not_here: notHere, ...this.choice() }),
     });

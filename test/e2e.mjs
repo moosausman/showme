@@ -985,6 +985,42 @@ await test("checks (Claude): your hand leaving the target is looked at at once, 
   await context.close();
 });
 
+await test("checks (Claude): a check that never gets an answer gives up after 12 s, and the next one goes", async () => {
+  const { context, page } = await phone();
+  const checks = [];
+  await page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: false, providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [], jobs: { plan: { model: "claude-sonnet-5-5", effort: "low" } } } }));
+  await page.route("**/api/ping", (r) => r.fulfill({ json: { ok: true } }));
+  let turns = 0;
+  await page.route("**/api/turn", (r) => {
+    turns++;
+    const reply = turns === 1
+      ? { say: "Plug it in here.", actions: [
+          { name: "set_steps", args: { steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in the port" }] } },
+          { name: "point_at", args: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: [600, 420] }] } }] }
+      : { say: "", actions: [] };
+    r.fulfill({ body: ndjsonTurn(reply, { audio: false }), headers: { "content-type": "application/x-ndjson" } });
+  });
+  // the first check hangs (a stalled connection); the next gets an answer
+  await page.route("**/api/check", (r) => {
+    checks.push(Date.now());
+    if (checks.length === 1) return; // (never answered)
+    r.fulfill({ json: { status: "not_yet", what_is_off: "", confidence: 0.8, model: "claude-haiku-5-5" } });
+  });
+  await page.goto(`${BASE}/?code=test&checkms=1500&debug=1&speak=0`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => window.__showme.client.sendText("How do I connect this to the TV?"));
+  await page.waitForFunction(() => window.__showme.marks.marks.some((m) => m.kind === "arrow"), null, { timeout: 10000 });
+  await page.waitForFunction(() => (window.__showme.client.checkErrors || 0) >= 1, null, { timeout: 20000 });
+  const err = await page.evaluate(() => window.__showme.client.checkError);
+  await page.waitForTimeout(3500);
+  console.log(`     checks at ${checks.map((t) => t - checks[0]).join(", ")} ms; the first gave up: ${err.message}`);
+  check(/too long/.test(err.message), `the hung check didn't time out: ${JSON.stringify(err)}`);
+  check(checks.length >= 2 && checks[1] - checks[0] >= 11000 && checks[1] - checks[0] < 17000, `the next check didn't go after the hung one gave up: ${checks.map((t) => t - checks[0])}`);
+  await context.close();
+});
+
 await test("outlines: a loop goes round the thing's own shape (the segmenter's outline), and not when it isn't believable", async () => {
   const { context, page } = await phone();
   // a stand-in segmenter: a lopsided diamond round the point it's asked about (no oval looks like that)

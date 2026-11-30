@@ -353,6 +353,7 @@ export class ClaudeLive extends EventTarget {
     try {
       const res = await this.api("/api/check", {
         method: "POST",
+        timeoutMs: 12000, // (a look that takes longer than this is out of date anyway: the next one goes)
         body: JSON.stringify({
           image: f.b64, width: f.w, height: f.h, ...(shot?.thumb ? { thumb: shot.thumb } : {}), ...(shot?.before ? { before: shot.before } : {}),
           step: { text: step.text, done_when: step.done_when, common_mistakes: step.common_mistakes || [] },
