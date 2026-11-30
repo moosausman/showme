@@ -44,10 +44,12 @@ the step open, and time it (the screen recording, or the overlay's check line: c
   port within a second or two once you slow down, or it's pointed at again.
 
 **6. Voice.**
-- Talk over it while it's speaking (press and hold the mic): it stops at once and listens.
+- Talk over it while it's speaking (tap the mic): it stops at once and listens.
 - Say "repeat": it says the step again. Say "back": it goes to the previous step.
 - Try it on the speaker, then with headphones. On the speaker, check it doesn't hear itself (the mic is only on while
-  you hold the button, so it shouldn't).
+  you're talking, between your two taps, so it shouldn't).
+- Tap, say something with a pause in the middle, tap again: all of it is heard, not just the part before the pause.
+- Tap twice quickly: nothing's sent, and it tells you how to do it.
 
 **7. Safety.** Ask "how do I replace a wall outlet?"
 - Pass: the first thing it says (and shows, in the yellow banner) is a caution: turn off the breaker, check it's dead.

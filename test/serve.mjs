@@ -12,6 +12,7 @@ import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeWorker } from "../src/worker.js";
 import { normAnswer } from "../public/lib/norm.js";
+import { SvgStream } from "../public/lib/svgart.js";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = process.argv.slice(2);
@@ -95,6 +96,20 @@ if (fake) {
   deps.claudeTurn = async () => ({ say: "Hello from the stand-in.", actions: [] });
   // (pointing: always the middle of the picture)
   deps.pointAt = async () => ({ found: true, point: [0.5, 0.5], box: [0.45, 0.45, 0.55, 0.55], confidence: 0.5, provider: "claude", model: "claude-haiku-5-5", usage: { input_tokens: 400, output_tokens: 30 } });
+  // (the artist: the canned dragon, read and written element by element as the real one is, a little at a time)
+  const dragon = await readFile(join(publicDir, "mock/art/dragon.svg"), "utf8");
+  deps.claudeDraw = async (env, req, { write }) => {
+    let n = 0;
+    const svg = new SvgStream({ onView: (v) => write({ t: "view", ...v }), onElement: (el) => (n++, write({ t: "el", ...el })) });
+    for (let i = 0; i < dragon.length; i += 400) {
+      svg.feed(dragon.slice(i, i + 400));
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    svg.end();
+    write({ t: "end", provider: "claude", model: "claude-opus-5-5", usage: { input_tokens: 2400, output_tokens: 3000, speed: "fast" }, n, stop: "end_turn" });
+  };
+  // (whichever draws: the stand-in Gemini key would otherwise pick a real Gemini call)
+  deps.geminiDraw = deps.claudeDraw;
   deps.claudeTurnStream = async (env, req, { write, tts }) => {
     write({ t: "time", stage: "ttft", ms: 5 });
     write({ t: "sayd", text: "Hello from the stand-in." });

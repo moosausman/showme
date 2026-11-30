@@ -33,7 +33,13 @@ if (!existsSync(videoFile)) {
   console.log("making the fake camera video…");
   await run("node", [`${root}test/make-video.mjs`]);
 }
-const truth = JSON.parse(await readFile(`${root}test/videos/truth.json`, "utf8"));
+let truth = JSON.parse(await readFile(`${root}test/videos/truth.json`, "utf8"));
+if (!truth.truth?.[0]?.ports) {
+  // (an older truth.json, from before it had every port: made again, the same video with more truth)
+  console.log("making the fake camera video's truth again…");
+  await run("node", [`${root}test/make-video.mjs`]);
+  truth = JSON.parse(await readFile(`${root}test/videos/truth.json`, "utf8"));
+}
 
 function run(cmd, args) {
   return new Promise((resolve, reject) => {
@@ -104,6 +110,8 @@ function vision(T) {
       f,
       hdmi: { point: [Math.round(t.hdmi[1] * 1000), Math.round(t.hdmi[0] * 1000)] },
       input: { box: [t.input[1] - hy, t.input[0] - hx, t.input[1] + hy, t.input[0] + hx].map((v) => Math.round(v * 1000)) },
+      // (every port on the laptop's side, for labelling them all)
+      ...Object.fromEntries(Object.entries(t.ports || {}).map(([k, p]) => [k, { point: [Math.round(p[1] * 1000), Math.round(p[0] * 1000)] }])),
     };
   };
   window.__measure = () => {
@@ -231,7 +239,8 @@ await test("live (scripted): marks stick to the port and auto-advance", async ()
 
 await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resumed reconnect", async () => {
   const { context, page } = await phone();
-  await context.addInitScript(() => localStorage.setItem("showme:settings", JSON.stringify({ voice: "Kore", lang: "fr-FR" })));
+  // (hold to talk, chosen: this checks holding the button; tap mode has its own test)
+  await context.addInitScript(() => localStorage.setItem("showme:settings", JSON.stringify({ voice: "Kore", lang: "fr-FR", talk: "hold", talkChosen: true })));
   const conns = [];
   await page.routeWebSocket(/generativelanguage\.googleapis\.com/, (ws) => {
     const c = { url: ws.url(), setup: null, frames: 0, audio: 0, texts: [], responses: [], events: [] };
@@ -294,7 +303,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   report.protocol = conns.map((c) => ({ url: c.url.replace(/access_token=[^&]+/, "access_token=…"), frames: c.frames, audio: c.audio, responses: c.responses, texts: c.texts, handle: c.setup?.sessionResumption?.handle ?? null }));
   const [a, b] = conns;
   check(a && a.url.includes("BidiGenerateContentConstrained?access_token=auth_tokens%2Ffake"), `first connection URL: ${a?.url}`);
-  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 9, "setup missing model or tools");
+  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 10, "setup missing model or tools");
   check(a.frames >= 3 && a.frames <= 6, `expected ~1 frame a second, got ${a.frames} in ~4 s`);
   check(before === 0, `audio was sent before the button was held (${before} chunks)`);
   check(afterTap.length === 0, `a 90 ms tap sent something: ${afterTap}`);
@@ -394,6 +403,320 @@ function ndjsonTurn(reply, { audio = false, model = "claude-sonnet-5-5" } = {}) 
   return lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
 }
 
+// ---------------------------------------------------------------- speech: tap to talk, every ear, every failure
+
+/** A stand-in for the browser's own speech recognition (used with no ElevenLabs): it hears "show me", stops by
+ *  itself after a moment (as browsers do on a pause), and when started again hears "the port"; stopped, it ends */
+function fakeRecognition() {
+  window.__srN = 0; // (which time it's been started: a test can set it back)
+  class FakeSR {
+    constructor() {
+      this.continuous = false;
+      this.interimResults = false;
+      this.lang = "";
+      window.__srStarts = (window.__srStarts || 0) + 1;
+    }
+    start() {
+      const k = window.__srN++;
+      this.timers = [];
+      const words = k === 0 ? "show me" : "the port";
+      const result = (final) => ({ results: [Object.assign([{ transcript: words }], { isFinal: final })] });
+      this.timers.push(setTimeout(() => this.onresult?.(result(false)), 250));
+      this.timers.push(setTimeout(() => this.onresult?.(result(true)), 600));
+      // (the first one stops by itself, as a browser does on a pause)
+      if (k === 0) this.timers.push(setTimeout(() => this.onend?.(), 900));
+    }
+    stop() {
+      this.timers.forEach(clearTimeout);
+      setTimeout(() => this.onend?.(), 30);
+    }
+    abort() {
+      this.timers?.forEach(clearTimeout);
+    }
+  }
+  window.SpeechRecognition = FakeSR;
+  window.webkitSpeechRecognition = FakeSR;
+}
+
+await test("speech: tap to talk is the default (tap, say it, tap again); each ear hears it, a failing one falls back to the next, and nothing's lost without a word", async () => {
+  // a Claude session with stand-ins for the server: its turns (recorded), realtime speech-to-text (a socket that
+  // does as it's told), batch speech-to-text (answers as told), with or without ElevenLabs
+  const session = async ({ rt = "ok", listen = "ok", elevenlabs = true, settings = null, recognition = false, turnMs = 250, audio = false } = {}) => {
+    const { context, page } = await phone();
+    if (settings) await context.addInitScript((st) => localStorage.setItem("showme:settings", JSON.stringify(st)), settings);
+    if (recognition) await context.addInitScript(fakeRecognition);
+    const calls = { turn: [], listen: 0, stt: 0, rt: [] };
+    await page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs, providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [{ id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel" }], jobs: { plan: { model: "claude-sonnet-5-5", effort: "low" } } } }));
+    await page.route("**/api/ping", (r) => r.fulfill({ json: { ok: true } }));
+    await page.route("**/api/check", (r) => r.fulfill({ json: { status: "not_yet", what_is_off: "", confidence: 0.5 } }));
+    await page.route("**/api/say", (r) => r.fulfill({ body: Buffer.alloc(9600), headers: { "content-type": "audio/pcm;rate=24000" } }));
+    await page.route("**/api/turn", async (r) => {
+      const body = JSON.parse(r.request().postData());
+      calls.turn.push({ said: body.said, at: Date.now() });
+      await new Promise((res) => setTimeout(res, turnMs));
+      r.fulfill({ body: ndjsonTurn({ say: `You said: ${body.said}`, actions: [] }, { audio }), headers: { "content-type": "application/x-ndjson" } });
+    });
+    await page.route("**/api/listen**", (r) => {
+      calls.listen++;
+      if (listen === "fail") return r.fulfill({ status: 503, json: { error: "listen_failed", message: "ElevenLabs is busy" } });
+      r.fulfill({ json: { text: listen === "empty" ? "" : "What now?", language: "eng" } });
+    });
+    await page.route("**/api/stt-token", (r) => {
+      calls.stt++;
+      if (rt === "no-token") return r.fulfill({ status: 500, json: { error: "stt_token_failed" } });
+      r.fulfill({ json: { token: "single-use", url: "wss://api.elevenlabs.io/v1/speech-to-text/realtime", model: "scribe_v2_realtime" } });
+    });
+    await page.routeWebSocket(/api\.elevenlabs\.io/, (ws) => {
+      const c = { chunks: 0, commits: 0 };
+      calls.rt.push(c);
+      ws.onMessage((raw) => {
+        const msg = JSON.parse(String(raw));
+        if (msg.commit) {
+          c.commits++;
+          // ("ok": the words; "silent": never answers; "empty": answers with no words)
+          if (rt === "ok") setTimeout(() => ws.send(JSON.stringify({ message_type: "committed_transcript", text: "Which one is it?" })), 80);
+          if (rt === "empty") setTimeout(() => ws.send(JSON.stringify({ message_type: "committed_transcript", text: "" })), 80);
+        } else if (msg.message_type === "input_audio_chunk" && ++c.chunks === 5 && rt === "ok") ws.send(JSON.stringify({ message_type: "partial_transcript", text: "Which one" }));
+      });
+    });
+    await page.goto(`${BASE}/?code=test&debug=1`);
+    await page.click("#btn-start");
+    await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+    await page.waitForTimeout(1200);
+    return { context, page, calls };
+  };
+  const tapTalk = async (page, ms) => {
+    await page.waitForFunction(() => document.getElementById("btn-talk").dataset.state === "idle", null, { timeout: 8000 });
+    await page.click("#btn-talk");
+    await page.waitForSelector("#btn-talk[data-state='listening']", { timeout: 3000 });
+    await page.waitForTimeout(ms);
+    await page.click("#btn-talk");
+  };
+  const toastText = (page) => page.evaluate(() => (document.getElementById("toast").hidden ? "" : document.getElementById("toast").textContent));
+  const results = {};
+
+  // 1. the default: tap, a long pause in the middle (it keeps listening), tap again → realtime's words → a turn
+  {
+    const { context, page, calls } = await session();
+    check((await page.textContent("#status-text")) === "Tap to talk", `the status: ${await page.textContent("#status-text")}`);
+    await page.click("#btn-talk");
+    await page.waitForSelector("#btn-talk[data-state='listening']", { timeout: 3000 });
+    check(/^(Listening · tap to send|Tap to send)$/.test(await page.textContent("#status-text")), `while listening: ${await page.textContent("#status-text")}`);
+    await page.waitForTimeout(3200);
+    check(await page.evaluate(() => window.__showme.talk.active), "it stopped listening on its own in a pause");
+    await page.click("#btn-talk");
+    await page.waitForFunction(() => window.__showme.S.timings.turn?.how === "realtime", null, { timeout: 6000 });
+    await page.waitForFunction(() => /Thinking|Talking|Tap to talk/.test(document.getElementById("status-text").textContent), null, { timeout: 4000 });
+    const st = await page.evaluate(() => ({ stream: !!window.__showme.talk.stream, status: document.getElementById("status-text").textContent }));
+    check(calls.turn.some((t) => t.said === "Which one is it?"), `the words didn't reach Claude: ${JSON.stringify(calls.turn)}`);
+    check(!st.stream, "the mic wasn't let go after sending");
+    check(!/Claude/.test(st.status), `the status names the engine: ${st.status}`);
+    results.realtime = calls.rt[0];
+    await context.close();
+  }
+  // 2. an older saved "hold" (the old default, never chosen) is tap now
+  {
+    const { context, page } = await session({ settings: { talk: "hold" } });
+    check((await page.textContent("#status-text")) === "Tap to talk" && (await page.evaluate(() => window.__showme.talk.mode())) === "tap", "an old saved hold wasn't moved to tap");
+    await context.close();
+  }
+  // 3. realtime can't start (no token) → the whole clip to batch → a turn
+  {
+    const { context, page, calls } = await session({ rt: "no-token" });
+    await tapTalk(page, 1200);
+    await page.waitForFunction(() => window.__showme.S.timings.turn?.how === "batch", null, { timeout: 8000 });
+    await page.waitForFunction(() => document.querySelectorAll("#btn-talk").length && true, null, { timeout: 1000 });
+    await page.waitForTimeout(500);
+    check(calls.listen === 1 && calls.turn.some((t) => t.said === "What now?"), `batch after realtime failed: ${JSON.stringify(calls)}`);
+    // (the words replace the "…" shown while it listened)
+    const cap = await page.textContent("#cap-user");
+    check(cap.trim() === "What now?", `the caption of what you said: "${cap}"`);
+    await context.close();
+  }
+  // 4. realtime opens but never answers the commit → batch after a short wait → a turn
+  {
+    const { context, page, calls } = await session({ rt: "silent" });
+    await tapTalk(page, 1000);
+    await page.waitForFunction(() => window.__showme.S.timings.turn?.how === "batch", null, { timeout: 9000 });
+    await page.waitForTimeout(400);
+    check(calls.rt[0]?.commits === 1 && calls.listen === 1 && calls.turn.some((t) => t.said === "What now?"), `a silent realtime didn't fall back: ${JSON.stringify(calls)}`);
+    await context.close();
+  }
+  // 5. no words at all → "didn't catch that", no turn, and it's ready again
+  {
+    const { context, page, calls } = await session({ rt: "empty" });
+    await tapTalk(page, 900);
+    await page.waitForFunction(() => /Didn't catch that/.test(document.getElementById("toast").textContent) && !document.getElementById("toast").hidden, null, { timeout: 6000 });
+    check(calls.turn.length === 0, "a turn with no words");
+    await page.waitForSelector("#btn-talk[data-state='idle']", { timeout: 3000 });
+    await context.close();
+  }
+  // 6. batch fails too (the server) → said so, not "didn't catch that", and ready again
+  {
+    const { context, page, calls } = await session({ rt: "no-token", listen: "fail" });
+    await tapTalk(page, 900);
+    await page.waitForFunction(() => /Couldn't hear that/.test(document.getElementById("toast").textContent) && !document.getElementById("toast").hidden, null, { timeout: 6000 });
+    check(calls.turn.length === 0, "a turn when nothing was heard");
+    await page.waitForSelector("#btn-talk[data-state='idle']", { timeout: 3000 });
+    results.failed = await toastText(page);
+    await context.close();
+  }
+  // 7. a quick double tap: nothing sent, and how to do it
+  {
+    const { context, page, calls } = await session();
+    await page.click("#btn-talk");
+    await page.waitForTimeout(120);
+    await page.click("#btn-talk");
+    await page.waitForTimeout(500);
+    const t = await toastText(page);
+    check(/Tap once, say it, then tap again/.test(t), `no hint after a double tap: "${t}"`);
+    check(calls.turn.length === 0 && (calls.rt[0]?.commits || 0) === 0 && calls.listen === 0, `a double tap sent something: ${JSON.stringify(calls)}`);
+    check(await page.evaluate(() => !window.__showme.talk.stream), "the mic stayed on after a double tap");
+    // (and a proper tap, say, tap still works after it)
+    await tapTalk(page, 900);
+    await page.waitForFunction(() => window.__showme.S.timings.turn?.how === "realtime", null, { timeout: 6000 });
+    await context.close();
+  }
+  // 8. talking while it's thinking: both are answered, in order
+  {
+    const { context, page, calls } = await session({ turnMs: 1800 });
+    await tapTalk(page, 800);
+    await page.waitForFunction(() => /Thinking/.test(document.getElementById("status-text").textContent), null, { timeout: 4000 });
+    // (a second question, while the first's being thought about)
+    await page.click("#btn-talk");
+    await page.waitForSelector("#btn-talk[data-state='listening']", { timeout: 3000 });
+    await page.waitForTimeout(800);
+    await page.click("#btn-talk");
+    await page.waitForFunction(() => window.__showme.S.timings.turn?.end && true, null, { timeout: 9000 });
+    await page.waitForTimeout(3000);
+    check(calls.turn.length === 2 && calls.turn.every((t) => t.said === "Which one is it?"), `talking while it thought: ${JSON.stringify(calls.turn)}`);
+    await context.close();
+  }
+  // 9. tapping while it's talking: it stops at once and listens
+  {
+    const { context, page } = await session({ audio: true });
+    await page.evaluate(() => window.__showme.client.sendText("How do I connect this?"));
+    await page.waitForFunction(() => window.__showme.sound.playing, null, { timeout: 6000 });
+    await page.click("#btn-talk");
+    await page.waitForSelector("#btn-talk[data-state='listening']", { timeout: 3000 });
+    check(await page.evaluate(() => !window.__showme.sound.playing), "it went on talking after the tap");
+    await page.click("#btn-talk");
+    await context.close();
+  }
+  // 10. a tap while it's reconnecting: said so, not lost silently
+  {
+    const { context, page } = await session();
+    await page.evaluate(() => (window.__showme.S.phase = "reconnecting"));
+    await page.click("#btn-talk");
+    const t = await toastText(page);
+    check(/reconnecting/i.test(t) && (await page.evaluate(() => !window.__showme.talk.active)), `a tap while reconnecting: "${t}"`);
+    await context.close();
+  }
+  // 11. no ElevenLabs: the browser's own recognition, which stops by itself on a pause, is started again, and all
+  // of what was said goes on the second tap
+  {
+    const { context, page, calls } = await session({ elevenlabs: false, recognition: true });
+    await tapTalk(page, 2200);
+    await page.waitForFunction(() => window.__showme.S.timings.turn?.how === "browser", null, { timeout: 6000 });
+    await page.waitForTimeout(400);
+    const starts = await page.evaluate(() => window.__srStarts || 0);
+    check(starts >= 2, `the browser's recognition wasn't started again after it stopped by itself: ${starts}`);
+    check(calls.turn.some((t) => t.said === "show me the port"), `not all of what was said went: ${JSON.stringify(calls.turn)}`);
+    await context.close();
+  }
+  // 12. snapshot mode's mic: tap, say it (the browser's recognition, started again when it stops by itself), tap
+  // again → asked; a double tap → how to do it
+  {
+    const { context, page } = await phone();
+    await context.addInitScript(fakeRecognition);
+    await page.goto(`${BASE}/?mock=1`);
+    await page.click("#btn-start");
+    await page.waitForSelector("#btn-hold:not([hidden])", { timeout: 8000 });
+    await page.click("#btn-hold");
+    await page.waitForTimeout(120);
+    await page.click("#btn-hold");
+    await page.waitForTimeout(200);
+    check(/Tap once, say it, then tap again/.test(await toastText(page)), `snapshot: no hint after a double tap: "${await toastText(page)}"`);
+    await page.evaluate(() => (window.__srN = 0));
+    await page.click("#btn-hold");
+    await page.waitForTimeout(2200);
+    await page.click("#btn-hold");
+    await page.waitForFunction(() => window.__showme.S.history?.length >= 1, null, { timeout: 8000 });
+    const q = await page.evaluate(() => window.__showme.S.history[0].q);
+    check(q === "show me the port", `snapshot: what was asked: "${q}"`);
+    await context.close();
+  }
+  // 13. Gemini Live, tap to talk: a tap starts the turn and streams the mic, the second ends it
+  {
+    const { context, page } = await phone();
+    const c = { events: [], audio: 0 };
+    await page.routeWebSocket(/generativelanguage\.googleapis\.com/, (ws) => {
+      ws.onMessage((raw) => {
+        const msg = JSON.parse(String(raw));
+        if (msg.setup) return ws.send(JSON.stringify({ setupComplete: {} }));
+        if (msg.realtimeInput?.activityStart) c.events.push("start");
+        if (msg.realtimeInput?.audio) {
+          c.audio++;
+          if (c.events.at(-1) !== "audio") c.events.push("audio");
+        }
+        if (msg.realtimeInput?.activityEnd) c.events.push("end");
+      });
+    });
+    await page.goto(`${BASE}/?code=test`);
+    await page.click("#btn-start");
+    await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+    check((await page.evaluate(() => window.__showme.S.engine)) === "gemini", "not on Gemini Live");
+    await page.waitForTimeout(800);
+    await tapTalk(page, 1200);
+    await page.waitForTimeout(400);
+    check(c.events.join(",") === "start,audio,end" && c.audio >= 20, `Gemini, tap to talk: ${JSON.stringify(c)}`);
+    check(await page.evaluate(() => !window.__showme.talk.stream), "Gemini: the mic stayed on");
+    await context.close();
+  }
+  // 14. the mic refused: it says so, and the next tap tries again (nothing stuck)
+  {
+    const { context, page } = await phone();
+    await context.addInitScript(() => {
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      window.__micAsks = 0;
+      navigator.mediaDevices.getUserMedia = (c) => {
+        if (c?.audio && !c.video) {
+          window.__micAsks++;
+          return Promise.reject(Object.assign(new Error("Permission denied"), { name: "NotAllowedError" }));
+        }
+        return real(c);
+      };
+    });
+    await page.goto(`${BASE}/?mock=live&speak=0`);
+    await page.click("#btn-start");
+    await page.waitForSelector("#btn-talk[data-state='idle']", { timeout: 8000 });
+    await page.click("#btn-talk");
+    await page.waitForTimeout(400);
+    const t1 = await toastText(page);
+    await page.click("#btn-talk");
+    await page.waitForTimeout(400);
+    const st = await page.evaluate(() => ({ asks: window.__micAsks, state: window.__showme.talk.state }));
+    check(/needs the microphone/.test(t1) && st.asks === 2 && st.state === "idle", `the mic refused: "${t1}" ${JSON.stringify(st)}`);
+    await context.close();
+  }
+  // 15. the sound asleep when you tap (an iPhone suspends it): woken by the tap, and the mic's heard
+  {
+    const { context, page } = await phone();
+    await page.goto(`${BASE}/?mock=live&speak=0`);
+    await page.click("#btn-start");
+    await page.waitForSelector("#btn-talk[data-state='idle']", { timeout: 8000 });
+    await page.evaluate(() => window.__showme.sound.ctx.suspend());
+    await page.click("#btn-talk");
+    await page.waitForTimeout(1200);
+    const heard = await page.evaluate(() => ({ ctx: window.__showme.sound.ctx.state, chunks: window.__showme.client.talks?.at(-1)?.chunks || 0 }));
+    await page.click("#btn-talk");
+    check(heard.ctx === "running" && heard.chunks > 10, `the sound wasn't woken by the tap: ${JSON.stringify(heard)}`);
+    await context.close();
+  }
+  report.speech = results;
+  console.log(`     realtime: ${results.realtime?.chunks} chunks, ${results.realtime?.commits} commit; a failed hearing says: "${results.failed}"`);
+});
+
 await test("Claude live: you ask, Claude points and talks (ElevenLabs), and moves on when the step is done", async () => {
   const { context, page } = await phone();
   // (the older settings, which become the planning model and effort; and a model of its own for checks)
@@ -454,13 +777,13 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
       }
     });
   });
-  const hold = async (ms) => {
+  // (tap to talk, the default: tap, talk for `ms`, tap again to send)
+  const talkFor = async (ms) => {
     await page.waitForFunction(() => document.getElementById("btn-talk").dataset.state === "idle", null, { timeout: 8000 });
-    const tb = await page.locator("#btn-talk").boundingBox();
-    await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
-    await page.mouse.down();
+    await page.click("#btn-talk");
+    await page.waitForSelector("#btn-talk[data-state='listening']", { timeout: 3000 });
     await page.waitForTimeout(ms);
-    await page.mouse.up();
+    await page.click("#btn-talk");
   };
   await page.goto(`${BASE}/?code=test&checkms=1500&debug=1`);
   await page.click("#btn-start");
@@ -479,17 +802,17 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
   await page.waitForSelector("#overlay .mark-arrow", { timeout: 3000 });
   await page.waitForTimeout(600);
   await shot(page, "claude-1-pointing");
-  // a spoken question: hold the button for 1.2 s (the fake mic): streamed to realtime speech-to-text, the words
-  // ready on letting go → a turn
-  await hold(1200);
+  // a spoken question: tap, 1.2 s of the fake mic, tap again: streamed to realtime speech-to-text, the words ready
+  // on the second tap → a turn
+  await talkFor(1200);
   await page.waitForFunction(() => window.__showme.S.timings.turn?.how === "realtime", null, { timeout: 6000 });
   // the checks (a close-up round the target) find it done → step 2
   await page.waitForFunction(() => document.getElementById("step-count").textContent === "Step 2 of 2", null, { timeout: 15000 });
   await page.waitForSelector("#overlay .mark-circle", { timeout: 3000 });
   await page.waitForTimeout(500);
   await shot(page, "claude-2-next-step");
-  // a second question, with realtime unavailable: the clip goes to batch speech-to-text after letting go
-  await hold(1000);
+  // a second question, with realtime unavailable: the clip goes to batch speech-to-text after the second tap
+  await talkFor(1000);
   await page.waitForFunction(() => window.__showme.S.timings.turn?.how === "batch" && window.__showme.S.timings.turn?.end, null, { timeout: 8000 });
   const responses = await page.evaluate(() => window.__showme.client.responses);
   const timings = await page.evaluate(() => window.__showme.S.timings);
@@ -548,7 +871,8 @@ async function scenario(name, until, ms) {
     await page.waitForTimeout(250);
   }
   const texts = await page.evaluate(() => window.__showme.client?.texts ?? []);
-  return { context, page, seen, last: seen[seen.length - 1], texts };
+  const reactions = await page.evaluate(() => ({ ...(window.__showme.buddy.reactions || {}) }));
+  return { context, page, seen, last: seen[seen.length - 1], texts, reactions };
 }
 
 await test("pointing: a small target gets a close-up second look; Not there points again, with a red X where it isn't", async () => {
@@ -901,6 +1225,13 @@ await test("hands: the ink goes under your fingers; your fingertip on the target
   // 3. pointing at the remote while holding the talk button: the ring shows, the frame has it, the model's told
   await page.evaluate(() => (window.__fakeHands = "point"));
   await page.waitForFunction(() => window.__showme.hands.pointing(), null, { timeout: 3000 });
+  // (the buddy, resting, looks where you point)
+  await page.waitForTimeout(300);
+  const attn = await page.evaluate(() => {
+    const b = window.__showme.buddy, a = b.attention;
+    return a ? { lean: a.lean, age: performance.now() - a.t } : null;
+  });
+  check(attn && attn.lean >= 10 && attn.age < 500, `the buddy doesn't look where you point: ${JSON.stringify(attn)}`);
   const tb = await page.locator("#btn-talk").boundingBox();
   await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
   await page.mouse.down();
@@ -913,6 +1244,8 @@ await test("hands: the ink goes under your fingers; your fingertip on the target
   });
   await shot(page, "hands-3-pointing");
   await page.mouse.up();
+  // (tap to talk: the second tap sends it)
+  await page.click("#btn-talk");
   await page.waitForFunction(() => (window.__showme.client.texts || []).some((t) => t.startsWith("[phone] pointing:")), null, { timeout: 4000 });
   const told = await page.evaluate(() => window.__showme.client.texts.find((t) => t.startsWith("[phone] pointing:")));
   check(during.on && during.at, `the ring didn't show while pointing and talking: ${JSON.stringify(during)}`);
@@ -1166,12 +1499,17 @@ await test("doodles: the model doodles on things in colour (they stick); you dra
   let at = await page.evaluate(() => window.__measure().hdmi);
   await page.mouse.move(at[0] + R, at[1]);
   await page.mouse.down();
+  const trail = [];
   for (let i = 1; i <= 26; i++) {
     at = await page.evaluate(() => window.__measure().hdmi);
     const a = (i / 24) * Math.PI * 2;
-    await page.mouse.move(at[0] + Math.cos(a) * R, at[1] + Math.sin(a) * R);
+    const [fx, fy] = [at[0] + Math.cos(a) * R, at[1] + Math.sin(a) * R];
+    await page.mouse.move(fx, fy);
+    // (the buddy comes over and trails your finger)
+    if (i > 12) trail.push(await page.evaluate(([x, y]) => ({ following: window.__showme.buddy.following, gap: Math.hypot(window.__showme.buddy.at[0] - x, window.__showme.buddy.at[1] - y) }), [fx, fy]));
   }
   await page.mouse.up();
+  check(trail.some((t) => t.following === "chase") && Math.min(...trail.map((t) => t.gap)) < 60, `the buddy didn't trail your finger: ${JSON.stringify(trail.slice(-3))}`);
   // your loop goes round the port (its middle on it), and stays round it
   const round = () => page.evaluate(() => {
     const m = window.__showme.marks.marks.find((x) => x.spec.finger);
@@ -1230,12 +1568,238 @@ await test("doodles: the model doodles on things in colour (they stick); you dra
   await context.close();
 });
 
-await test("first launch: three cards (point it, hold to talk, it checks your work), why the browser asks, then the camera", async () => {
+await test("artist: a drawing asked for is drawn by the artist, stroke by stroke and coloured in, the buddy sketching; it stays on the wall, all of it in view; tapped, it's named; clips have it", async () => {
+  const { context, page } = await phone();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  // (the canned drawing, written a little quicker than a model in fast mode would: the pen has to keep up)
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-art.json&artrate=2500`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#overlay .mark.art", { timeout: 8000 });
+  const samples = [];
+  for (let i = 0; i < 220; i++) {
+    samples.push(await page.evaluate(() => {
+      const L = window.__showme.marks, b = window.__showme.buddy;
+      const m = L.marks.find((x) => x.art);
+      if (!m) return null;
+      return {
+        t: performance.now(), strokes: m.art.shape.strokes.length, live: m.art.live, drawn: !!m.drawn,
+        inked: m.bodyPaths.filter((p) => p?.ink.getAttribute("d")).length,
+        filled: m.art.shape.fills.filter((f) => +f.node?.getAttribute("opacity") > 0).length,
+        pen: L.pen ? { waiting: !!L.pen.waiting, coming: !!L.pen.coming, mine: L.pen.mark === m } : null,
+        gap: L.pen && !L.pen.coming && b.at ? Math.hypot(b.at[0] - L.pen.at[0], b.at[1] - L.pen.at[1]) : null,
+        bubble: b.bubble?.text || "", mode: b.mode, shown: m.shown.slice(), anchor: !!m.anchor,
+        box: { ...m.art.box }, at: m.art.at.slice(), W: innerWidth, H: innerHeight,
+      };
+    }));
+    if (samples[samples.length - 1]?.drawn) break;
+    await page.waitForTimeout(80);
+  }
+  const ok = samples.filter(Boolean);
+  check(ok.length > 10 && ok[ok.length - 1].drawn, `the drawing wasn't finished: ${JSON.stringify(ok[ok.length - 1])}`);
+  check(ok.some((x) => x.bubble === "Sketching…"), "the buddy didn't say it was sketching");
+  // drawn as it came, a stroke at a time, by the pen, and coloured in as it went
+  const inked = ok.map((x) => x.inked);
+  check(inked.some((n) => n > 5 && n < inked[inked.length - 1] / 2), `it wasn't drawn in stroke by stroke: ${inked.filter((_, i) => i % 6 === 0).join(",")}`);
+  const filled = ok.map((x) => x.filled);
+  check(filled.some((n) => n > 2 && n < filled[filled.length - 1]), `it wasn't coloured in as it went: ${filled.filter((_, i) => i % 6 === 0).join(",")}`);
+  const drawing = ok.filter((x) => x.pen?.mine && !x.pen.coming && x.gap != null);
+  check(drawing.length > 5 && drawing.every((x) => x.gap < 3), `the buddy isn't on the pen while it draws: ${JSON.stringify(drawing.slice(0, 4))}`);
+  // the pen kept up: it was done soon after the artist was (the stream took ~3.5 s; the pen, at most a few more)
+  const streamEnd = ok.find((x) => !x.live), last = ok[ok.length - 1];
+  check(streamEnd && last.t - streamEnd.t < 9000, `the pen fell behind: done ${((last.t - (streamEnd?.t || 0)) / 1000).toFixed(1)} s after the artist`);
+  // all of it in view as it began; and it's stuck to the scene (it moves with it)
+  const first = ok[0];
+  const [x0, y0, x1, y1] = [first.at[0] + first.box.x, first.at[1] + first.box.y, first.at[0] + first.box.x + first.box.w, first.at[1] + first.box.y + first.box.h];
+  check(first.anchor && x0 >= 0 && x1 <= first.W && y0 >= 0 && y1 <= first.H, `the drawing's box wasn't all in view: ${JSON.stringify({ x0, y0, x1, y1, W: first.W, H: first.H })}`);
+  const moved = Math.max(...ok.map((x) => Math.hypot(x.shown[0] - first.shown[0], x.shown[1] - first.shown[1])));
+  check(moved > 4, `the drawing didn't move with the scene: ${moved.toFixed(1)} px`);
+  await page.waitForTimeout(300);
+  const end = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.art);
+    return { done: m.g.classList.contains("art-done"), bubble: window.__showme.buddy.bubble?.text || "", hop: window.__showme.buddy.reactions?.hop || 0, last: window.__showme.S.artLast, strokes: m.art.shape.strokes.length, fills: m.art.shape.fills.length };
+  });
+  check(end.done && end.bubble === "Done" && end.hop >= 1 && end.last?.n >= 50 && end.strokes > 60 && end.fills > 25, `the finish: ${JSON.stringify(end)}`);
+  await shot(page, "artist-done");
+  // it comes alive: the parts the artist marked move (the wings and the tail sway, the fire flickers, the embers bob)
+  const pose = () => page.evaluate(() => window.__showme.marks.marks.find((x) => x.art).art.wraps.map((w) => w.node.getAttribute("transform") || ""));
+  const p1 = await pose();
+  await page.waitForTimeout(450);
+  const p2 = await pose();
+  check(p1.length >= 4 && p1.every((t, i) => t && t !== p2[i]), `the drawing didn't come alive: ${JSON.stringify({ p1, p2 })}`);
+  // a clip draws it too: its fills and strokes, in its own colours (lib/markshape.js drawShape)
+  const clip = await page.evaluate(async () => {
+    const { drawShape } = await import("/lib/markshape.js");
+    const m = window.__showme.marks.marks.find((x) => x.art);
+    const c = document.createElement("canvas");
+    c.width = 500;
+    c.height = 400;
+    const ctx = c.getContext("2d");
+    // (as it is a moment after it's done, its parts moving)
+    drawShape(ctx, m.shape, 250, 200, { t: m.total + 1500 });
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let red = 0, gold = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] > 200 && d[i + 1] < 100 && d[i + 2] > 60 && d[i + 2] < 130) red++;
+      if (d[i] > 230 && d[i + 1] > 170 && d[i + 2] < 110) gold++;
+    }
+    return { red, gold };
+  });
+  check(clip.red > 2000 && clip.gold > 200, `a clip doesn't draw the drawing: ${JSON.stringify(clip)}`);
+  // tapped, it's named for the model
+  const at = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.art);
+    return [m.shown[0], m.shown[1]];
+  });
+  await page.mouse.click(at[0], at[1]);
+  await page.waitForFunction(() => window.__showme.client.texts.some((t) => t.startsWith("[phone] tapped")), null, { timeout: 3000 });
+  const tapped = await page.evaluate(() => window.__showme.client.texts.find((t) => t.startsWith("[phone] tapped")));
+  check(/your drawing of a red dragon/.test(tapped), `the model wasn't told what was tapped: ${tapped}`);
+  check(!errors.length, `page errors: ${errors.join("; ")}`);
+  await context.close();
+
+  // through the server: Claude's turn asks for a drawing; the phone streams /api/draw (the Worker's route, the
+  // stand-in artist writing the dragon element by element) and draws it as it comes, the cost counted
+  const v = await phone();
+  await v.page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: false, artist: "claude", providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [], jobs: { plan: { model: "claude-sonnet-5-5", effort: "low" } } } }));
+  await v.page.route("**/api/check", (r) => r.fulfill({ json: { status: "not_yet", what_is_off: "", confidence: 0.5 } }));
+  await v.page.route("**/api/turn", (r) => r.fulfill({ body: ndjsonTurn({ say: "A dragon, coming up.", actions: [{ name: "draw", args: { step: 0, shapes: [{ kind: "drawing", subject: "a red dragon breathing fire", points: [[220, 80], [620, 920]] }] } }] }), headers: { "content-type": "application/x-ndjson" } }));
+  const drawBodies = [];
+  v.page.on("request", (q) => q.url().endsWith("/api/draw") && drawBodies.push(JSON.parse(q.postData())));
+  await v.page.goto(`${BASE}/?code=test&debug=1`);
+  await v.page.click("#btn-start");
+  await v.page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await v.page.waitForTimeout(1200);
+  await v.page.evaluate(() => window.__showme.client.sendText("Draw a dragon on the wall"));
+  await v.page.waitForFunction(() => window.__showme.marks.marks.some((m) => m.art && m.drawn), null, { timeout: 40000 });
+  const served = await v.page.evaluate(() => ({ last: window.__showme.S.artLast, strokes: window.__showme.marks.marks.find((m) => m.art).art.shape.strokes.length, cost: window.__showme.meter.calls["claude-opus-5-5"] || null, debug: document.getElementById("debug").textContent }));
+  const db = drawBodies[0];
+  check(db && db.subject === "a red dragon breathing fire" && db.w > 0 && db.h > 0 && db.px > 100 && typeof db.image === "string" && db.image.length > 1000, `what the phone asked the artist: ${JSON.stringify(db && { ...db, image: db.image?.length })}`);
+  check(served.last?.n >= 50 && served.last.model === "claude-opus-5-5" && served.last.speed === "fast" && served.strokes > 60, `the served drawing: ${JSON.stringify(served.last)}`);
+  check(served.cost?.calls === 1 && served.cost.output === 3000, `its cost wasn't counted: ${JSON.stringify(served.cost)}`);
+  check(/draw \(claude-opus-5-5, fast\): 1st shape \d+ ms, \d+ shapes in \d+ ms/.test(served.debug), `the debug overlay doesn't show the drawing: ${served.debug.split("\n").filter((l) => /draw/.test(l)).join(" | ")}`);
+  await v.context.close();
+
+  // the artist gone wrong: the buddy says so and the empty drawing goes; the artist's drawing cleared while it's
+  // drawing stops coming
+  const f = await phone();
+  await f.page.route("**/mock/art/*.svg", (r) => r.fulfill({ status: 500, body: "no" }));
+  await f.page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-art.json`);
+  await f.page.click("#btn-start");
+  await f.page.waitForFunction(() => window.__showme.S.artLast?.error, null, { timeout: 8000 });
+  await f.page.waitForTimeout(400);
+  const failed = await f.page.evaluate(() => ({ marks: window.__showme.marks.marks.filter((m) => m.art).length, bubble: window.__showme.buddy.bubble?.text || "", busy: window.__showme.S.artBusy }));
+  check(failed.marks === 0 && failed.bubble === "My pen slipped!" && failed.busy === 0, `a failed drawing: ${JSON.stringify(failed)}`);
+  await f.context.close();
+  const c = await phone();
+  await c.page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-art.json&artrate=600`);
+  await c.page.click("#btn-start");
+  await c.page.waitForFunction(() => window.__showme.marks.marks.find((m) => m.art)?.art.shape.strokes.length > 3, null, { timeout: 10000 });
+  const cut = await c.page.evaluate(async () => {
+    const L = window.__showme.marks;
+    L.clear();
+    await new Promise((r) => setTimeout(r, 1500));
+    return { marks: L.marks.length, busy: window.__showme.S.artBusy, penFree: Number.isFinite(L.penFree) };
+  });
+  check(cut.marks === 0 && cut.busy === 0 && cut.penFree, `a cleared drawing kept coming: ${JSON.stringify(cut)}`);
+  await c.context.close();
+});
+
+await test("labels: 'what are all these ports?' names every one at once, written one after another, none on another, each line to its own port, and they stay on them", async () => {
+  const { context, page } = await phone();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-labels.json`);
+  await page.click("#btn-start");
+  await page.waitForFunction(() => window.__showme.marks.marks.filter((m) => m.spec.tag).length === 5, null, { timeout: 8000 });
+  // written one after another, by the pen
+  const seen = [];
+  for (let i = 0; i < 160; i++) {
+    const st = await page.evaluate(() => {
+      const L = window.__showme.marks;
+      const tags = L.marks.filter((m) => m.spec.tag);
+      return { drawn: tags.filter((m) => m.drawn).length, writing: L.pen?.writing ? L.pen.mark.label : "", all: tags.every((m) => m.drawn) };
+    });
+    seen.push(st);
+    if (st.all) break;
+    await page.waitForTimeout(70);
+  }
+  const written = [...new Set(seen.map((x) => x.writing).filter(Boolean))];
+  check(written.length >= 4, `the labels weren't written one by one by the pen: ${written.join(", ")}`);
+  check(seen.some((x) => x.drawn > 0 && x.drawn < 5), "the labels all appeared at once");
+  check(seen[seen.length - 1].all, "the labels weren't all written");
+  await page.waitForTimeout(250);
+  const look = await page.evaluate(() => {
+    const T = window.__truth, v = document.getElementById("video");
+    const f = window.__decodeFrame(v, v.videoWidth, v.videoHeight);
+    const r = document.getElementById("overlay").getBoundingClientRect();
+    const scale = Math.max(r.width / v.videoWidth, r.height / v.videoHeight);
+    const offX = (r.width - v.videoWidth * scale) / 2, offY = (r.height - v.videoHeight * scale) / 2;
+    const at = ([u, w]) => [u * v.videoWidth * scale + offX, w * v.videoHeight * scale + offY];
+    const port = { "USB 3": "usb_blue", HDMI: "hdmi", "USB-C": "usb_c", Headphones: "jack" };
+    return {
+      W: innerWidth,
+      tags: window.__showme.marks.marks.filter((m) => m.spec.tag).map((m) => {
+        const p = m.pill.getBoundingClientRect();
+        const truth = port[m.label] ? at(T.truth[f].ports[port[m.label]]) : at(T.truth[f].input);
+        return { text: m.label, state: m.state, pill: { x0: p.left, y0: p.top, x1: p.right, y1: p.bottom }, dot: m.dot?.classList.contains("on"), ink: !!m.bodyPaths[0]?.ink.getAttribute("d"), off: Math.hypot(m.shown[0] - truth[0], m.shown[1] - truth[1]) };
+      }),
+    };
+  });
+  const tags = look.tags.filter((t) => t.state !== "off");
+  check(tags.length >= 4, `too few labels in view: ${JSON.stringify(look.tags.map((t) => [t.text, t.state]))}`);
+  for (const t of tags) {
+    check(t.dot && t.ink, `label "${t.text}" has no line or dot`);
+    check(t.off < 30, `label "${t.text}" isn't on its thing: ${t.off.toFixed(1)} px off`);
+    check(t.pill.x0 >= -1 && t.pill.x1 <= look.W + 1, `label "${t.text}" is off the screen`);
+  }
+  for (let a = 0; a < tags.length; a++) for (let b = a + 1; b < tags.length; b++) {
+    const A = tags[a].pill, B = tags[b].pill;
+    const ov = Math.max(0, Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0)) * Math.max(0, Math.min(A.y1, B.y1) - Math.max(A.y0, B.y0));
+    check(ov < 6, `labels "${tags[a].text}" and "${tags[b].text}" overlap: ${ov.toFixed(0)} px²`);
+  }
+  await shot(page, "labels");
+  // tapped, it's named
+  const hdmi = await page.evaluate(() => {
+    const m = window.__showme.marks.marks.find((x) => x.spec.tag && x.label === "HDMI");
+    const r = m.pill.getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  });
+  await page.mouse.click(hdmi[0], hdmi[1]);
+  await page.waitForFunction(() => window.__showme.client.texts.some((t) => t.startsWith("[phone] tapped")), null, { timeout: 3000 });
+  const tapped = await page.evaluate(() => window.__showme.client.texts.find((t) => t.startsWith("[phone] tapped")));
+  check(/your label "HDMI"/.test(tapped), `the model wasn't told what was tapped: ${tapped}`);
+  check(!errors.length, `page errors: ${errors.join("; ")}`);
+  await context.close();
+});
+
+await test("hello: the first time, before you've asked anything, the buddy says hi and names a few things it sees (nothing decorative); only once", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-hello.json&hello=1`);
+  await page.click("#btn-start");
+  await page.waitForFunction(() => window.__showme.client?.texts?.some((t) => t.startsWith("[phone] hello")), null, { timeout: 6000 });
+  await page.waitForFunction(() => window.__showme.marks.marks.filter((m) => m.spec.tag && m.drawn).length === 3, null, { timeout: 8000 });
+  const note = await page.evaluate(() => window.__showme.client.texts.find((t) => t.startsWith("[phone] hello")));
+  check(/first time/.test(note) && /label up to five/.test(note) && /no doodles, nothing decorative/.test(note), `the hello note: ${note}`);
+  check(await page.evaluate(() => !window.__showme.marks.marks.some((m) => m.kind === "sketch")), "the hello drew something decorative");
+  await page.waitForFunction(() => /I can see your laptop's ports/i.test(document.getElementById("cap-model")?.textContent || ""), null, { timeout: 5000 });
+  await shot(page, "hello");
+  const count = await page.evaluate(() => window.__showme.client.texts.filter((t) => t.startsWith("[phone] hello")).length);
+  check(count === 1, `it said hello ${count} times`);
+  // (not again: no intro, no ?hello=1)
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-hello.json`);
+  await page.click("#btn-start");
+  await page.waitForTimeout(2200);
+  check(await page.evaluate(() => !window.__showme.client?.texts?.some((t) => t.startsWith("[phone] hello"))), "it said hello again");
+  await context.close();
+});
+
+await test("first launch: three cards (point it, tap to talk, it checks your work), why the browser asks, then the camera", async () => {
   const { context, page } = await phone({ intro: true });
   await page.goto(`${BASE}/?code=test`);
   await page.waitForSelector("#intro:not([hidden])", { timeout: 4000 });
   const titles = await page.$$eval("#intro .intro-card h2", (h) => h.map((x) => x.textContent));
-  check(titles.join(" | ") === "Point it at the thing | Hold to talk | It checks your work", `the cards: ${titles}`);
+  check(titles.join(" | ") === "Point it at the thing | Tap to talk | It checks your work", `the cards: ${titles}`);
   await shot(page, "intro-1");
   check(await page.isHidden("#intro-perm"), "the permission note shows too early");
   await page.click("#intro-next");
@@ -1296,12 +1860,10 @@ await test("battery and limits: frames and tracking rest when nothing's happenin
   await page.waitForTimeout(2000);
   const b = await rest();
   check(b.frames === a.frames && b.tracked === a.tracked, `still sending frames or tracking while resting: ${JSON.stringify({ a, b })}`);
-  // talking wakes it
-  const tb = await page.locator("#btn-talk").boundingBox();
-  await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
-  await page.mouse.down();
+  // talking wakes it (tap, talk, tap)
+  await page.click("#btn-talk");
   await page.waitForTimeout(1300);
-  await page.mouse.up();
+  await page.click("#btn-talk");
   await page.waitForTimeout(600);
   const c = await rest();
   check(c.frames > b.frames && c.tracked > b.tracked, `talking didn't wake it: ${JSON.stringify({ b, c })}`);
@@ -1378,7 +1940,9 @@ await test("checks: 'done' waits for a second unsure done, then moves on and rec
 });
 
 await test("checks: 'wrong' says what's off, turns the card orange, points again; fixing it moves on; the recap counts the fix", async () => {
-  const { context, page, seen, last, texts } = await scenario("wrong", (x) => x.count === "All done", 22000);
+  const { context, page, seen, last, texts, reactions } = await scenario("wrong", (x) => x.count === "All done", 22000);
+  // (the buddy: a quick shake at "not quite", a hop at each "nice")
+  check(reactions.shrug >= 1 && reactions.hop >= 1, `the buddy didn't react: ${JSON.stringify(reactions)}`);
   const w = seen.find((x) => x.wrong);
   check(w, "the card never turned orange");
   check(w.note.includes("HDMI is the wider one"), `what's off isn't on the card: ${w.note}`);

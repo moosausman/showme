@@ -37,14 +37,23 @@ export class Sound {
     s.start(0);
   }
 
+  /** Load the mic's worklet ahead of time (at the start), so the first tap to talk doesn't wait for it and lose the
+   *  start of what was said */
+  prepareMic() {
+    if (!this.ctx?.audioWorklet) return Promise.resolve(false);
+    this.workletLoading ||= this.ctx.audioWorklet.addModule("pcm-worklet.js").then(() => (this.worklet = true)).catch((err) => {
+      this.workletLoading = null;
+      throw err;
+    });
+    return this.workletLoading;
+  }
+
   /** Start sending the mic (an audio track from the camera's stream) as PCM chunks */
   async startMic(stream) {
     const track = stream.getAudioTracks()[0];
     if (!track) throw Object.assign(new Error("No microphone."), { code: "no_mic" });
-    if (!this.worklet) {
-      await this.ctx.audioWorklet.addModule("pcm-worklet.js");
-      this.worklet = true;
-    }
+    if (!this.ctx) await this.unlock();
+    if (!this.worklet) await this.prepareMic();
     this.micSource = this.ctx.createMediaStreamSource(new MediaStream([track]));
     this.node = new AudioWorkletNode(this.ctx, "pcm-capture", { numberOfInputs: 1, numberOfOutputs: 0 });
     this.node.port.onmessage = (e) => {

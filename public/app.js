@@ -3,9 +3,10 @@
 //
 // Phases: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; ended; error.
 import { Buddy } from "./buddy.js";
-import { checkShot, FrameGrabber, onEveryFrame, openCamera, openMic } from "./camera.js";
+import { checkShot, FrameGrabber, onEveryFrame, openCamera, openMic, spotShot } from "./camera.js";
+import { drawArt } from "./artist.js";
 import { Sound } from "./audio.js";
-import { normAnswer, normLiveSteps, normMarks, normNote, normSketch } from "./lib/norm.js";
+import { normAnswer, normLabels, normLiveSteps, normMarks, normNote, normSketch } from "./lib/norm.js";
 import { LiveClient } from "./live.js";
 import { MarkLayer } from "./marks.js";
 import { MockLive } from "./mock-live.js";
@@ -127,6 +128,12 @@ const marks = new MarkLayer({ svg: overlay, labels: $("labels"), tracker, safe: 
 const buddy = new Buddy(overlay, bounds, { onFly: (dx, ms) => sound.whoosh(dx, ms), onLand: () => sound.land() });
 // (a new mark draws itself in once the buddy has flown to it)
 marks.drawDelay = (sx, sy) => buddy.delayFor(sx, sy);
+// (the artist's drawing finished: the buddy says so, and a chime)
+marks.onArtDone = () => {
+  buddy.say("Done", 1400);
+  buddy.react("hop");
+  sound.chime();
+};
 
 // (Settings → "Hands and outlines" off, or ?hands=off / ?outline=off, and they're not loaded, or not used once they are)
 const hands = new Hands({ mode: params.get("hands") ?? (S.settings.vision === false ? "off" : null) });
@@ -164,25 +171,34 @@ function updateStatus() {
     else if (t === "thinking") [text, tone] = ["Thinking…", "busy"];
     else if (t === "armed") [text, tone] = ["Just talk", "live"];
     else if (framesPaused()) [text, tone] = ["Paused", ""];
-    else [text, tone] = [S.settings.talk === "tap" ? "Tap to talk" : S.settings.talk === "free" ? "Hands-free paused" : "Hold to talk", "live"];
-    // (which engine, unless it's the scripted demo)
-    if (!MOCK) text = `${S.engine === "gemini" ? "Gemini" : "Claude"} · ${text}`;
+    else [text, tone] = [S.settings.talk === "hold" ? "Hold to talk" : S.settings.talk === "free" ? "Hands-free paused" : "Tap to talk", "live"];
+    // (tap mode, listening: how to send it; shorter where the long one doesn't fit: below)
+    if (t === "listening" && talk.mode() === "tap") text = S.shortListen ? "Tap to send" : "Listening · tap to send";
   } else if (S.phase === "snapshot") [text, tone] = S.busy ? ["Looking…", "busy"] : ["Snapshot", ""];
   else if (S.phase === "ended") [text, tone] = ["Ended", ""];
   else if (S.phase === "error") [text, tone] = ["Something's wrong", "bad"];
   if (el.dataset.text !== text) {
     $("status-text").textContent = text;
     el.dataset.text = text;
+    // (it doesn't fit in its pill on this screen: the short one, from now on)
+    const st = $("status-text");
+    if (text === "Listening · tap to send" && st.scrollWidth > st.clientWidth + 1) {
+      S.shortListen = true;
+      text = "Tap to send";
+      st.textContent = text;
+      el.dataset.text = text;
+    }
   }
   el.dataset.tone = tone;
-  buddy.setMode(S.busy || S.thinking ? "thinking" : sound.playing || S.saying || S.mockTalking ? "talking" : talk.active ? "listening" : "idle");
+  // (thinking, too, while it waits on the artist's next stroke)
+  buddy.setMode(S.busy || S.thinking || marks.pen?.waiting ? "thinking" : sound.playing || S.saying || S.mockTalking ? "talking" : talk.active ? "listening" : "idle");
   const btn = $("btn-talk");
   const state = S.mode === "live" && S.phase === "live" ? talkState() : "off";
   if (btn.dataset.state !== state) {
     btn.dataset.state = state;
     app.dataset.talk = state;
     btn.setAttribute("aria-pressed", String(state === "listening"));
-    btn.setAttribute("aria-label", S.settings.talk === "free" ? (talk.armed ? "Hands-free is on: tap to pause it" : "Tap to listen hands-free") : S.settings.talk === "tap" ? "Tap to talk" : "Hold to talk");
+    btn.setAttribute("aria-label", S.settings.talk === "free" ? (talk.armed ? "Hands-free is on: tap to pause it" : "Tap to listen hands-free") : S.settings.talk === "hold" ? "Hold to talk" : state === "listening" ? "Tap to send" : "Tap to talk");
   }
 }
 
@@ -337,6 +353,7 @@ function celebrate() {
   // a green flash round the screen, and a tick by the pen at what was done, and a word from the buddy
   S.celebrated = (S.celebrated || 0) + 1;
   buddy.say("Nice!");
+  buddy.react("hop");
   const flash = $("flash");
   flash.classList.remove("on");
   void flash.offsetWidth;
@@ -347,11 +364,7 @@ function celebrate() {
     const [u, v] = [m.u + 26 / (map.iw * map.scale), m.v - 30 / (map.ih * map.scale)];
     const tick = marks.add({ kind: "sketch", x: u, y: v, shapes: [{ kind: "tick", points: [[u, v]] }] }, { ref: tracker.tw ? tracker.ref() : null, step: -1, immediate: true });
     tick.g.classList.add("tick-done");
-    // (and a burst round it)
-    const r = Math.max(34, (m.built?.w || 0) / 2 + 14, (m.built?.h || 0) / 2 + 14);
-    const [du, dv] = [r / (map.iw * map.scale), r / (map.ih * map.scale)];
-    const pop = marks.add({ kind: "sketch", x: m.u, y: m.v, shapes: [{ kind: "doodle", name: "burst", points: [[m.u - du, m.v - dv], [m.u + du, m.v + dv]], color: "green" }] }, { ref: tracker.tw ? tracker.ref() : null, step: -1, immediate: true });
-    setTimeout(() => marks.clear((x) => x === tick || x === pop), 1300);
+    setTimeout(() => marks.clear((x) => x === tick), 1300);
   }
   sound.chime();
   navigator.vibrate?.(30);
@@ -476,6 +489,7 @@ function runTool(name, args) {
     }
     case "need_view": {
       banner("need_view", String(args.instruction || "Show me more of it.").slice(0, 140));
+      buddy.react("shrug");
       marks.setDim(true);
       return { ok: true };
     }
@@ -500,18 +514,90 @@ function runTool(name, args) {
       marks.setDim(false);
       return { ok: true, frame_id: frame?.id ?? null };
     }
+    case "label": {
+      // several things named at once ("what are all these ports?"), laid out together; they replace the last set
+      const list = normLabels(args.labels, "gemini");
+      if (!list.length) return { ok: false, error: "no labels: each needs text and at: [y, x] in 0-1000" };
+      const frame = grabber.pick(Number(args.frame), LAG_MS);
+      const step = Number.isFinite(Number(args.step)) ? Math.round(Number(args.step)) : 0;
+      marks.clear((m) => !!m.spec.tag);
+      marks.addTags(list, { ref: frame?.ref ?? null, step });
+      marks.setDim(false);
+      return { ok: true, frame_id: frame?.id ?? null, labelled: list.length };
+    }
     case "draw": {
-      // a sketch round something: lines, arrows, curves, a loop or a box, a tick, a cross, an underline, a highlight
+      // a sketch round something: lines, arrows, curves, a loop or a box, a tick, a cross, an underline, a highlight;
+      // and a drawing of something with a subject, which the artist draws (startArt)
       const sketch = normSketch(args.shapes, "gemini");
       if (!sketch) return { ok: false, error: "nothing to draw: shapes need a kind and points, [y, x] in 0-1000" };
       const frame = grabber.pick(Number(args.frame), LAG_MS);
       const step = Number.isFinite(Number(args.step)) ? Math.round(Number(args.step)) : S.steps.length ? S.current + 1 : 0;
-      marks.add(sketch, { ref: frame?.ref ?? null, step });
+      // (two of the artist's drawings at a time at most: each is a model call of its own)
+      const asked = artists() ? sketch.shapes.filter((sh) => sh.kind === "drawing" && sh.subject) : [];
+      const art = asked.slice(0, 2);
+      const rest = sketch.shapes.filter((sh) => !asked.includes(sh));
+      if (rest.length) marks.add({ ...sketch, x: rest[0].points[0][0], y: rest[0].points[0][1], shapes: rest }, { ref: frame?.ref ?? null, step });
+      for (const sh of art) startArt(sh, frame, step);
       marks.setDim(false);
-      return { ok: true, frame_id: frame?.id ?? null, drawn: sketch.shapes.length };
+      return { ok: true, frame_id: frame?.id ?? null, drawn: rest.length, ...(art.length ? { drawing: art.length, note: "the artist is drawing it now, in the box you gave: it takes a little while" } : {}) };
     }
     default:
       return { ok: false, error: `unknown tool ${name}` };
+  }
+}
+
+// ------------------------------------------------------------------ the artist's drawings
+
+/** Whether there's an artist to draw what's asked for (the server's, or the scripted demo's canned drawings) */
+const artists = () => MOCK === "live" || !!S.server?.artist;
+
+/** A drawing the model asked for ({kind: "drawing", subject, points: two corners of its box}): its mark goes where the
+ *  box is, the buddy flies there and starts sketching, and the artist's drawing (artist.js, src/artist.js) is drawn
+ *  into it stroke by stroke as it comes. With a close-up of the spot, so it can pick colours that stand out on it. */
+async function startArt(sh, frame, step) {
+  const P = sh.points;
+  // (its box: as given, at least a fair size; round its one point if it only gave one)
+  let [x0, y0, x1, y1] = P.length >= 2 ? [Math.min(P[0][0], P[1][0]), Math.min(P[0][1], P[1][1]), Math.max(P[0][0], P[1][0]), Math.max(P[0][1], P[1][1])] : [P[0][0] - 0.2, P[0][1] - 0.18, P[0][0] + 0.2, P[0][1] + 0.18];
+  const grow = (a, b, least) => (b - a >= least ? [a, b] : [(a + b) / 2 - least / 2, (a + b) / 2 + least / 2]);
+  [x0, x1] = grow(x0, x1, 0.14);
+  [y0, y1] = grow(y0, y1, 0.12);
+  const box = [x0, y0, x1, y1];
+  const m = marks.add({ kind: "sketch", x: (x0 + x1) / 2, y: (y0 + y1) / 2, shapes: [{ kind: "drawing", subject: sh.subject, points: [[x0, y0], [x1, y1]] }], art: { box, subject: sh.subject } }, { ref: frame?.ref ?? null, step });
+  // (the viewBox it's asked to draw in: the box's shape on the screen, 1000 on its long side)
+  const bw = Math.max(1, m.art.box.w), bh = Math.max(1, m.art.box.h);
+  const aspect = Math.min(2.5, Math.max(0.4, bw / bh));
+  const [w, h] = aspect >= 1 ? [1000, Math.round(1000 / aspect)] : [Math.round(1000 * aspect), 1000];
+  const ctl = new AbortController();
+  m.art.cancel = () => ctl.abort();
+  S.artBusy = (S.artBusy || 0) + 1;
+  buddy.say("Sketching…", 2200);
+  const t0 = performance.now();
+  let first = null;
+  try {
+    const image = MOCK ? null : await spotShot(video, { x0, y0, x1, y1 }).catch(() => null);
+    const info = await drawArt({
+      body: { subject: sh.subject, w, h, px: Math.round(Math.max(bw, bh)), color: sh.color || "", image: image || undefined, ...claudeChoice(S.settings, "draw") },
+      stream: apiStream,
+      mock: MOCK === "live",
+      rate: Number(params.get("artrate")) || 0,
+      signal: ctl.signal,
+      onView: (v) => marks.artView(m, v),
+      onElement: (el) => {
+        first ??= performance.now() - t0;
+        marks.artPush(m, el);
+      },
+    });
+    if (info?.usage) meter.call({ provider: info.provider, model: info.model, usage: info.usage });
+    S.artLast = { subject: sh.subject, n: info?.n || 0, model: info?.model || "", speed: info?.usage?.speed || "", first, ms: performance.now() - t0, stop: info?.stop || "", at: Date.now() };
+  } catch (err) {
+    if (!ctl.signal.aborted) {
+      console.warn("the artist couldn't draw that:", err?.message || err);
+      S.artLast = { subject: sh.subject, error: String(err?.message || err).slice(0, 160), first, ms: performance.now() - t0, at: Date.now() };
+      if (!capReached(err) && !m.art.shape.strokes.length) buddy.say("My pen slipped!", 2000);
+    }
+  } finally {
+    S.artBusy--;
+    marks.artEnd(m);
   }
 }
 
@@ -601,6 +687,7 @@ function onCheck(v) {
     void card.offsetWidth;
     card.classList.add("shake");
     buddy.say("Not quite");
+    buddy.react("shrug");
     navigator.vibrate?.([60, 40, 60]);
     sound.cue("wrong");
     if (S.task) {
@@ -621,6 +708,7 @@ function onCheck(v) {
     const label = currentMark()?.label;
     const text = d.text || (label ? `Show me the ${label}.` : "I can't see it. Show me where you're working.");
     banner("need_view", text, 6000);
+    buddy.react("shrug");
     tell(text, "show");
   }
   return d;
@@ -711,6 +799,7 @@ async function notThere() {
     if (out?.notFound) {
       const text = `I can't find the ${m.label}. Show me more of it.`;
       banner("need_view", text, 6000);
+      buddy.react("shrug");
       tell(text, "show");
     }
     return;
@@ -909,6 +998,7 @@ async function startLive() {
       c.sendText(`[phone] Continuing a task from a previous session. Steps: ${list} We're on step ${S.current + 1}. Call point_at for it when you can see it. Don't call set_steps again unless the user asks for something new.`);
     }
     if (!e.detail.resumed && engine === "claude") prepareClips();
+    if (!e.detail.resumed) helloOnce(c);
     S.lastActivity = performance.now();
     // the session's time limit runs from its start (a resumed connection doesn't restart it)
     if (!e.detail.resumed) {
@@ -934,8 +1024,8 @@ async function startLive() {
   c.addEventListener("interrupted", () => sound.flush());
   c.addEventListener("user-text", (e) => {
     if (caps.model) endCaption("model");
-    // (the words heard so far were shown as they came: these replace them)
-    caption("user", e.detail.text, !caps.partial);
+    // (the words heard so far were shown as they came, or the "…" while it listened: these replace them)
+    caption("user", e.detail.text, !caps.partial && caps.user !== "…");
     caps.partial = false;
     S.lastUser = caps.user.trim();
     S.lastVoiceAt = performance.now();
@@ -945,11 +1035,14 @@ async function startLive() {
     caps.partial = true;
     caption("user", e.detail.text, false);
   });
-  c.addEventListener("heard-nothing", () => {
+  c.addEventListener("heard-nothing", (e) => {
     if (client !== c) return;
     S.awaitingReply = false;
     caption("user", "", false);
-    toast("Didn't catch that. Hold the button while you talk.", 2500);
+    S.heardNothing = { at: performance.now(), error: e.detail?.error || "" };
+    // (the server or the browser couldn't do it: said so; else it heard no words)
+    if (e.detail?.error) toast(`Couldn't hear that: ${e.detail.error}. Try again.`, 3500);
+    else toast(talk.mode() === "hold" ? "Didn't catch that. Hold the button while you talk." : "Didn't catch that. Tap the mic, say it, then tap again.", 2600);
   });
   c.addEventListener("model-text", (e) => {
     S.awaitingReply = false;
@@ -1019,7 +1112,7 @@ const talk = new Talk({
   // (the browser's own recognition, without ElevenLabs, needs the mic to itself: no stream of our own then)
   openMic: () => (talkUsesRecognition() ? Promise.resolve(silentStream()) : openMic()),
   sound,
-  mode: () => (S.settings.talk === "tap" ? "tap" : S.settings.talk === "free" ? "free" : "hold"),
+  mode: () => (S.settings.talk === "hold" ? "hold" : S.settings.talk === "free" ? "free" : "tap"),
   // (hands-free: showme's own voice coming back through the mic has to be beaten to count: lib/vad.js)
   echo: () => sound.playing || !!S.saying || !!S.mockTalking,
   onArm: (on) => {
@@ -1074,6 +1167,9 @@ const talk = new Talk({
     S.forceFrame = true;
   },
   onError: (err) => toast(err.code === "mic_denied" ? "showme needs the microphone to hear you. Allow it for this site." : `The mic didn't start (${err.message}).`, 5000),
+  // (tap mode: tapped again before there was time to say anything; or listening a long while to nothing)
+  onShort: () => toast("Tap once, say it, then tap again to send.", 2600),
+  onIdle: () => toast("Didn't hear anything, so the mic's off. Tap to try again.", 3000),
 });
 
 const talkUsesRecognition = () => S.engine === "claude" && !S.server?.elevenlabs;
@@ -1095,7 +1191,14 @@ function silentStream() {
 
 function pressTalk(e) {
   e?.preventDefault?.();
+  // (a tap while it's connecting again isn't lost silently: it says so)
+  if (S.mode === "live" && (S.phase === "reconnecting" || S.phase === "connecting" || (S.phase === "live" && !client?.ready))) {
+    toast("One moment: reconnecting…", 1800);
+    return;
+  }
   if (S.mode !== "live" || S.phase !== "live") return;
+  // (the audio's woken inside the tap itself: on an iPhone, the mic gives nothing if it's woken later)
+  sound.unlock().catch(() => {});
   // talking over showme stops it at once
   stopSpeaking();
   $("btn-talk").classList.add("down");
@@ -1480,12 +1583,13 @@ async function api(path, opts = {}) {
 }
 
 /** A streamed request (newline-delimited JSON): the Response, once its headers are in */
-async function apiStream(path, body) {
+async function apiStream(path, body, { signal = null } = {}) {
   // (the answer has to start within 30 s and be done within 3 minutes, or it's given up: a turn that hangs would keep
-  // showme "thinking" for good, with no checks and no new turns)
+  // showme "thinking" for good, with no checks and no new turns; `signal` gives up on it sooner)
   const ctl = new AbortController();
   const start = setTimeout(() => ctl.abort(), 30000);
   setTimeout(() => ctl.abort(), 180000);
+  signal?.addEventListener("abort", () => ctl.abort(), { once: true });
   let res;
   try {
     res = await fetch(path, { method: "POST", signal: ctl.signal, headers: { "content-type": "application/json", "x-access-code": code() || S.code || "" }, body: JSON.stringify(body) });
@@ -1542,7 +1646,8 @@ async function start(mode) {
   if (mode === "live" && S.arSupported && S.settings.ar && !S.arFailed && !stream) return startAR();
   try {
     // in the tap, before anything waits: iPhone allows sound only from a tap
-    const unlocking = sound.unlock().catch(() => {});
+    // (and the mic's worklet loaded now, so the first tap to talk hears from its first word)
+    const unlocking = sound.unlock().then(() => sound.prepareMic()).catch(() => {});
     const opening = stream ? Promise.resolve(stream) : openCamera({ audio: false });
     const checking = MOCK ? Promise.resolve({ live: true }) : api("/api/session");
     const [s, session] = await Promise.all([opening, checking, unlocking]).then(([a, b]) => [a, b]);
@@ -1584,7 +1689,7 @@ async function startAR() {
   const ar = new ARView({ root: app, onFrame: onARFrame });
   // the AR session first, while this is still the tap
   const starting = ar.start();
-  const unlocking = sound.unlock().catch(() => {});
+  const unlocking = sound.unlock().then(() => sound.prepareMic()).catch(() => {});
   try {
     await starting;
   } catch (err) {
@@ -1846,12 +1951,12 @@ async function settingsSheet() {
       h("label", { class: "field" }, "Language", select("set-lang", LANGUAGES, st.lang, (v) => changed({ lang: v }, "The new language starts with the next session.")),
         h("small", {}, "What showme speaks and listens in. “Same as this phone” follows whatever language you speak.")),
       h("label", { class: "field" }, "Talking",
-        select("set-talk", [["hold", "Hold the button while you talk"], ["tap", "Tap to start (stops when you pause)"], ["free", "Hands-free: prop the phone up and just talk"]], st.talk, (v) => {
-          changed({ talk: v });
+        select("set-talk", [["tap", "Tap to talk, tap again to send"], ["hold", "Hold the button while you talk"], ["free", "Hands-free: prop the phone up and just talk"]], st.talk, (v) => {
+          changed({ talk: v, talkChosen: true });
           if (v === "free") armHandsFree();
           else talk.disarm();
         }),
-        h("small", {}, "Hold or tap: the mic is only on while you talk. Hands-free: it stays on, listening for you. The phone's mic light shows it either way.")),
+        h("small", {}, "Tap or hold: the mic is only on while you talk. Hands-free: it stays on, listening for you. The phone's mic light shows it either way.")),
       h("label", { class: "field" }, "Live mode runs on", select("set-engine", [["claude", "Claude"], ["gemini", "Gemini Live"]], st.engine, (v) => changed({ engine: v }, "This starts with the next session.")),
         h("small", {}, "Claude answers each thing you say, and checks the step when it sees you do something. Gemini Live talks back instantly, but needs a Gemini key on the server.")),
       claudeFields(st, select, changed),
@@ -2125,34 +2230,39 @@ $("askbar").addEventListener("submit", (e) => {
   } else ask(q);
 });
 
-// hold to talk (snapshot mode)
+// tap to talk (snapshot mode): tap, say it, tap again, as in live mode
 let listener = null;
 const hold = $("btn-hold");
 hold.addEventListener("pointerdown", (e) => {
   e.preventDefault();
-  if (S.busy || listener) return;
+  if (listener) return stopListening();
+  if (S.busy) return;
   hush();
   try {
     listener = new Listener({ lang: effectiveLang(S.settings).lang, onPartial: (t) => caption("user", t, false) });
     listener.start();
+    listener.startedAt = performance.now();
     hold.classList.add("held");
-    hold.setPointerCapture?.(e.pointerId);
   } catch (err) {
     listener = null;
     toast(err.message);
   }
 });
-const release = async () => {
+async function stopListening() {
   if (!listener) return;
   const l = listener;
   listener = null;
   hold.classList.remove("held");
+  // (tapped again before there was time to say anything)
+  if (performance.now() - l.startedAt < 350) {
+    l.cancel();
+    toast("Tap once, say it, then tap again.", 2600);
+    return;
+  }
   const text = await l.stop();
   if (text) ask(text);
-  else toast("Didn't catch that. Hold the mic while you talk, or type.");
-};
-hold.addEventListener("pointerup", release);
-hold.addEventListener("pointercancel", release);
+  else toast("Didn't catch that. Tap the mic, say it, then tap again, or type.");
+}
 
 window.addEventListener("offline", () => banner("error", "You're offline."));
 window.addEventListener("online", () => $("banner").dataset.kind === "error" && banner(null));
@@ -2225,6 +2335,15 @@ function timingText() {
   const e = client?.checkError;
   if (e) out.push(`  check failed ×${client.checkErrors}: ${e.status || ""} ${e.message}`);
   if (S.steps.length && !S.done && framesPaused()) out.push("  paused: nothing's happened for a while (talk or move to wake it)");
+  // the artist's last drawing: how soon its first shape came, how many, how long it all took
+  const a = S.artLast;
+  if (a) {
+    const ms = (v) => (v == null ? "–" : Math.round(v));
+    out.push(a.error
+      ? `draw "${a.subject.slice(0, 30)}": failed after ${ms(a.ms)} ms: ${a.error}`
+      : `draw (${a.model || "?"}${a.speed ? `, ${a.speed}` : ""}): 1st shape ${ms(a.first)} ms, ${a.n} shapes in ${ms(a.ms)} ms${a.stop && a.stop !== "end_turn" && a.stop !== "stop" ? ` (${a.stop})` : ""}`);
+  }
+  if (S.artBusy) out.push(`  drawing ${S.artBusy} now`);
   return out.length ? `\n${out.join("\n")}` : "";
 }
 
@@ -2249,6 +2368,10 @@ function seeHands(vw, vh, now) {
   // (your hands in view: you're doing something, so it keeps watching)
   if (hands.hands.length) S.lastActivity = now;
   const p = hands.pointing();
+  // (the buddy, resting, looks at your fingertip, and leans towards where you point)
+  const map = marks.map();
+  if (p?.at) buddy.attend(toScreen(map, p.at[0], p.at[1]), 14);
+  else if (hands.hands[0]?.lm?.[8]) buddy.attend(toScreen(map, hands.hands[0].lm[8][0], hands.hands[0].lm[8][1]), 5);
   if (p) {
     const was = S.pointing;
     const at = was ? [was.at[0] + (p.at[0] - was.at[0]) * 0.4, was.at[1] + (p.at[1] - was.at[1]) * 0.4] : p.at;
@@ -2355,6 +2478,8 @@ const pad = new FingerPad({
   // (each point where it is on the thing, in the frame the stroke began in: the phone may move while you draw)
   begin: () => (tracker.tw ? tracker.ref() : null),
   place: (x, y, ref) => {
+    // (the buddy comes over and trails your finger as you draw)
+    buddy.chase([x, y]);
     const [u, v] = toImage(marks.map(), x, y);
     return (ref && tracker.back(ref, u, v)) || [u, v];
   },
@@ -2465,9 +2590,9 @@ function markAt(x, y) {
 /** A mark in words, for the model: "your arrow on "HDMI port" (step 1)", "your note "push till it clicks"", "your
  *  crown (a doodle)", "your drawing" */
 function markWords(m, part = null) {
-  if (m.kind === "note") return `your note "${m.label}"`;
+  if (m.kind === "note") return m.spec.tag ? `your label "${m.label}"` : `your note "${m.label}"`;
   if (m.kind === "sketch") {
-    const what = part ? (part.kind === "doodle" ? `${part.name} (a doodle)` : part.kind === "drawing" ? "drawing" : part.kind) : "sketch";
+    const what = part ? (part.kind === "doodle" ? `${part.name} (a doodle)` : part.kind === "drawing" ? (part.name ? `drawing of ${part.name}` : "drawing") : part.kind) : "sketch";
     return `your ${what}${m.step > 0 ? ` on step ${m.step}` : ""}`;
   }
   return `your ${m.kind} on "${m.label}"${m.step > 0 ? ` (step ${m.step})` : ""}`;
@@ -2532,6 +2657,21 @@ function draw(now) {
 }
 requestAnimationFrame(draw);
 
+// the first time: before they've asked anything, the buddy says hi and names what it sees, to show it understands it
+const HELLO = "[phone] hello: it's their first time with showme. Say hi in one short sentence (under 12 words) that shows you can see what's in front of them, and label up to five of the useful things you can see (each its real name, as printed on it when you can read it: a port, a valve, a breaker, a button). No steps, no doodles, nothing decorative. Then wait for them to ask.";
+
+/** The first launch's hello (after the intro, or ?hello=1): once, a moment after the camera's on, unless they've
+ *  already started talking or a task's going: it says hi and labels a few of the things it can see */
+function helloOnce(c) {
+  if (!S.helloDue) return;
+  S.helloDue = false;
+  setTimeout(() => {
+    if (client !== c || !c.ready || S.phase !== "live" || S.steps.length || S.thinking || talk.active || S.redo) return;
+    S.helloed = true;
+    c.sendText(HELLO);
+  }, MOCK ? 700 : 1800);
+}
+
 /** First launch: point it, hold to talk, it checks your work; then why the browser asks for the camera and mic */
 function showIntro() {
   const intro = $("intro");
@@ -2584,7 +2724,12 @@ function showIntro() {
   $("captions").hidden = !S.settings.captions;
   sound.muted = !S.settings.sounds;
   // the first time: three quick cards, and what the browser's about to ask
-  if (!MOCK && !params.has("demo") && !introSeen()) showIntro();
+  if (!MOCK && !params.has("demo") && !introSeen()) {
+    showIntro();
+    // (and once the camera's on, the buddy says hi and names a few things it sees: helloOnce)
+    S.helloDue = true;
+  }
+  if (params.get("hello") === "1") S.helloDue = true;
   $("status").dataset.demo = MOCK && !DEMO ? "true" : "";
   if (DEMO) {
     app.dataset.demo = "true";

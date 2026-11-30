@@ -90,6 +90,7 @@ export class MockLive extends EventTarget {
         return p ? [p[0] + (q.dy || 0), p[1] + (q.dx || 0)] : q.or || null;
       };
       if (args.at?.truth) args.at = truthPoint(args.at) || [500, 500];
+      for (const l of args.labels || []) if (l.at?.truth) l.at = truthPoint(l.at) || [500, 500];
       for (const sh of args.shapes || []) sh.points = (sh.points || []).map((q) => (q?.truth ? truthPoint(q) || [500, 500] : q));
       if (ev.withFrame && seen) args.frame = seen.id;
       if (ev.name === "point_at") (this.pointed ||= {})[args.step] = ev;

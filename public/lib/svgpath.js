@@ -10,13 +10,15 @@ export const MAX_POINTS = 2400;
 const ARGS = { m: 2, l: 2, h: 1, v: 1, c: 6, s: 4, q: 4, t: 2, a: 7, z: 0 };
 const TOKEN = /[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g;
 
-/** A path's text, cleaned: only what a path can hold, at most MAX_CHARS */
-export function cleanPath(d) {
-  return typeof d === "string" ? d.replace(/[^MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_CHARS) : "";
+/** A path's text, cleaned: only what a path can hold, at most `maxChars` (MAX_CHARS) */
+export function cleanPath(d, maxChars = MAX_CHARS) {
+  return typeof d === "string" ? d.replace(/[^MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]/g, " ").replace(/\s+/g, " ").trim().slice(0, maxChars) : "";
 }
 
+// how many pixels a unit of the path is (parsePath's `scale`: curves are flattened into steps of about 2.5 px)
+let unit = 1;
 /** How many steps to flatten a curve of about this length into */
-const steps = (len) => Math.max(4, Math.min(48, Math.ceil(len / 2.5)));
+const steps = (len) => Math.max(4, Math.min(48, Math.ceil((len * unit) / 2.5)));
 
 /** An SVG arc (endpoint form) as points, after the arc's start (the SVG spec's centre conversion) */
 function arcPoints(x1, y1, rx, ry, rot, large, sweep, x2, y2) {
@@ -69,9 +71,19 @@ const quad = (p0, p1, p2) => {
 };
 
 /** A path's strokes: [[x, y], …] each (in the path's own units), every curve and arc flattened; [] if it can't be
- *  read. A stroke of one point (a lone M) is left out. */
-export function parsePath(d) {
-  const tokens = cleanPath(d).match(TOKEN) || [];
+ *  read. A stroke of one point (a lone M) is left out. Bounded by MAX_CHARS, MAX_STROKES and MAX_POINTS, or by the
+ *  limits given (the artist's drawings: lib/art.js), and `scale`: how many pixels a unit will be drawn at. */
+export function parsePath(d, { maxChars = MAX_CHARS, maxStrokes = MAX_STROKES, maxPoints = MAX_POINTS, scale = 1 } = {}) {
+  unit = scale > 0 && Number.isFinite(scale) ? scale : 1;
+  try {
+    return readPath(cleanPath(d, maxChars), maxStrokes, maxPoints);
+  } finally {
+    unit = 1;
+  }
+}
+
+function readPath(clean, MAX_STROKES, MAX_POINTS) {
+  const tokens = clean.match(TOKEN) || [];
   const strokes = [];
   let cur = null, at = [0, 0], start = [0, 0], cmd = "", lastCtrl = null, lastCmd = "", total = 0, i = 0;
   const num = () => {

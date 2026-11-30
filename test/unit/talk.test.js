@@ -71,28 +71,88 @@ test("hold: let go while the mic was still opening", async () => {
   assert.ok(!r.log.includes("begin"));
 });
 
-test("tap: starts on a tap, stops after 1.2 s of quiet once you've spoken", async () => {
+test("tap: starts on a tap and keeps listening through pauses, till the second tap sends it", async () => {
   const r = rig("tap");
   await r.talk.press();
   assert.equal(r.log[1], "begin");
   r.feed(0.001, 10); // quiet before speaking doesn't stop it
-  assert.ok(r.talk.active);
   r.feed(0.05, 20); // speech
-  r.feed(0.001, Math.ceil(TALK.silenceMs / 40) - 2);
+  r.feed(0.001, 100); // a 4 s pause to think: still listening
   assert.ok(r.talk.active);
-  r.feed(0.001, 4);
+  r.feed(0.05, 10);
+  await r.talk.press(); // the second tap: sent
   assert.equal(r.talk.active, false);
   assert.equal(r.log.at(-1), "end");
+  assert.equal(r.tracks[0].readyState, "ended");
 });
 
-test("tap: a second tap stops it; never speaking stops it, cancelled", async () => {
+test("tap: a second tap too soon to have said anything is a double tap: nothing's sent, and it says how", async () => {
+  let shorts = 0;
   const r = rig("tap");
+  r.talk.onShort = () => shorts++;
   await r.talk.press();
-  r.feed(0.05, 5);
+  r.feed(0.05, 3); // 120 ms
   await r.talk.press();
-  assert.equal(r.talk.active, false);
+  assert.equal(r.log.at(-1), "end cancelled");
+  assert.equal(shorts, 1);
+  // (and the next tap starts listening again)
+  await r.talk.press();
+  assert.ok(r.talk.active);
+});
+
+test("tap: listening a long while to nothing turns the mic off; 45 s of talking is sent", async () => {
+  let idle = 0;
   const q = rig("tap");
+  q.talk.onIdle = () => idle++;
   await q.talk.press();
   q.feed(0.001, Math.ceil(TALK.noSpeechMs / 40) + 2);
   assert.equal(q.log.at(-1), "end cancelled");
+  assert.equal(idle, 1);
+  const r = rig("tap");
+  await r.talk.press();
+  r.feed(0.05, Math.ceil(TALK.maxMs / 40) + 2);
+  assert.equal(r.log.at(-1), "end");
+  assert.equal(r.talk.active, false);
+});
+
+test("tap: tapped again while the mic's still opening: let go, nothing sent", async () => {
+  const r = rig("tap");
+  const p = r.talk.press();
+  await r.talk.press();
+  await p;
+  assert.equal(r.tracks[0].readyState, "ended");
+  assert.equal(r.talk.active, false);
+});
+
+test("the mic's sound can't start (no audio, a broken context): it says so and isn't stuck, so the next tap works", async () => {
+  const errors = [];
+  let fail = true;
+  const sound = { onChunk: null, startMic: async () => { if (fail) throw Object.assign(new Error("No microphone."), { code: "no_mic" }); }, stopMic: () => {} };
+  const track = () => ({ readyState: "live", stop() { this.readyState = "ended"; } });
+  const tracks = [];
+  const talk = new Talk({
+    openMic: async () => { const t = track(); tracks.push(t); return { getTracks: () => [t], getAudioTracks: () => [t] }; },
+    sound, mode: () => "tap", onBegin: () => {}, onChunk: () => {}, onEnd: () => {}, onError: (e) => errors.push(e.code),
+  });
+  await talk.press();
+  assert.deepEqual(errors, ["no_mic"]);
+  assert.equal(talk.state, "idle");
+  assert.equal(tracks[0].readyState, "ended");
+  fail = false;
+  await talk.press();
+  assert.equal(talk.state, "listening");
+});
+
+test("the browser's own recognition has the mic (a stream with no audio track): it still listens, tap to tap", async () => {
+  let began = 0, ended = 0;
+  const sound = { onChunk: null, startMic: async () => { throw new Error("shouldn't be called"); }, stopMic: () => {} };
+  const talk = new Talk({ openMic: async () => ({ getTracks: () => [], getAudioTracks: () => [] }), sound, mode: () => "tap", onBegin: () => began++, onChunk: () => {}, onEnd: () => ended++ });
+  let t = 0;
+  talk.now = () => t;
+  await talk.press();
+  assert.equal(talk.state, "listening");
+  t += 2000;
+  await talk.press();
+  assert.equal(talk.state, "idle");
+  assert.deepEqual([began, ended], [1, 1]);
 });

@@ -27,11 +27,12 @@ export const PRICES = {
 export const imageTokens = (w, h) => Math.ceil((w * h) / 750);
 
 /** A Claude call's cost from its usage ({input_tokens, output_tokens, cache_read_input_tokens,
- *  cache_creation_input_tokens}); null when the model has no price here */
+ *  cache_creation_input_tokens, speed}); null when the model has no price here. Fast mode (speed "fast": the artist's)
+ *  is twice the price. */
 export function claudeCost(model, usage = {}) {
   const p = PRICES.claude[model] || PRICES.claude[Object.keys(PRICES.claude).find((k) => model?.startsWith(k))];
   if (!p) return null;
-  const m = 1e6;
+  const m = usage.speed === "fast" ? 5e5 : 1e6;
   return ((usage.input_tokens || 0) * p.input + (usage.output_tokens || 0) * p.output +
     (usage.cache_read_input_tokens || 0) * p.cacheRead + (usage.cache_creation_input_tokens || 0) * p.cacheWrite) / m;
 }

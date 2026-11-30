@@ -9,6 +9,10 @@
 // It's in the scene, not on the glass: it lifts off to fly (nearer the camera, so a little bigger), with its soft
 // shadow left on the surface below and a faint trail behind; it squashes as it lands to draw, its shadow meeting its
 // tip, as a pen touching down; resting by a mark it hovers just above it, as big as the thing is near.
+//
+// And a little life of its own, kept small: a hop when it's pleased ("Nice!", a drawing done), a quick shake for "not quite"
+// and "I can't see it"; resting, it turns to look at your fingertip when your hand's in view, and leans towards where
+// you point; while you draw with your finger, it comes over and trails it.
 import { flightAt } from "./lib/ink.js";
 import { reducedMotion } from "./marks.js";
 
@@ -83,6 +87,24 @@ export class Buddy {
     this.g.dataset.mode = mode;
   }
 
+  /** A little reaction: "hop" (pleased: "Nice!", a drawing done) or "shrug" (a quick shake: "not quite", can't see) */
+  react(kind) {
+    if (this.reduced) return;
+    this.reaction = { kind, t0: performance.now(), landed: false };
+    (this.reactions ||= {})[kind] = (this.reactions[kind] || 0) + 1;
+  }
+
+  /** Something to look at for a moment (your fingertip; where you point, with more `lean`): resting, it turns to it
+   *  and leans towards it a little */
+  attend(at, lean = 5) {
+    if (at) this.attention = { at, lean, t: performance.now() };
+  }
+
+  /** Your finger drawing on the screen, at `at`: it comes over and trails it */
+  chase(at) {
+    if (!this.reduced && at) this.chasing = { at, t: performance.now() };
+  }
+
   /** A word by it, in a bubble that springs in and types itself, for `ms` (Max's: "Nice!", "Not quite") */
   say(text, ms = 1500) {
     const t = this.bubbleEl.querySelector("text");
@@ -107,9 +129,14 @@ export class Buddy {
     const home = this.rest();
     if (!this.at) this.at = home.slice();
     let target, id;
+    // (your finger drawing: it trails it, just above and to the left of it, while it's moving)
+    const chasing = !pen && !this.reduced && this.chasing && now - this.chasing.t < 350 ? this.chasing : null;
     if (pen && !this.reduced) {
       target = pen.at;
       id = `pen:${pen.mark.id}`;
+    } else if (chasing) {
+      target = [chasing.at[0] - 18, chasing.at[1] - 24];
+      id = "chase";
     } else {
       target = lead ? lead.at : home;
       id = lead ? lead.mark.id : "home";
@@ -148,13 +175,19 @@ export class Buddy {
         // drawing or writing: on the pen's tip, held at Clicky's tilt
         this.at = target.slice();
       } else {
-        // stay by it as it moves
-        this.at[0] += (target[0] - this.at[0]) * 0.25;
-        this.at[1] += (target[1] - this.at[1]) * 0.25;
-        if (lead && !pen) {
-          // point at the target
-          angle = (Math.atan2(lead.target[1] - this.at[1], lead.target[0] - this.at[0]) * 180) / Math.PI - 90 + 180;
+        // stay by it as it moves (leaning a little towards what it's looking at)
+        const att = !chasing && !this.reduced && this.attention && now - this.attention.t < 450 ? this.attention : null;
+        let goal = target;
+        if (att) {
+          const dx = att.at[0] - target[0], dy = att.at[1] - target[1], d = Math.hypot(dx, dy) || 1;
+          const lean = Math.min(att.lean, d * 0.12);
+          goal = [target[0] + (dx / d) * lean, target[1] + (dy / d) * lean];
         }
+        this.at[0] += (goal[0] - this.at[0]) * 0.25;
+        this.at[1] += (goal[1] - this.at[1]) * 0.25;
+        // point at your finger it's trailing, at what it's looking at, or at the target
+        const look = chasing ? chasing.at : att ? att.at : lead && !pen ? lead.target : null;
+        if (look) angle = (Math.atan2(look[1] - this.at[1], look[0] - this.at[0]) * 180) / Math.PI - 90 + 180;
         // hovering just above the surface (not while it's drawing: then it's on it)
         if (!this.reduced) lift = 4;
       }
@@ -168,7 +201,24 @@ export class Buddy {
     this.depth += (want - this.depth) * 0.08;
     this.lift += (lift - this.lift) * (this.flight ? 1 : 0.25);
     this.maxLift = Math.max(this.maxLift || 0, this.lift);
-    const h = this.reduced ? 0 : this.lift;
+    // its reaction, if it's having one (not while it's drawing: the pen stays on the stroke)
+    let hop = 0, wiggle = 0;
+    const rx = this.reaction;
+    if (rx && !this.drawing && !this.flight) {
+      const t = now - rx.t0;
+      if (rx.kind === "hop") {
+        if (t < 420) hop = Math.sin((Math.PI * t) / 420) * 11;
+        else if (!rx.landed) {
+          rx.landed = true;
+          this.landAt = now; // (the squash as it lands)
+        }
+        if (t > 720) this.reaction = null;
+      } else if (rx.kind === "shrug") {
+        wiggle = 13 * Math.sin((2 * Math.PI * t) / 260) * Math.max(0, 1 - t / 560);
+        if (t > 560) this.reaction = null;
+      } else this.reaction = null;
+    } else if (rx && now - rx.t0 > 1500) this.reaction = null;
+    const h = (this.reduced ? 0 : this.lift) + hop;
     const bob = this.drawing || this.reduced ? 0 : this.mode === "talking" ? Math.sin(now / 160) * 1.6 : Math.sin(now / 520) * 1.2;
     // a squash as it lands, springing back
     const ts = now - this.landAt;
@@ -178,7 +228,7 @@ export class Buddy {
     this.g.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
     this.liftEl.setAttribute("transform", `translate(0 ${(-h * 0.55 + bob).toFixed(1)})`);
     this.squashEl.setAttribute("transform", sq ? `scale(${(1 + sq).toFixed(3)} ${(1 - sq).toFixed(3)})` : "");
-    this.turnEl.setAttribute("transform", `rotate(${this.angle.toFixed(1)}) scale(${sc.toFixed(3)})`);
+    this.turnEl.setAttribute("transform", `rotate(${(this.angle + wiggle).toFixed(1)}) scale(${sc.toFixed(3)})`);
     // its shadow on the surface: under its tip when it's down, further off, larger and fainter the higher it is
     const shadow = { at: [2 + h * 0.45, 3 + h * 0.75], scale: this.depth * scale * (1 + h / 60), opacity: Math.max(0.1, 0.42 - h / 70) };
     this.shadowEl.setAttribute("transform", `translate(${shadow.at[0].toFixed(1)} ${shadow.at[1].toFixed(1)}) rotate(${this.angle.toFixed(1)}) scale(${shadow.scale.toFixed(3)})`);
@@ -214,7 +264,7 @@ export class Buddy {
       }
     }
     this.view = {
-      at: [x, y + (-h * 0.55 + bob)], lift: h, angle: this.angle, scale: sc, squash: sq,
+      at: [x, y + (-h * 0.55 + bob)], lift: h, angle: this.angle + wiggle, scale: sc, squash: sq,
       shadow: { at: [x + shadow.at[0], y + shadow.at[1]], scale: shadow.scale, opacity: shadow.opacity },
       spin: this.mode === "thinking" && !this.drawing && !this.flight, bubble,
     };

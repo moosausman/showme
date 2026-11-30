@@ -177,3 +177,26 @@ export function checkShot(video, vw, vh, cx, cy, side, out = 384, thumbSide = 25
   const jpeg = (c, q) => new Promise((r) => c.toBlob(r, "image/jpeg", q)).then((b) => (b ? blobToBase64(b) : c.toDataURL("image/jpeg", q).split(",")[1]));
   return { w: out, h: out, crop: { x0, y0, side }, image: jpeg(cropCanvas, 0.8), thumb: jpeg(thumbCanvas, 0.7) };
 }
+
+/** For the artist: the spot a drawing goes in (a box {x0, y0, x1, y1} of the video, 0–1, with a little room round it)
+ *  as a JPEG, `long` px on its long side → base64, or null if there's no picture */
+const spotCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+export async function spotShot(video, box, long = 512) {
+  const vw = video?.videoWidth, vh = video?.videoHeight;
+  if (!vw || !vh || !spotCanvas) return null;
+  const pad = 0.06;
+  const x0 = Math.max(0, (box.x0 - pad) * vw), y0 = Math.max(0, (box.y0 - pad) * vh);
+  const x1 = Math.min(vw, (box.x1 + pad) * vw), y1 = Math.min(vh, (box.y1 + pad) * vh);
+  const w = x1 - x0, h = y1 - y0;
+  if (w < 8 || h < 8) return null;
+  const k = Math.min(1, long / Math.max(w, h));
+  spotCanvas.width = Math.max(1, Math.round(w * k));
+  spotCanvas.height = Math.max(1, Math.round(h * k));
+  try {
+    spotCanvas.getContext("2d").drawImage(video, x0, y0, w, h, 0, 0, spotCanvas.width, spotCanvas.height);
+    const blob = await new Promise((r) => spotCanvas.toBlob(r, "image/jpeg", 0.8));
+    return blob ? await blobToBase64(blob) : spotCanvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+  } catch {
+    return null;
+  }
+}

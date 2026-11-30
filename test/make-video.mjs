@@ -14,6 +14,8 @@ const FRAMES = FPS * SECONDS;
 export const WORLD = { w: 1600, h: 1000 };
 export const HDMI = [760, 560];
 export const INPUT = [852, 327];
+// every port on the laptop's side (where they're drawn: makeWorld), for labelling them all in the tests
+export const PORTS = { usb_a: [560, 560], usb_blue: [640, 560], hdmi: [760, 560], usb_c: [880, 560], jack: [960, 560], light: [1040, 560], sd: [1170, 560] };
 export const PLUG_AT = 7.0; // s
 export const HAND = [5.6, 7.0]; // s
 export const BITS = 12;
@@ -227,6 +229,10 @@ async function main() {
       plugged: t >= PLUG_AT,
       scale: cam.s,
       roll: cam.th, // (radians: how far the camera has turned, for checking that marks turn with what they're on)
+      ports: Object.fromEntries(Object.entries(PORTS).map(([k, p]) => {
+        const q = worldToFrame(cam, p);
+        return [k, [Math.round((q[0] / W) * 1e4) / 1e4, Math.round((q[1] / H) * 1e4) / 1e4]];
+      })),
       // the hand going over the port (an ellipse), in the frame: for a stand-in hand tracker in the tests
       hand: hh ? (() => {
         const c = worldToFrame(cam, [hh.cx, hh.cy]);

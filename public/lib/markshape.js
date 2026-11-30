@@ -11,6 +11,7 @@
 // anchor, each in the marker's colour or one of its own. And what you draw with your finger ("finger": your strokes as
 // you drew them, in your own colour).
 import { COLORS, doodle, drawing, ellipse, polygon, route } from "./doodles.js";
+import { artMotion, artShimmer, movePivot } from "./art.js";
 import { endAngle, handArc, handArrowBody, handBox, handCross, handCurve, handHead, handLine, handOutline, handOval, handTick, pace, strokeLength } from "./hand.js";
 import { FINE, HIGHLIGHTER, inkPath, MARKER, progressAt, strokeTimes } from "./pen.js";
 
@@ -24,6 +25,7 @@ export const HALO = "rgba(0,0,0,0.6)";
 export const ACTIONS = ["press", "plug", "unplug", "rotate_cw", "rotate_ccw", "slide_left", "slide_right", "slide_up", "slide_down", "pull", "flip", "read"];
 export const SKETCH = ["line", "arrow", "curve", "circle", "box", "tick", "cross", "underline", "highlight", "doodle", "route", "drawing", "polygon", "ellipse"];
 const SKETCH_MS = 4500; // a sketch is drawn in this long at most, however much is in it
+const LEADER = { size: 2.2, thinning: 0.15, taper: 3, natural: true }; // a label's line: thin and even, a callout's
 export const FINGER = "#4df0ff"; // your own ink (what you draw with your finger), so it's never taken for the model's
 
 /** How long an arrow is on a screen W × H (before it's fitted to its target) */
@@ -60,6 +62,13 @@ function arrow(tail, tip, seed, head = 14, bow = 1) {
  *  and, for a step's action, `action`: { name, strokes, pens, times, ms, motion, dir } (see the top of this file) */
 export function markShape(kind, { seed = "", angle = -Math.PI / 4, length = 90, gap = 11, w = 40, h = 40, action = "", outline = null } = {}) {
   let shape;
+  if (kind === "leader") {
+    // a label's thin line, from its words to a dot on its thing (lib/labels.js)
+    const dir = [Math.cos(angle), Math.sin(angle)];
+    const tail = [dir[0] * length, dir[1] * length];
+    const tip = [dir[0] * gap, dir[1] * gap];
+    return { kind, ...timed([{ pts: handArrowBody(tail, tip, seed, 0.25), pen: LEADER }]), tail, angle, dot: true, ring: true, w: 0, h: 0 };
+  }
   if (kind === "arrow") {
     const dir = [Math.cos(angle), Math.sin(angle)];
     const tail = [dir[0] * length, dir[1] * length];
@@ -239,6 +248,11 @@ export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, co
   if (M) ctx.transform(M[0], M[2], M[1], M[3], 0, 0);
   ctx.globalAlpha = alpha;
   ctx.lineJoin = "round";
+  if (shape.art) {
+    drawArt(ctx, shape, t, alpha);
+    ctx.restore();
+    return;
+  }
   const parts = [[shape, t], ...(shape.action?.strokes.length ? [[shape.action, t - shape.ms]] : [])];
   // (the current step's ink: the logo's gradient across the whole drawing, as on screen)
   let grad = null;
@@ -272,7 +286,17 @@ export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, co
       ctx.fill(path);
     });
   }
-  if (shape.dot && progressAt(shape.times, t)[0] > 0.5) {
+  if (shape.dot && shape.ring && progressAt(shape.times, t)[0] > 0.5) {
+    // (a label's ring on its thing)
+    ctx.beginPath();
+    ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+    ctx.strokeStyle = HALO;
+    ctx.lineWidth = 3.6;
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+  } else if (shape.dot && progressAt(shape.times, t)[0] > 0.5) {
     ctx.fillStyle = color;
     ctx.strokeStyle = HALO;
     ctx.lineWidth = 1.5;
@@ -282,6 +306,48 @@ export function drawShape(ctx, shape, x, y, { alpha = 1, t = Infinity, k = 1, co
     ctx.stroke();
   }
   ctx.restore();
+}
+
+/** The artist's drawing (marks.js artPush) on a canvas, as it was `t` ms in: each element's fill (as far as it's
+ *  coloured in) then its strokes (as far as they're drawn), bottom to top, in its own colours. What's finished is kept
+ *  (its Path2D), so a long clip doesn't outline every stroke again every frame. */
+function drawArt(ctx, shape, t, alpha) {
+  const prog = progressAt(shape.times, t);
+  // (the drawing's own cache: a recorded clip draws a copy of the shape each frame, the cache in it the same object)
+  const done = shape.cache || { fills: [], strokes: [] };
+  // (once it's done and come alive: its moving parts where they've got to, its soft colour shimmering)
+  const T = t - (shape.ms || 0);
+  const alive = Number.isFinite(t) && T > 0 && !shape.still;
+  for (const o of shape.order) {
+    const mv = alive && o.e != null && shape.els?.[o.e]?.mv != null ? shape.moves?.[shape.els[o.e].mv] : null;
+    let a = 1;
+    if (mv) {
+      movePivot(mv);
+      const { m, alpha: flick } = artMotion(mv, T, shape.size);
+      ctx.save();
+      ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+      if (flick != null) a = flick;
+    }
+    if (o.f != null) {
+      const f = shape.fills[o.f];
+      const p = clamp((t - f.t0) / Math.max(1, f.t1 - f.t0), 0, 1);
+      if (p > 0) {
+        ctx.globalAlpha = alpha * a * f.alpha * p * (alive && f.shimmer ? artShimmer(T, o.f) : 1);
+        ctx.fillStyle = f.color;
+        ctx.fill((done.fills[o.f] ||= new Path2D(f.d)), f.rule || "nonzero");
+      }
+    } else {
+      const i = o.s;
+      if (!shape.ghost[i] && prog[i] > 0) {
+        const path = prog[i] >= 1 ? (done.strokes[i] ||= new Path2D(inkPath(shape.strokes[i], shape.pens[i], 1))) : new Path2D(inkPath(shape.strokes[i], shape.pens[i], prog[i]));
+        ctx.globalAlpha = alpha * a * (shape.alphas[i] ?? 1);
+        ctx.fillStyle = shape.colors[i] || INK;
+        ctx.fill(path);
+      }
+    }
+    if (mv) ctx.restore();
+  }
+  ctx.globalAlpha = alpha;
 }
 
 /** The handwriting's font: Max's (Patrick Hand, then Excalifont for what it hasn't) */

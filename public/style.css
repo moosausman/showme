@@ -81,8 +81,21 @@ button { cursor: pointer; }
 .mark:not(.wrong):not(.done):not(.tick-done) .st:not(.own) .ink { fill: url(#ink-grad); }
 .mark .st .halo { fill: rgba(0, 0, 0, 0.6); stroke: rgba(0, 0, 0, 0.6); stroke-width: 3.6; stroke-linejoin: round; }
 .mark .st.hl .ink { opacity: 0.38; }
+/* the artist's drawings (marks.js artPush): its own colours and line weights, no halo (its ink lines are its edge),
+   each shape coloured in under its outline; a glow runs over it when it's done */
+.mark.art .st .ink { transition: none; }
+.mark .art-fill { pointer-events: none; }
+.mark.art-done .body { animation: art-done 1200ms ease-out both; }
+@keyframes art-done {
+  0% { filter: none; }
+  30% { filter: drop-shadow(0 0 6px rgba(255, 240, 250, 0.45)) brightness(1.06); }
+  100% { filter: none; }
+}
 .mark .dot { fill: var(--c); stroke: rgba(0, 0, 0, 0.55); stroke-width: 1.5; opacity: 0; transform-box: fill-box; transform-origin: center; }
 .mark .dot.on { opacity: 1; animation: pop 300ms both; }
+.mark .tagdot circle { fill: none; }
+.mark .tagdot .h { stroke: rgba(0, 0, 0, 0.55); stroke-width: 3.6; }
+.mark .tagdot .i { stroke: var(--c); stroke-width: 1.8; }
 .mark .ring { fill: none; stroke: var(--c); stroke-width: 2; opacity: 0; transform-box: fill-box; transform-origin: center; animation: ring 1.8s 300ms ease-out infinite; }
 .mark:not(.drawn) .ring { display: none; }
 .mark[data-action="press"] .ring { display: none; } /* (the press glyph pulses instead) */
@@ -144,6 +157,8 @@ button { cursor: pointer; }
   font-size: .82em; line-height: 1; vertical-align: .08em; background: rgba(0, 0, 0, .3); box-shadow: 0 0 3px rgba(0, 0, 0, .8);
 }
 .pill.hand.note { max-width: min(200px, 56vw); white-space: normal; font-size: 24px; line-height: 1.05; text-align: center; }
+/* one of several labels put up at once ("what are all these ports?"): a little smaller, so they all fit */
+.pill.hand.note.tag { max-width: min(132px, 38vw); font-size: 20px; line-height: 1; }
 .pill.hand.finding::after { content: ""; }
 .buddy.drawing .buddy-tri { filter: drop-shadow(0 0 5px var(--buddy-glow)); }
 .pill .num {
@@ -198,8 +213,11 @@ button { cursor: pointer; }
   background: var(--panel); border: 1px solid var(--line); box-shadow: var(--glass-shadow); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter);
   font-size: 14px; font-weight: 550; letter-spacing: -.005em; color: var(--text);
 }
+@media (max-width: 359px) { .status[data-demo="true"]::after { display: none !important; } }
 .status[data-demo="true"]::after { content: "demo"; margin-left: 2px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+/* (a long status on a small screen ends in "…" inside its pill, never under the buttons beside it) */
+#status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .status[data-tone="live"] .status-dot { background: var(--good); box-shadow: 0 0 0 0 rgb(111 209 154 / .6); animation: live 1.6s infinite; }
 .status[data-tone="talking"] .status-dot { background: var(--grad); animation: live-pink 0.8s infinite; }
 .status[data-tone="busy"] .status-dot { background: var(--warn); animation: blink 1s infinite; }
@@ -421,7 +439,7 @@ video.preview { max-height: 56vh; }
 @media (prefers-reduced-motion: reduce) {
   .card.shake { animation: none; }
   .mark .dot, .pill { animation-delay: 0ms !important; }
-  .mark .ring, .buddy-pulse, .buddy-spin, .buddy-tri { animation: none !important; }
+  .mark .ring, .buddy-pulse, .buddy-spin, .buddy-tri, .mark.art-done .body { animation: none !important; }
   .spot, .leader, .mark .ink, .pill { transition: none; }
 }
 @media (min-width: 700px) {

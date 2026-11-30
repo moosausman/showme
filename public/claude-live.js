@@ -93,7 +93,7 @@ export class ClaudeLive extends EventTarget {
     return true;
   }
 
-  // ---------------------------------------------------------------- ears: only while the talk button's held
+  // ---------------------------------------------------------------- ears: only while you're talking (tapped, or held)
 
   /** The user started talking (pressed the button): showme stops speaking and listens */
   talkStart() {
@@ -124,8 +124,13 @@ export class ClaudeLive extends EventTarget {
     if (this.timeline) this.timeline.release = this.talkEndedAt;
     if (this.ears === "browser") {
       this.cancelled = cancelled;
+      if (!this.rec) {
+        // (the browser had already stopped listening by itself and couldn't start again: what it heard goes now)
+        if (!cancelled) this.heardText(this.recDone || "");
+        return true;
+      }
       try {
-        this.rec?.stop();
+        this.rec.stop();
       } catch {
         /* stopped */
       }
@@ -135,9 +140,14 @@ export class ClaudeLive extends EventTarget {
     this.chunks = [];
     const rt = this.rt;
     this.rt = null;
-    if (cancelled || clip.length < 8) {
-      // (an accidental tap, or under ~300 ms: nothing to hear)
+    if (cancelled) {
       rt?.close();
+      return true;
+    }
+    if (clip.length < 5) {
+      // (under ~200 ms of sound: nothing to hear, and it says so rather than doing nothing)
+      rt?.close();
+      this.emit("heard-nothing", {});
       return true;
     }
     // realtime: the words are (nearly) ready; else the clip goes to batch speech-to-text
@@ -181,42 +191,61 @@ export class ClaudeLive extends EventTarget {
       this.heardText(res.text);
     } catch (err) {
       console.warn("couldn't hear that:", err.message);
-      this.emit("heard-nothing");
+      // (the server couldn't do it, not silence: said differently)
+      this.emit("heard-nothing", { error: String(err?.message || err).slice(0, 120), status: err?.status || 0 });
     }
   }
 
-  /** No ElevenLabs: the browser's own recognition, for one press of the button (words appear as they're heard) */
-  startRecognition() {
+  /** No ElevenLabs: the browser's own recognition, while you talk (words appear as they're heard). Browsers stop
+   *  listening by themselves on a pause: while you're still talking it starts again, keeping what it heard. */
+  startRecognition(keep = false) {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) return;
+    if (!SR) {
+      this.emit("heard-nothing", { error: "this browser can't hear you without ElevenLabs on the server" });
+      return;
+    }
     try {
       this.rec?.abort();
     } catch {
       /* none */
     }
+    if (!keep) {
+      this.recDone = "";
+      this.recRestarts = 0;
+      this.cancelled = false;
+    }
     const rec = new SR();
     this.rec = rec;
-    this.cancelled = false;
     rec.lang = this.lang().lang || navigator.language;
     rec.continuous = true;
     rec.interimResults = true;
-    let finalText = "";
+    const join = (...parts) => parts.map((p) => (p || "").trim()).filter(Boolean).join(" ");
+    let finalText = "", interim = "", error = "";
     rec.onresult = (e) => {
-      let interim = "";
+      interim = "";
       finalText = "";
       for (let i = 0; i < e.results.length; i++) {
         if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
         else interim += e.results[i][0].transcript;
       }
-      this.heard = (finalText + interim).trim();
+      this.heard = join(this.recDone, finalText, interim);
       this.emit("user-partial", { text: this.heard });
+    };
+    rec.onerror = (e) => {
+      error = e?.error || "error";
     };
     rec.onend = () => {
       if (this.rec !== rec) return;
+      this.recDone = join(this.recDone, finalText || interim);
+      // still talking: the browser stopped on its own (a pause, its time limit); it listens again, unless it can't
+      if (this.talking && !this.cancelled && !/not-allowed|service-not-allowed|audio-capture/.test(error) && this.recRestarts++ < 30) {
+        return this.startRecognition(true);
+      }
       this.rec = null;
       if (this.timeline) this.timeline.how = "browser";
-      if (this.cancelled) return;
-      this.heardText(finalText || this.heard);
+      // (still talking but it can't listen again: what it heard waits for the second tap, talkEnd)
+      if (this.talking || this.cancelled) return;
+      this.heardText(this.recDone);
     };
     safeStart(rec);
   }

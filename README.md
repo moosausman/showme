@@ -59,19 +59,26 @@ It's a web app, so it opens from a link with no App Store.
       They stick to the object as you move, and turn and tilt with its surface.
     </td>
     <td width="33%" valign="top">
+      <img src="docs/screenshots/artist-dragon.png" alt="A full-colour dragon breathing fire, drawn onto the scene by the pointer">
+      <h3>Draws anything you ask</h3>
+      "Draw a dragon on the wall." An AI artist draws a finished, full-colour illustration of anything you ask for.
+      The pointer draws it in stroke by stroke and colours each shape in. Then it comes alive: wings sway, fire
+      flickers. It stays on the wall.
+    </td>
+    <td width="33%" valign="top">
       <img src="docs/screenshots/check-wrong.png" alt="The step card turns coral: Not quite, that's the USB-C port">
       <h3>Checks your work</h3>
       Every step has a "done when". showme watches, and when you've done it it says "Nice!" and moves on.
       When something's off it says exactly what, and points at the right thing again.
     </td>
+  </tr>
+  <tr>
     <td width="33%" valign="top">
       <img src="docs/screenshots/hands-real.png" alt="Ink going behind a real hand and finger">
       <h3>Goes under your fingers</h3>
       Hand tracking runs on the phone, so your hand passes over the ink as it would over real ink drawn
       on the thing. If ink is drawn round something, it follows that thing's real outline.
     </td>
-  </tr>
-  <tr>
     <td width="33%" valign="top">
       <img src="docs/screenshots/hands-3-pointing.png" alt="A cyan ring where a finger points, on a remote's button">
       <h3>Point with your finger</h3>
@@ -84,6 +91,20 @@ It's a web app, so it opens from a link with no App Store.
       Your hands are on the task, so prop the phone up and just talk. It hears when you start and stop, ignores
       clicks and coughs, and lets you talk over it.
     </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/labels.png" alt="Every port on a laptop named at once in handwriting, each with a thin line to it">
+      <h3>Labels everything</h3>
+      "What are all these ports?" Every one gets named at once, in handwriting, one after another. The labels are laid
+      out together so none sits on another, and each has a line to its own port.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/hello.png" alt="The ports and a remote's button named in handwriting: Hi! I can see your laptop's ports and a TV remote.">
+      <h3>Says hi first</h3>
+      The first time you open it, before you've asked anything, the pointer says hi and names a few of the things it
+      can see, so you know it understands what's in front of you.
+    </td>
     <td width="33%" valign="top">
       <img src="docs/screenshots/ar-pinned.png" alt="AR mode: a mark pinned on a red button">
       <h3>Real 3D on Android</h3>
@@ -95,6 +116,11 @@ It's a web app, so it opens from a link with no App Store.
 **And also:**
 
 - **Speaks first, fast.** Its spoken answer starts streaming while the AI is still working out the steps.
+- **Screens too.** Point it at a TV's menu, a car's dashboard, a printer's panel or someone else's laptop, and it
+  points at the menu items through the camera, one step per screen, and checks the screen changed. Clicky for every
+  screen Clicky can't run on.
+- **A pointer with a life.** It hops when you get it right, shakes its head at "not quite", looks at your fingertip,
+  and trails your finger when you draw.
 - **Two AI engines.** Claude by default, with a model for each job. Gemini Live is optional and gives instant
   two-way voice.
 - **Snapshot mode.** One photo and one answer, as a fallback.
@@ -120,7 +146,8 @@ Then open one of these:
 |---|---|
 | <http://127.0.0.1:8787/?mock=live> | A scripted live session on your own camera |
 | <http://127.0.0.1:8787/?mock=live&demo=1> | The HDMI demo: a wrong port caught, then the right one, then "All done" |
-| <http://127.0.0.1:8787/?mock=live&script=mock/doodle-script.json> | The AI doodles on things. Draw with your finger, or tap a drawing to ask about it |
+| <http://127.0.0.1:8787/?mock=live&script=mock/doodle-script.json> | Asked to, the AI doodles on things. Draw with your finger, or tap a drawing to ask about it |
+| <http://127.0.0.1:8787/?mock=live&script=mock/art-script.json> | "Draw a dragon on the wall": the artist's drawing, drawn in stroke by stroke (a canned one: with keys, it draws whatever you ask) |
 | <http://127.0.0.1:8787/?mock=1> | Snapshot mode with a canned answer |
 
 Phones only allow the camera over HTTPS (or on localhost). To try it on your phone, deploy it (below) or use a
@@ -135,10 +162,12 @@ flowchart LR
   C --> D["Claude<br/>plans · points · checks each step"]
   C --> E["ElevenLabs<br/>voice and ears"]
   C -. optional .-> F["Gemini Live"]
+  C -- "draw me…" --> H["The artist<br/>Opus 5.5 · an SVG, streamed"]
   D -- "words first, then<br/>steps and marks" --> G["Max's pen draws on the<br/>live video, stuck to the thing"]
+  H -- "each shape<br/>as it's written" --> G
 ```
 
-1. **You ask**, by holding the mic button or hands-free. What you said and the newest camera frame go to Claude
+1. **You ask**: tap the mic, say it, tap again (or hands-free). What you said and the newest camera frame go to Claude
    through the Worker, which keeps the API keys off the phone.
 2. **Claude talks first.** Its words stream back as speech while it's still writing the steps, and each mark comes
    with a box round the target and a point on the exact spot.
@@ -168,6 +197,9 @@ The full story, with every file and every number, is in **[docs/TECHNICAL.md](do
   Anything unbelievable is thrown away.
 - **Hands-free:** a voice detector that learns the room's noise, keeps the half second before it noticed you, and
   has to be beaten by a lot while showme itself is speaking.
+- **The artist:** a drawing gets its own call to Opus 5.5 (low effort, fast mode) with an illustrator's brief. Its
+  SVG is read tag by tag as it streams, and each shape goes to the phone the moment it's whole. The pen draws the
+  outline in the shape's own colour and width, then colours it in, and speeds up if it falls behind.
 - **A model for each job:** Claude Sonnet plans and talks, Haiku checks steps and points again, and Opus handles
   snapshot answers and a "deep mode".
 
@@ -228,7 +260,7 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (124 unit tests); Playwright with Chromium's fake camera and mic (25 end-to-end tests) |
+| **Tests** | `node:test` (158 unit tests); Playwright with Chromium's fake camera and mic (29 end-to-end tests) |
 
 ## Testing
 
