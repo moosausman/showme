@@ -56,7 +56,8 @@ It's a web app, so it opens from a link with no App Store.
       <img src="docs/screenshots/draw-1-pen-notes-sketch.png" alt="Hand-drawn arrows and labels on a laptop's HDMI port and a TV remote">
       <h3>Draws on the real thing</h3>
       Arrows, loops and notes in hand-drawn ink, written a stroke and a letter at a time by a little pointer.
-      They stick to the object as you move, and turn and tilt with its surface.
+      They stick to the object as you move, and turn and tilt with its surface. Look away and back: they're still
+      there, exactly where they were.
     </td>
     <td width="33%" valign="top">
       <img src="docs/screenshots/artist-dragon.png" alt="A full-colour dragon breathing fire, drawn onto the scene by the pointer">
@@ -176,18 +177,23 @@ flowchart LR
    though the phone has moved in the second it took. From then on, the marks follow the thing.
 4. **The pen draws them by hand,** through the surface's turn and tilt, and under your fingers. A small target gets a
    close-up second look, so the arrow lands on the port and not next to it.
-5. **It watches you do the step.** The moment your hand leaves the target (or something there changes and settles),
-   a close-up goes to a fast checking model, with a "before" picture of the target from when the step began, so it
-   judges the change. The answer is done, wrong, not yet, or can't see. An unsure "done" gets a second opinion from a
-   smarter model, and it never says done while your hand covers the target.
+5. **It watches you do the step, all the time, even while it's talking.** The moment your hand leaves the target (or
+   something there changes and settles), a wide close-up and the whole frame go to a fast checking model, with a
+   "before" picture of the target from the moment the step began, so it judges the change (a basket flush with the
+   fryer, then a gap). The answer is done, wrong, not yet, or can't see. A quick "not yet" or an unsure "done" right
+   after you did something gets a second look from a smarter model at once, a mistake is only said out loud when
+   that second look agrees, and it never says done while your hand covers the target. Done while it's still saying
+   the step? It stops and says "nice".
 
 The full story, with every file and every number, is in **[docs/TECHNICAL.md](docs/TECHNICAL.md)**.
 
 ### Under the hood
 
-- **Sticky marks:** FAST corners, pyramidal Lucas-Kanade optical flow and a RANSAC homography refitted on all its
-  inliers, every frame ([jsfeat](https://github.com/inspirit/jsfeat)). The homographies are chained, so any frame from
-  the last ~8 s maps to now.
+- **Sticky marks:** FAST corners, pyramidal Lucas-Kanade optical flow (each point's search started where the last
+  frame's motion says it'll be) and a RANSAC homography refitted on all its inliers, every frame
+  ([jsfeat](https://github.com/inspirit/jsfeat)). The homographies are chained, so any frame from the last ~8 s maps
+  to now. The tracker remembers views of the scene (ORB keyframes); when a quick move breaks tracking, the marks hide
+  instead of floating over the wrong place, and a keyframe match puts them back exactly where they were.
 - **Ink on the surface:** the Jacobian of that homography at each mark, split into turn and stretch. The turn is
   followed in full; the tilt is softened and capped so a mark never becomes a sliver.
 - **Hands:** the [MediaPipe](https://ai.google.dev/edge/mediapipe) hand landmarker runs on the phone's GPU. Each hand
@@ -197,9 +203,10 @@ The full story, with every file and every number, is in **[docs/TECHNICAL.md](do
   Anything unbelievable is thrown away.
 - **Hands-free:** a voice detector that learns the room's noise, keeps the half second before it noticed you, and
   has to be beaten by a lot while showme itself is speaking.
-- **The artist:** a drawing gets its own call to Opus 5.5 (low effort, fast mode) with an illustrator's brief. Its
-  SVG is read tag by tag as it streams, and each shape goes to the phone the moment it's whole. The pen draws the
-  outline in the shape's own colour and width, then colours it in, and speeds up if it falls behind.
+- **The artist:** a drawing gets its own call to Opus 5.5 (low effort, fast mode) with an illustrator's brief, or to
+  Claude Fable 5.2, the biggest model, if you pick it in Settings. Its SVG is read tag by tag as it streams, and
+  each shape goes to the phone the moment it's whole. The pen draws the outline in the shape's own colour and width,
+  then colours it in, and speeds up if it falls behind. An eraser at the top clears the drawings when you're done.
 - **A model for each job:** Claude Sonnet plans and talks, Haiku checks steps and points again, and Opus handles
   snapshot answers and a "deep mode".
 

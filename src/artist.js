@@ -55,20 +55,27 @@ export async function claudeDraw(env, req, { write }, clientImpl = null) {
     messages: [{ role: "user", content: claudeContent(req.image ? [req.image] : [], artUserText({ ...req, photo: !!req.image })) }],
     stream: true,
   };
-  const fast = (env.CLAUDE_DRAW_SPEED || "fast") === "fast" && FAST_MODELS.test(model);
-  let stream, speed = fast ? "fast" : "standard";
-  try {
-    stream = await claudeSend(env, client, fast ? { ...params, speed: "fast" } : params);
-  } catch (err) {
-    if (!fast || err?.status === 401) throw claudeError(err);
-    // (fast mode isn't open to every account, and has limits of its own: the same drawing at the usual speed)
-    speed = "standard";
+  // the tries, in turn: fast mode where the model has it (it isn't open to every account, and has limits of its own),
+  // then the usual speed; and for the biggest models (which an account can't always use: Fable needs its data kept
+  // 30 days), Opus 5.5 after them
+  const fastOn = (env.CLAUDE_DRAW_SPEED || "fast") === "fast";
+  const tries = [];
+  for (const m of /^claude-(fable|mythos)-/.test(model) ? [model, "claude-opus-5-5"] : [model]) {
+    if (fastOn && FAST_MODELS.test(m)) tries.push({ model: m, speed: "fast" });
+    tries.push({ model: m, speed: "standard" });
+  }
+  let stream, speed = tries[0].speed, drew = model, last = null;
+  for (const t of tries) {
     try {
-      stream = await claudeSend(env, client, params);
-    } catch (e) {
-      throw claudeError(e);
+      stream = await claudeSend(env, client, { ...params, model: t.model, ...(t.speed === "fast" ? { speed: "fast" } : {}) });
+      [speed, drew] = [t.speed, t.model];
+      break;
+    } catch (err) {
+      last = err;
+      if (err?.status === 401) break;
     }
   }
+  if (!stream) throw claudeError(last);
   let full = false, quiet = null;
   const hush = () => {
     clearTimeout(quiet);
@@ -103,7 +110,7 @@ export async function claudeDraw(env, req, { write }, clientImpl = null) {
   }
   svg.end();
   if (!svg.count) throw new ProviderError("claude", stop === "max_tokens" ? "The drawing ran out of room before anything was drawn" : "Claude's answer had nothing to draw in it");
-  write({ t: "end", provider: "claude", model, usage: { ...usage, speed: usage.speed || speed }, n: svg.count, stop });
+  write({ t: "end", provider: "claude", model: drew, usage: { ...usage, speed: usage.speed || speed }, n: svg.count, stop });
 }
 
 /** Draw with Gemini (streamed, server-sent events): the same request and events */

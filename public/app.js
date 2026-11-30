@@ -48,7 +48,7 @@ const CODE_KEY = "showme:code";
 const LOST_CONF = 0.42;
 // when to check the open step (Claude): something changed round the target, then it's held still this long; again
 // soon after an unsure "done"; and now and then anyway (in case the tracker missed it)
-const CHECK = { change: 14, moving: 12, still: 5, settleMs: 600, confirmMs: 1200, backupMs: Number(params.get("checkms")) || 6000, backupNoMarkMs: 3000, gapMs: 900,
+const CHECK = { change: 14, moving: 12, still: 5, settleMs: 600, confirmMs: 1200, backupMs: Number(params.get("checkms")) || 4500, backupNoMarkMs: 3000, gapMs: 900,
   handHereMs: 350, handAwayMs: 300, coveredMaxMs: 12000 }; // (your hand at the target this long, then away this long: look now; while it covers the target, no look, for a while at most)
 
 const app = $("app");
@@ -218,11 +218,13 @@ function banner(kind, text, ms = 0) {
   if (!kind) {
     b.hidden = true;
     b.dataset.kind = "";
+    layoutBottom();
     return;
   }
   b.dataset.kind = kind;
   $("banner-text").textContent = text;
   b.hidden = false;
+  layoutBottom();
   if (ms) bannerTimer = setTimeout(() => banner(null), ms);
 }
 
@@ -339,10 +341,28 @@ function renderCard() {
   layoutBottom();
 }
 
+/** Where the captions go: just above the card and the talk button; or, when those are tall enough that the captions
+ *  would sit over the middle of the view (where the thing you're looking at is), at the top, under the top bar and
+ *  any banner. Measured again whenever the card, the button or a banner changes size (watchLayout). */
 function layoutBottom() {
-  requestAnimationFrame(() => {
-    app.style.setProperty("--above-card", `${insets().bottom}px`);
+  cancelAnimationFrame(layoutBottom.raf);
+  layoutBottom.raf = requestAnimationFrame(() => {
+    const { top, bottom } = insets();
+    app.style.setProperty("--above-card", `${bottom}px`);
+    const b = $("banner");
+    const under = Math.max(top, !b.hidden && b.offsetHeight ? b.getBoundingClientRect().bottom : 0);
+    app.style.setProperty("--caps-top", `${Math.round(under + 8)}px`);
+    // (the captions, two lines and what you said, are about 130 px; their top would be above the middle: at the top)
+    const sideways = matchMedia("(orientation: landscape) and (max-height: 520px)").matches;
+    const atTop = !sideways && S.mode === "live" && innerHeight - bottom - 130 < innerHeight * 0.46;
+    if (app.dataset.capsTop !== String(atTop)) app.dataset.capsTop = String(atTop);
   });
+}
+/** The captions' place, measured again whenever what's under or over them changes size */
+function watchLayout() {
+  if (typeof ResizeObserver !== "function") return;
+  const ro = new ResizeObserver(() => layoutBottom());
+  for (const id of ["card", "talk", "askbar", "banner", "top"]) if ($(id)) ro.observe($(id));
 }
 
 function celebrate() {
@@ -468,7 +488,7 @@ function runTool(name, args) {
         // was the target in plain view in the frame the model looked at? if not (a hand over it, out of view),
         // wait for the next clear frame before moving on
         const seen = grabber.pick(undefined, LAG_MS);
-        const hidden = marks.marks.some((m) => m.step === step && m.anchor && ((tracker.confAt(m.anchor, seen?.ref) ?? 1) < LOST_CONF || handOverTarget(m, seen?.time, seen?.ref)));
+        const hidden = marks.marks.some((m) => m.step === step && m.anchor && (tracker.coveredAt(m.anchor, seen?.ref) === true || handOverTarget(m, seen?.time, seen?.ref)));
         if (hidden) {
           S.pendingDone = { step, at: performance.now() };
           renderCard();
@@ -610,15 +630,27 @@ const currentMark = () => marks.marks.find((m) => m.step === S.current + 1 && (m
  *  sees past) */
 const outOfFrame = (m) => m.u < -0.02 || m.u > 1.02 || m.v < -0.02 || m.v > 1.02;
 
+/** Steps that move or change their target themselves (a basket pulled out, a plug pushed in, a knob turned): the
+ *  tracker losing the target's patch then is the step being done, not the target being covered */
+const STEP_MOVES = new Set(["pull", "unplug", "plug", "slide_left", "slide_right", "slide_up", "slide_down", "flip", "rotate_cw", "rotate_ccw"]);
+
+/** Whether the tracker's word counts for the target being covered (its patch moving apart from the scene, as a hand
+ *  going over it does: tracker.coveredAt; not just a patch that's hard to follow, on a plain surface or a slow
+ *  phone's late frames): only when your hands aren't being found (with them, a hand over it would have shown) and
+ *  the step doesn't move its target */
+const trackerSaysCovered = () => !(hands.ready && visionOn("hands")) && !STEP_MOVES.has(S.steps[S.current]?.action);
+
 /** Whether the open step's target was covered or out of view in a frame (by the tracker, or AR) */
 function targetHidden(frameId) {
   const m = currentMark();
-  if (!m) return false;
+  // (no mark, or where it is isn't known since tracking broke: nothing says it's hidden)
+  if (!m || m.unsure) return false;
   if (outOfFrame(m)) return true;
   if (m.pin) return m.conf < LOST_CONF;
   const sent = grabber.sent.find((f) => f.id === frameId);
   if (handOverTarget(m, sent?.time, sent?.ref)) return true;
-  if (m.anchor && sent?.ref) return (tracker.confAt(m.anchor, sent.ref) ?? 1) < LOST_CONF;
+  if (!trackerSaysCovered()) return false;
+  if (m.anchor && sent?.ref) return tracker.coveredAt(m.anchor, sent.ref) === true;
   return m.state === "lost";
 }
 
@@ -635,10 +667,11 @@ function handOverTarget(m, time, ref) {
 /** The same, for a frame by the tracker's ref (a check's close-up) */
 function targetHiddenAt(ref) {
   const m = currentMark();
-  if (!m) return false;
+  if (!m || m.unsure) return false;
   if (outOfFrame(m)) return true;
   if (handOverTarget(m, ref?.time, ref)) return true;
-  if (m.anchor) return (tracker.confAt(m.anchor, ref) ?? 1) < LOST_CONF;
+  if (!trackerSaysCovered()) return false;
+  if (m.anchor) return tracker.coveredAt(m.anchor, ref) === true;
   return m.state === "lost";
 }
 
@@ -664,6 +697,13 @@ function onCheck(v) {
   const now = performance.now();
   S.judge ||= newJudge(now);
   const hidden = v.ref ? targetHiddenAt(v.ref) : targetHidden(v.frame);
+  // (a mistake is said out loud, and stops you: the quick checker's "wrong" (often just "not done yet", said wrongly)
+  // is looked at again by the smarter model first, and only said if it agrees)
+  if (S.engine === "claude" && v.status === "wrong" && !v.second && S.watch) {
+    S.watch.secondAt = now + 100;
+    S.lastVerdict = { ...cleanVerdict(v), action: "wait", why: "a second look first", hidden, ms: v.ms, at: now };
+    return { action: "wait", why: "a second look first" };
+  }
   const fixesBefore = S.judge.fixes;
   const d = judge(S.judge, v, { now, frame: v.frame ?? null, hidden, rules: rulesFor(S.settings.sensitivity) });
   S.lastVerdict = { ...cleanVerdict(v), action: d.action, hidden, ms: v.ms, at: now };
@@ -671,11 +711,17 @@ function onCheck(v) {
   if (DEBUG) console.log("check", S.lastVerdict);
   // (a "done" it wasn't sure of: look again soon)
   if (d.action === "wait" && v.status === "done" && S.watch) S.watch.confirmAt = now + CHECK.confirmMs;
+  // (a look right after you did something, your hand leaving or the thing changing, that says "not yet" (or can't
+  // see it, when it isn't covered): the smarter model looks at once, as the quick one can miss a big change)
+  if (d.action === "wait" && !v.second && (v.reason === "hand-left" || v.reason === "settled") && (v.status === "not_yet" || (v.status === "cant_see" && !hidden)) && S.watch) {
+    S.watch.secondAt = now + 150;
+    S.seconds = (S.seconds || 0) + 1;
+  }
   const n = S.current + 1;
   if (d.action === "advance") {
     celebrate();
     goToStep(S.current + 1);
-    if (S.engine === "claude") playClip("nice");
+    if (S.engine === "claude") aboutTheStep(() => playClip("nice"));
     if (S.done) finishTask();
     else if (S.engine === "claude") client?.sendText(`[phone] next: Step ${n} is done (the phone already said "nice"). Say step ${n + 1} in one short sentence and call point_at for it.`);
     else client?.sendText(`[phone] next: Step ${n} is done. Say a quick "nice" and step ${n + 1} in one short sentence, and call point_at for it.`);
@@ -696,8 +742,11 @@ function onCheck(v) {
     }
     if (S.engine === "gemini") client?.sendText(`[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Tell them exactly that in one short sentence and call point_at for the right target again.`);
     else {
-      if (S.engine === "claude") playClip("wrong");
-      tell(d.text);
+      const text = d.text;
+      aboutTheStep(() => {
+        if (S.engine === "claude") playClip("wrong");
+        tell(text);
+      });
       const m = currentMark();
       if (S.engine === "claude" && pointer.ready && m?.label) findAgain(m, { hint: `The user made a mistake: ${d.text} Point at the right target.` });
       else client?.sendText(`[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Call point_at for the right target again. Say nothing.`);
@@ -709,9 +758,28 @@ function onCheck(v) {
     const text = d.text || (label ? `Show me the ${label}.` : "I can't see it. Show me where you're working.");
     banner("need_view", text, 6000);
     buddy.react("shrug");
-    tell(text, "show");
+    aboutTheStep(() => tell(text, "show"));
   }
   return d;
+}
+
+/** Something to say about the step the moment a look finds it (done, or something's off), with showme maybe still
+ *  talking: about the step (a note from the app), it stops there and says this; answering you, it finishes first */
+function aboutTheStep(fn) {
+  const c = client;
+  const talking = () => c.busy || c.speaking || sound.playing;
+  if (S.engine !== "claude" || !c || !talking()) return fn();
+  if (c.turnNote) {
+    c.cut();
+    return fn();
+  }
+  const t0 = performance.now();
+  const wait = setInterval(() => {
+    if (client !== c || performance.now() - t0 > 20000) return clearInterval(wait);
+    if (talking()) return;
+    clearInterval(wait);
+    fn();
+  }, 150);
 }
 
 /** A task's cost so far, kept with it */
@@ -742,6 +810,8 @@ function finishTask() {
 /** The tracker lost a mark: find it again (with the pointing model when there is one, else ask the live model) */
 function repoint(m) {
   if (S.mode !== "live" || !client?.ready) return;
+  // (only what points at a step's target: a drawing, a note or a label that's lost isn't asked about)
+  if (!(m.kind === "arrow" || m.kind === "circle" || m.kind === "box") || m.spec.tag || m.step < 0) return;
   const step = m.step || S.current + 1;
   if (pointer.ready && m.label && S.engine === "claude") return findAgain(m, {});
   client.sendText(`[phone] Re-point step ${step}: I lost track of "${m.label || "the target"}". Call point_at again from the newest frame (or need_view if you can't see it).`);
@@ -1281,52 +1351,66 @@ function onFrame() {
 }
 
 /** Claude live: whether to check the open step now, and if so a close-up round its target and a thumbnail of the
- *  frame. Watches the tracker's patch round the target: a change there (or a hand moving there), then still for
- *  CHECK.settleMs → "settled". A slower backup timer catches what the tracker missed. */
+ *  frame. What happens at the target is watched all the time, while showme's talking too: your hand at the target and
+ *  then away from it ("hand-left"), or a change there (the tracker's patch round it) and then still for
+ *  CHECK.settleMs ("settled"). The look goes as soon as it can (one at a time, not while you're talking: the moment
+ *  you stop). A backup timer catches what the tracker missed. */
 function maybeCheck(vw, vh, now) {
-  if (!S.steps.length || S.done || client.checking || client.busy || talk.active || framesPaused()) return;
+  if (!S.steps.length || S.done) return;
   const w = (S.watch ||= { since: now, changed: false, stillSince: 0, last: now, confirmAt: 0 });
-  if (w.step !== S.current) Object.assign(w, { step: S.current, since: now, changed: false, stillSince: 0, last: now, confirmAt: 0, before: null, beforeTaking: false, handNear: 0, handAway: 0 });
+  if (w.step !== S.current) Object.assign(w, { step: S.current, since: now, changed: false, stillSince: 0, last: now, confirmAt: 0, secondAt: 0, event: "", before: null, beforeTaking: false, handNear: 0, handAway: 0, start: startFrame(vw, vh) });
   const m = currentMark();
-  // your hand at the target (doing the step), then away from it: the moment to look
+  // your hand at the target (doing the step), then away from it: the moment to look (kept until a look can go)
   const near = !!m && handNearTarget(m);
-  let handLeft = false;
   if (near) {
     w.handNear ||= now;
     w.handAway = 0;
   } else if (w.handNear) {
     w.handAway ||= now;
     if (now - w.handAway >= CHECK.handAwayMs) {
-      handLeft = w.handAway - w.handNear >= CHECK.handHereMs;
+      if (w.handAway - w.handNear >= CHECK.handHereMs) w.event = "hand-left";
       w.handNear = 0;
       w.handAway = 0;
     }
   }
-  // the target as it was when the step began, before you've touched it: later looks compare with it
-  if (!w.before && !w.beforeTaking && m?.drawn && m.state === "ok" && !near && m.anchor && tracker.get(m.anchor)?.visible) {
-    w.beforeTaking = true;
-    const step = S.current;
-    targetShot(m, vw, vh).image.then((b64) => {
-      if (S.watch === w && w.step === step) w.before = b64;
-    });
+  // the target as it was when the step began, before you'd touched it: later looks compare with it
+  if (!w.before && !w.beforeTaking && m?.drawn && m.anchor) {
+    const fromStart = beforeShot(w, m, vw, vh);
+    const shot = fromStart || (m.state === "ok" && !near && tracker.get(m.anchor)?.visible && tracker.get(m.anchor)?.sure ? targetShot(m, vw, vh) : null);
+    if (shot) {
+      w.beforeTaking = true;
+      w.beforeFrom = fromStart ? "start" : "now";
+      const step = S.current;
+      shot.image.then((b64) => {
+        if (S.watch === w && w.step === step) w.before = b64;
+      });
+    }
   }
-  if (now - w.last < CHECK.gapMs) return;
+  // what's changed at the target since the last look, and whether it's still now
   const act = m?.anchor ? tracker.activity(m.anchor) : null;
-  let reason = handLeft ? "hand-left" : "";
-  if (!reason && act) {
+  if (act) {
     if (act.change > CHECK.change || act.motion > CHECK.moving || act.suspect) w.changed = true;
     if (act.motion > CHECK.still) w.stillSince = 0;
     else w.stillSince ||= now;
-    if (w.changed && w.stillSince && now - w.stillSince >= CHECK.settleMs) reason = "settled";
   }
+  // a look can go now? (one at a time; not while you're talking; not while it's all resting)
+  if (client.checking || talk.active || framesPaused()) return;
+  // (your hand leaving, and a second look, go at once; anything else waits a moment after the last look)
+  if (now - w.last < CHECK.gapMs && w.event !== "hand-left" && !(w.secondAt && now >= w.secondAt)) return;
+  let reason = w.event;
+  if (!reason && w.changed && w.stillSince && now - w.stillSince >= CHECK.settleMs) reason = "settled";
   if (!reason && w.confirmAt && now >= w.confirmAt) reason = "confirm";
+  if (!reason && w.secondAt && now >= w.secondAt) reason = "second";
   if (!reason && now - w.last >= (act ? CHECK.backupMs : CHECK.backupNoMarkMs)) reason = "timer";
   if (!reason) return;
   // (your hand still over the target: a look couldn't see it, so wait for it to move; for a while at most)
   if (near && reason !== "confirm" && now - w.handNear < CHECK.coveredMaxMs) return;
+  const dueSecond = !!w.secondAt && now >= w.secondAt;
   w.last = now;
+  w.event = "";
   w.changed = false;
   w.confirmAt = 0;
+  w.secondAt = 0;
   // (straight after your hand left, and again a moment later to be sure)
   if (reason === "hand-left") w.confirmAt = now + CHECK.confirmMs * 1.5;
   const shot = targetShot(m, vw, vh);
@@ -1334,14 +1418,44 @@ function maybeCheck(vw, vh, now) {
   const c = client;
   const capturedAt = performance.now();
   const before = w.before;
-  // (an unsure "done" being looked at again: a second opinion from a smarter model)
-  const second = reason === "confirm" && S.judge?.streak?.status === "done";
+  // (an unsure "done" being looked at again, or a "not yet" right after you did something: a second opinion from a
+  // smarter model)
+  const second = dueSecond || (reason === "confirm" && S.judge?.streak?.status === "done");
   S.checks = (S.checks || 0) + 1;
   S.checkReasons = { ...(S.checkReasons || {}), [reason]: ((S.checkReasons || {})[reason] || 0) + 1 };
+  S.lastCheckReason = reason;
   Promise.all([shot.image, shot.thumb]).then(([image, thumb]) => {
     if (c !== client) return;
     c.checkStep({ b64: image, thumb, before, w: shot.w, h: shot.h, ref, id: `c${capturedAt.toFixed(0)}`, capturedAt }, reason, second).then((ok) => ok && m?.anchor && tracker.markRef(m.anchor));
   });
+}
+
+/** The frame as a step begins (a copy, 960 px on its long side, and where the tracker was), for the "before" picture:
+ *  taken then, it shows the thing before you've touched it, even when you're quicker than the step's mark */
+const startCanvas = document.createElement("canvas");
+function startFrame(vw, vh) {
+  if (!vw || !vh || video.readyState < 2) return null;
+  const k = Math.min(1, 960 / Math.max(vw, vh));
+  startCanvas.width = Math.round(vw * k);
+  startCanvas.height = Math.round(vh * k);
+  try {
+    startCanvas.getContext("2d").drawImage(video, 0, 0, startCanvas.width, startCanvas.height);
+  } catch {
+    return null;
+  }
+  return { canvas: startCanvas, vw, vh, ref: tracker.tw ? tracker.ref() : null, at: performance.now() };
+}
+
+/** The "before" close-up: where the open step's target is now, found in the frame the step began with (through the
+ *  tracker), cropped the same as a look's close-up; null if it can't be (no frame, or the tracker started over) */
+function beforeShot(w, m, vw, vh) {
+  const st = w.start;
+  if (!st || st.vw !== vw || st.vh !== vh || !st.ref || !m?.anchor) return null;
+  const a = tracker.get(m.anchor);
+  const at = a?.sure ? tracker.back(st.ref, a.u, a.v) : null;
+  if (!at || !(at[0] > -0.05 && at[0] < 1.05 && at[1] > -0.05 && at[1] < 1.05)) return null;
+  const side = targetSide(m, a, vw, vh);
+  return checkShot(st.canvas, st.canvas.width, st.canvas.height, at[0] * st.canvas.width, at[1] * st.canvas.height, side * (st.canvas.width / vw), 384, 512);
 }
 
 /** Whether your hand is at the open step's target now (on it or close by: doing the step) */
@@ -1353,14 +1467,19 @@ function handNearTarget(m) {
   return marks.handOver(m.shown[0] + ox, m.shown[1] + oy, Math.max(36, Math.max(t.w || 0, t.h || 0) * 0.75));
 }
 
-/** A close-up round the open step's target (about three times its size, a quarter to 60% of the frame's short
- *  side), or the middle of the frame when there's no mark; with a thumbnail of the whole frame */
+/** A close-up round the open step's target (about three and a half times its size, 40% to 85% of the frame's short
+ *  side: enough round it to see a basket's been pulled out or a lid's off, which a tight close-up of the handle
+ *  can't), or the middle of the frame when there's no mark; with the whole frame too, 512 px on its long side */
 function targetShot(m, vw, vh) {
-  const short = Math.min(vw, vh);
   const a = m?.anchor ? tracker.get(m.anchor) : null;
-  if (!a || !a.visible) return checkShot(video, vw, vh, vw / 2, vh / 2, short * 0.6);
+  if (!a || !a.visible || !a.sure) return checkShot(video, vw, vh, vw / 2, vh / 2, Math.min(vw, vh) * 0.85, 384, 512);
+  return checkShot(video, vw, vh, a.u * vw, a.v * vh, targetSide(m, a, vw, vh), 384, 512);
+}
+/** How big a look's close-up is round the target (video px) */
+function targetSide(m, a, vw, vh) {
+  const short = Math.min(vw, vh);
   const size = Math.max(m.spec.w || 0.07, m.spec.h || 0.07) * Math.max(vw, vh) * (a.scale || 1);
-  return checkShot(video, vw, vh, a.u * vw, a.v * vh, Math.min(short * 0.6, Math.max(short * 0.25, size * 3)));
+  return Math.min(short * 0.85, Math.max(short * 0.4, size * 3.5));
 }
 
 function endLive(message) {
@@ -2171,6 +2290,7 @@ $("btn-history").addEventListener("click", historySheet);
 $("btn-settings").addEventListener("click", settingsSheet);
 $("btn-share").addEventListener("click", shareNow);
 $("btn-rec").addEventListener("click", () => (recorder.recording ? stopRecording() : startRecording()));
+$("btn-clear").addEventListener("click", clearDrawings);
 $("sheet").addEventListener("click", (e) => e.target.closest("[data-close]") && closeSheet());
 $("sheet-back").addEventListener("click", () => {
   sheet.stack.pop();
@@ -2631,12 +2751,32 @@ function drawOnce(now) {
   placeEye(now);
   if (S.voice) renderModelCaption();
   if ($("btn-notthere").hidden === showNotThere) $("btn-notthere").hidden = !showNotThere;
+  const showClear = S.phase !== "idle" && marks.marks.some(clearable);
+  if ($("btn-clear").hidden === showClear) $("btn-clear").hidden = !showClear;
   if (DEBUG) {
     const t = tracker.stats;
     const head = S.ar ? `AR ${S.ar.tracking ? "tracking" : "lost"} · pins ${S.ar.pins.size} · ${JSON.stringify(S.ar.features)}` : `pts ${t.points} good ${t.good} in ${t.inliers} q ${(t.quality || 0).toFixed(2)} ${(t.ms || 0).toFixed(1)}ms fails ${t.fails}`;
     $("debug").textContent = `${head}\n` + marks.marks.map((m) => `#${m.id} ${m.kind} ${m.state} c${m.conf.toFixed(2)} ${m.pin ? m.pinState : `loc${tracker.anchors.get(m.anchor)?.local ?? "-"}`}`).join("\n") + timingText();
   }
 }
+/** What the clear button takes away: drawings, sketches, notes, labels and your own ink; not what points at the open
+ *  step's target (the step needs it), nor a tick going by */
+function clearable(m) {
+  if (m.g.classList.contains("leaving") || m.step === -1) return false;
+  const pointer = m.kind === "arrow" || m.kind === "circle" || m.kind === "box";
+  return !(pointer && S.steps.length && !S.done && m.step === S.current + 1);
+}
+/** The clear button: the drawings wiped off (one being drawn stops), the step's own marks kept */
+function clearDrawings() {
+  const n = marks.marks.filter(clearable).length;
+  if (!n) return;
+  marks.clear(clearable, { as: "erased" });
+  sound.whoosh(160, 300);
+  navigator.vibrate?.(12);
+  buddy.say("Cleared", 1100);
+  S.cleared = (S.cleared || 0) + n;
+}
+
 /** The pen heard as it draws: its speed on the screen (a felt-tip's whisper, louder the quicker it goes) */
 function penSound(now) {
   const pen = marks.pen;
@@ -2721,6 +2861,7 @@ function showIntro() {
   }
   $("code-row").hidden = !!MOCK || !!code();
   $("debug").hidden = !DEBUG;
+  watchLayout();
   $("captions").hidden = !S.settings.captions;
   sound.muted = !S.settings.sounds;
   // the first time: three quick cards, and what the browser's about to ask

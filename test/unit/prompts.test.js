@@ -22,6 +22,11 @@ test("labelling everything: both engines are told when and how", () => {
 
 test("the artist grounds what it draws and brings it to life", () => {
   assert.match(ART_SYSTEM, /contact shadow/);
+  // (composition: the face never covered; each part finished before the next, no pass of details over everything)
+  assert.match(ART_SYSTEM, /The face is never\s+covered/);
+  assert.match(ART_SYSTEM, /each part finished/);
+  assert.match(ART_SYSTEM, /never a separate pass of details/);
+  assert.match(ART_SYSTEM, /rough box/);
   assert.match(ART_SYSTEM, /data-move/);
   assert.match(ART_SYSTEM, /data-pivot="x y"/);
   for (const kind of ["sway", "bob", "spin", "flicker", "pulse", "swim", "drift"]) assert.match(ART_SYSTEM, new RegExp(`"${kind}"`));

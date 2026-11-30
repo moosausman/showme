@@ -193,12 +193,13 @@ test("who draws: Claude when there's a key for it, else Gemini, or whoever's ask
 });
 
 /** A stand-in Anthropic client streaming `text` in pieces; `refuseFast`: a request in fast mode is turned down */
-function streamingClaude(text, { refuseFast = false, stop = "end_turn" } = {}) {
+function streamingClaude(text, { refuseFast = false, refuse = null, stop = "end_turn" } = {}) {
   const calls = [];
   let aborted = 0;
   const create = async (params) => {
     calls.push(params);
     if (refuseFast && params.speed === "fast") throw Object.assign(new Error("fast mode isn't available"), { status: 400 });
+    if (refuse && refuse.test(params.model)) throw Object.assign(new Error("this model needs 30-day retention"), { status: 400 });
     const s = (async function* () {
       yield { type: "message_start", message: { usage: { input_tokens: 2600, cache_read_input_tokens: 2000 } } };
       for (let i = 0; i < text.length; i += 11) yield { type: "content_block_delta", delta: { type: "text_delta", text: text.slice(i, i + 11) } };
@@ -235,6 +236,25 @@ test("Claude draws: Opus 5.5, low effort, in fast mode, streamed; each element w
   assert.equal(end.usage.output_tokens, 3100);
   // (fast mode is priced at twice the usual rate)
   assert.ok(Math.abs(claudeCost("claude-opus-5-5", end.usage) - 2 * claudeCost("claude-opus-5-5", { ...end.usage, speed: "standard" })) < 1e-12);
+});
+
+test("Claude draws with Fable 5.2 when it's picked (fast, always thinking: no thinking setting), and with Opus 5.5 when the account can't use Fable", async () => {
+  const fable = streamingClaude(DRAGON);
+  const out = [];
+  await claudeDraw({ ANTHROPIC_API_KEY: "k" }, { subject: "a dragon", w: 1000, h: 750, model: "claude-fable-5-2" }, { write: (e) => out.push(e) }, fable);
+  assert.equal(fable.calls.length, 1);
+  assert.equal(fable.calls[0].model, "claude-fable-5-2");
+  assert.equal(fable.calls[0].speed, "fast");
+  assert.equal(fable.calls[0].thinking, undefined, "Fable always thinks: a thinking setting other than adaptive is refused");
+  assert.equal(out[out.length - 1].model, "claude-fable-5-2");
+  const refused = streamingClaude(DRAGON, { refuse: /fable/ });
+  const out2 = [];
+  await claudeDraw({ ANTHROPIC_API_KEY: "k" }, { subject: "a dragon", w: 1000, h: 750, model: "claude-fable-5-2" }, { write: (e) => out2.push(e) }, refused);
+  assert.deepEqual(refused.calls.map((c) => `${c.model}:${c.speed || "standard"}`), ["claude-fable-5-2:fast", "claude-fable-5-2:standard", "claude-opus-5-5:fast"]);
+  const end = out2[out2.length - 1];
+  assert.equal(end.t, "end");
+  assert.equal(end.model, "claude-opus-5-5", "the drawing says which model drew it");
+  assert.ok(out2.filter((e) => e.t === "el").length >= 50);
 });
 
 test("Claude draws: fast mode turned down → the usual speed; a model that can stop thinking doesn't think; deep thinks harder", async () => {

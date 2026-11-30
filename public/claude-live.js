@@ -80,6 +80,15 @@ export class ClaudeLive extends EventTarget {
     return { model: chosen.model && !/haiku/.test(chosen.model) ? chosen.model : "claude-sonnet-5-5" };
   }
 
+  /** Stop what showme's saying now, and the rest of this turn's words with it (you started talking, or the step got
+   *  done while it was still on about it) */
+  cut() {
+    if (!this.busy && !this.speaking) return false;
+    this.cutTurn = this.turnId;
+    this.hush?.();
+    return true;
+  }
+
   /** A [phone] note from the app, or something typed */
   sendText(text) {
     if (!text) return false;
@@ -98,7 +107,7 @@ export class ClaudeLive extends EventTarget {
   /** The user started talking (pressed the button): showme stops speaking and listens */
   talkStart() {
     if (!this.ready) return false;
-    if (this.speaking) this.hush?.();
+    if (this.speaking) this.cut();
     this.talking = true;
     this.chunks = [];
     this.heard = "";
@@ -263,6 +272,9 @@ export class ClaudeLive extends EventTarget {
     this.busy = true;
     this.emit("busy", { on: true });
     const isNote = said.startsWith("[phone]");
+    // (which turn this is, and whether it's about the steps (a note from the app) or answering you)
+    const turnId = (this.turnId = (this.turnId || 0) + 1);
+    this.turnNote = isNote;
     // (what the app knows about what was said: pointing with a finger at something while saying it)
     const extra = !isNote && this.extra?.();
     if (extra) said = `${said}\n[phone: ${extra}]`;
@@ -300,6 +312,7 @@ export class ClaudeLive extends EventTarget {
           tl.say = performance.now();
           say = ev.text;
         } else if (ev.t === "audio") {
+          if (this.cutTurn === turnId) return; // (cut short: the rest isn't said)
           if (!audio) {
             audio = true;
             tl.firstAudio = performance.now();
@@ -328,7 +341,7 @@ export class ClaudeLive extends EventTarget {
       if (this.history.length > 16) this.history.splice(0, this.history.length - 16);
       this.emit("turn");
       this.emit("timing", { kind: "turn", ...tl });
-      if (say && !audio) {
+      if (say && !audio && this.cutTurn !== turnId) {
         // no streamed audio (the phone's own voice, or ElevenLabs failed): say it now
         this.speaking = true;
         tl.firstAudio = performance.now();
@@ -361,13 +374,12 @@ export class ClaudeLive extends EventTarget {
 
   // ---------------------------------------------------------------- watch: how is the open step going?
 
-  /** Check the open step: in `shot` (a close-up round the target and a thumbnail of the frame, taken by the app when
-   *  something changed there and then settled), or else the newest frame. The verdict goes to the app as a "check"
-   *  event; it decides what to do (lib/verdict.js). */
   /** Check the open step in `shot` ({b64, thumb, before, w, h, ref, id, capturedAt}: a close-up round the target, a
-   *  small picture of the whole frame, and the close-up from when the step began), or the newest frame. `second`: a
-   *  second opinion on an unsure "done", from a smarter model than the quick checker (Sonnet, unless the checker
-   *  chosen in Settings is already a bigger one) */
+   *  small picture of the whole frame, and the close-up from when the step began; taken by the app when something
+   *  happened there), or the newest frame. `second`: a second opinion (on an unsure "done", or on a "not yet" just
+   *  after something happened) from a smarter model than the quick checker (Sonnet, unless the checker chosen in
+   *  Settings is already a bigger one). The verdict goes to the app as a "check" event; it decides what to do
+   *  (lib/verdict.js). */
   async checkStep(shot = null, reason = "", second = false) {
     if (!this.ready || this.checking) return false;
     const st = this.state();
@@ -393,7 +405,7 @@ export class ClaudeLive extends EventTarget {
       this.checkTimeline = { kind: "check", reason, capture: shot?.capturedAt, sent: t0, verdict: performance.now(), status: res.status, confidence: res.confidence, model: res.model, cropped: !!shot?.thumb, before: !!shot?.before };
       this.emit("timing", this.checkTimeline);
       // (only if it's still the same step)
-      if (now.current === st.current && !now.done) this.emit("check", { ...res, step: st.current + 1, frame: f.id, ref: shot?.ref, ms: performance.now() - t0 });
+      if (now.current === st.current && !now.done) this.emit("check", { ...res, step: st.current + 1, frame: f.id, ref: shot?.ref, ms: performance.now() - t0, reason, second });
       return true;
     } catch (err) {
       // (shown in ?debug=1: a check that fails is otherwise silent)
