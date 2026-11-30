@@ -54,7 +54,7 @@ export const EFFORTS = [
 ];
 const MODEL_RE = /^claude-[a-z0-9][a-z0-9.-]{2,60}$/;
 
-const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", talk: "hold", planModel: "", checkModel: "", pointModel: "", snapshotModel: "", drawModel: "", planEffort: "", deep: false, sounds: true, captions: true, sensitivity: "normal", debug: false, vision: true };
+const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", talk: "tap", planModel: "", checkModel: "", pointModel: "", snapshotModel: "", drawModel: "", planEffort: "", deep: false, sounds: true, captions: true, sensitivity: "normal", debug: false, vision: true };
 
 /** The jobs Claude does, and what each is set to (blank: the job's default, set on the server) */
 export const JOBS = [
@@ -83,7 +83,9 @@ export function loadSettings() {
       ...Object.fromEntries(JOBS.map(([k]) => [k, s[k]]).filter(([, v]) => typeof v === "string" && MODEL_RE.test(v))),
       ...(EFFORTS.some(([v]) => v && v === s.planEffort) ? { planEffort: s.planEffort } : {}),
       ...(typeof s.deep === "boolean" ? { deep: s.deep } : {}),
-      ...(s.talk === "hold" || s.talk === "tap" || s.talk === "free" ? { talk: s.talk } : {}),
+      // (tap to talk is the default now: an older saved "hold", which was the default then and never chosen, is tap)
+      ...(s.talk === "tap" || s.talk === "free" || (s.talk === "hold" && s.talkChosen === true) ? { talk: s.talk } : {}),
+      ...(s.talkChosen === true ? { talkChosen: true } : {}),
       ...(typeof s.sounds === "boolean" ? { sounds: s.sounds } : {}),
       ...(typeof s.captions === "boolean" ? { captions: s.captions } : {}),
       ...(["careful", "normal", "quick"].includes(s.sensitivity) ? { sensitivity: s.sensitivity } : {}),

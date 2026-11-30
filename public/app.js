@@ -171,15 +171,23 @@ function updateStatus() {
     else if (t === "thinking") [text, tone] = ["Thinking…", "busy"];
     else if (t === "armed") [text, tone] = ["Just talk", "live"];
     else if (framesPaused()) [text, tone] = ["Paused", ""];
-    else [text, tone] = [S.settings.talk === "tap" ? "Tap to talk" : S.settings.talk === "free" ? "Hands-free paused" : "Hold to talk", "live"];
-    // (which engine, unless it's the scripted demo)
-    if (!MOCK) text = `${S.engine === "gemini" ? "Gemini" : "Claude"} · ${text}`;
+    else [text, tone] = [S.settings.talk === "hold" ? "Hold to talk" : S.settings.talk === "free" ? "Hands-free paused" : "Tap to talk", "live"];
+    // (tap mode, listening: how to send it; shorter where the long one doesn't fit: below)
+    if (t === "listening" && talk.mode() === "tap") text = S.shortListen ? "Tap to send" : "Listening · tap to send";
   } else if (S.phase === "snapshot") [text, tone] = S.busy ? ["Looking…", "busy"] : ["Snapshot", ""];
   else if (S.phase === "ended") [text, tone] = ["Ended", ""];
   else if (S.phase === "error") [text, tone] = ["Something's wrong", "bad"];
   if (el.dataset.text !== text) {
     $("status-text").textContent = text;
     el.dataset.text = text;
+    // (it doesn't fit in its pill on this screen: the short one, from now on)
+    const st = $("status-text");
+    if (text === "Listening · tap to send" && st.scrollWidth > st.clientWidth + 1) {
+      S.shortListen = true;
+      text = "Tap to send";
+      st.textContent = text;
+      el.dataset.text = text;
+    }
   }
   el.dataset.tone = tone;
   // (thinking, too, while it waits on the artist's next stroke)
@@ -190,7 +198,7 @@ function updateStatus() {
     btn.dataset.state = state;
     app.dataset.talk = state;
     btn.setAttribute("aria-pressed", String(state === "listening"));
-    btn.setAttribute("aria-label", S.settings.talk === "free" ? (talk.armed ? "Hands-free is on: tap to pause it" : "Tap to listen hands-free") : S.settings.talk === "tap" ? "Tap to talk" : "Hold to talk");
+    btn.setAttribute("aria-label", S.settings.talk === "free" ? (talk.armed ? "Hands-free is on: tap to pause it" : "Tap to listen hands-free") : S.settings.talk === "hold" ? "Hold to talk" : state === "listening" ? "Tap to send" : "Tap to talk");
   }
 }
 
@@ -1016,8 +1024,8 @@ async function startLive() {
   c.addEventListener("interrupted", () => sound.flush());
   c.addEventListener("user-text", (e) => {
     if (caps.model) endCaption("model");
-    // (the words heard so far were shown as they came: these replace them)
-    caption("user", e.detail.text, !caps.partial);
+    // (the words heard so far were shown as they came, or the "…" while it listened: these replace them)
+    caption("user", e.detail.text, !caps.partial && caps.user !== "…");
     caps.partial = false;
     S.lastUser = caps.user.trim();
     S.lastVoiceAt = performance.now();
@@ -1027,11 +1035,14 @@ async function startLive() {
     caps.partial = true;
     caption("user", e.detail.text, false);
   });
-  c.addEventListener("heard-nothing", () => {
+  c.addEventListener("heard-nothing", (e) => {
     if (client !== c) return;
     S.awaitingReply = false;
     caption("user", "", false);
-    toast("Didn't catch that. Hold the button while you talk.", 2500);
+    S.heardNothing = { at: performance.now(), error: e.detail?.error || "" };
+    // (the server or the browser couldn't do it: said so; else it heard no words)
+    if (e.detail?.error) toast(`Couldn't hear that: ${e.detail.error}. Try again.`, 3500);
+    else toast(talk.mode() === "hold" ? "Didn't catch that. Hold the button while you talk." : "Didn't catch that. Tap the mic, say it, then tap again.", 2600);
   });
   c.addEventListener("model-text", (e) => {
     S.awaitingReply = false;
@@ -1101,7 +1112,7 @@ const talk = new Talk({
   // (the browser's own recognition, without ElevenLabs, needs the mic to itself: no stream of our own then)
   openMic: () => (talkUsesRecognition() ? Promise.resolve(silentStream()) : openMic()),
   sound,
-  mode: () => (S.settings.talk === "tap" ? "tap" : S.settings.talk === "free" ? "free" : "hold"),
+  mode: () => (S.settings.talk === "hold" ? "hold" : S.settings.talk === "free" ? "free" : "tap"),
   // (hands-free: showme's own voice coming back through the mic has to be beaten to count: lib/vad.js)
   echo: () => sound.playing || !!S.saying || !!S.mockTalking,
   onArm: (on) => {
@@ -1156,6 +1167,9 @@ const talk = new Talk({
     S.forceFrame = true;
   },
   onError: (err) => toast(err.code === "mic_denied" ? "showme needs the microphone to hear you. Allow it for this site." : `The mic didn't start (${err.message}).`, 5000),
+  // (tap mode: tapped again before there was time to say anything; or listening a long while to nothing)
+  onShort: () => toast("Tap once, say it, then tap again to send.", 2600),
+  onIdle: () => toast("Didn't hear anything, so the mic's off. Tap to try again.", 3000),
 });
 
 const talkUsesRecognition = () => S.engine === "claude" && !S.server?.elevenlabs;
@@ -1177,7 +1191,14 @@ function silentStream() {
 
 function pressTalk(e) {
   e?.preventDefault?.();
+  // (a tap while it's connecting again isn't lost silently: it says so)
+  if (S.mode === "live" && (S.phase === "reconnecting" || S.phase === "connecting" || (S.phase === "live" && !client?.ready))) {
+    toast("One moment: reconnecting…", 1800);
+    return;
+  }
   if (S.mode !== "live" || S.phase !== "live") return;
+  // (the audio's woken inside the tap itself: on an iPhone, the mic gives nothing if it's woken later)
+  sound.unlock().catch(() => {});
   // talking over showme stops it at once
   stopSpeaking();
   $("btn-talk").classList.add("down");
@@ -1625,7 +1646,8 @@ async function start(mode) {
   if (mode === "live" && S.arSupported && S.settings.ar && !S.arFailed && !stream) return startAR();
   try {
     // in the tap, before anything waits: iPhone allows sound only from a tap
-    const unlocking = sound.unlock().catch(() => {});
+    // (and the mic's worklet loaded now, so the first tap to talk hears from its first word)
+    const unlocking = sound.unlock().then(() => sound.prepareMic()).catch(() => {});
     const opening = stream ? Promise.resolve(stream) : openCamera({ audio: false });
     const checking = MOCK ? Promise.resolve({ live: true }) : api("/api/session");
     const [s, session] = await Promise.all([opening, checking, unlocking]).then(([a, b]) => [a, b]);
@@ -1667,7 +1689,7 @@ async function startAR() {
   const ar = new ARView({ root: app, onFrame: onARFrame });
   // the AR session first, while this is still the tap
   const starting = ar.start();
-  const unlocking = sound.unlock().catch(() => {});
+  const unlocking = sound.unlock().then(() => sound.prepareMic()).catch(() => {});
   try {
     await starting;
   } catch (err) {
@@ -1929,12 +1951,12 @@ async function settingsSheet() {
       h("label", { class: "field" }, "Language", select("set-lang", LANGUAGES, st.lang, (v) => changed({ lang: v }, "The new language starts with the next session.")),
         h("small", {}, "What showme speaks and listens in. “Same as this phone” follows whatever language you speak.")),
       h("label", { class: "field" }, "Talking",
-        select("set-talk", [["hold", "Hold the button while you talk"], ["tap", "Tap to start (stops when you pause)"], ["free", "Hands-free: prop the phone up and just talk"]], st.talk, (v) => {
-          changed({ talk: v });
+        select("set-talk", [["tap", "Tap to talk, tap again to send"], ["hold", "Hold the button while you talk"], ["free", "Hands-free: prop the phone up and just talk"]], st.talk, (v) => {
+          changed({ talk: v, talkChosen: true });
           if (v === "free") armHandsFree();
           else talk.disarm();
         }),
-        h("small", {}, "Hold or tap: the mic is only on while you talk. Hands-free: it stays on, listening for you. The phone's mic light shows it either way.")),
+        h("small", {}, "Tap or hold: the mic is only on while you talk. Hands-free: it stays on, listening for you. The phone's mic light shows it either way.")),
       h("label", { class: "field" }, "Live mode runs on", select("set-engine", [["claude", "Claude"], ["gemini", "Gemini Live"]], st.engine, (v) => changed({ engine: v }, "This starts with the next session.")),
         h("small", {}, "Claude answers each thing you say, and checks the step when it sees you do something. Gemini Live talks back instantly, but needs a Gemini key on the server.")),
       claudeFields(st, select, changed),
@@ -2208,34 +2230,39 @@ $("askbar").addEventListener("submit", (e) => {
   } else ask(q);
 });
 
-// hold to talk (snapshot mode)
+// tap to talk (snapshot mode): tap, say it, tap again, as in live mode
 let listener = null;
 const hold = $("btn-hold");
 hold.addEventListener("pointerdown", (e) => {
   e.preventDefault();
-  if (S.busy || listener) return;
+  if (listener) return stopListening();
+  if (S.busy) return;
   hush();
   try {
     listener = new Listener({ lang: effectiveLang(S.settings).lang, onPartial: (t) => caption("user", t, false) });
     listener.start();
+    listener.startedAt = performance.now();
     hold.classList.add("held");
-    hold.setPointerCapture?.(e.pointerId);
   } catch (err) {
     listener = null;
     toast(err.message);
   }
 });
-const release = async () => {
+async function stopListening() {
   if (!listener) return;
   const l = listener;
   listener = null;
   hold.classList.remove("held");
+  // (tapped again before there was time to say anything)
+  if (performance.now() - l.startedAt < 350) {
+    l.cancel();
+    toast("Tap once, say it, then tap again.", 2600);
+    return;
+  }
   const text = await l.stop();
   if (text) ask(text);
-  else toast("Didn't catch that. Hold the mic while you talk, or type.");
-};
-hold.addEventListener("pointerup", release);
-hold.addEventListener("pointercancel", release);
+  else toast("Didn't catch that. Tap the mic, say it, then tap again, or type.");
+}
 
 window.addEventListener("offline", () => banner("error", "You're offline."));
 window.addEventListener("online", () => $("banner").dataset.kind === "error" && banner(null));

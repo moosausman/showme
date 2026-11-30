@@ -213,8 +213,11 @@ button { cursor: pointer; }
   background: var(--panel); border: 1px solid var(--line); box-shadow: var(--glass-shadow); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter);
   font-size: 14px; font-weight: 550; letter-spacing: -.005em; color: var(--text);
 }
+@media (max-width: 359px) { .status[data-demo="true"]::after { display: none !important; } }
 .status[data-demo="true"]::after { content: "demo"; margin-left: 2px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+/* (a long status on a small screen ends in "…" inside its pill, never under the buttons beside it) */
+#status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .status[data-tone="live"] .status-dot { background: var(--good); box-shadow: 0 0 0 0 rgb(111 209 154 / .6); animation: live 1.6s infinite; }
 .status[data-tone="talking"] .status-dot { background: var(--grad); animation: live-pink 0.8s infinite; }
 .status[data-tone="busy"] .status-dot { background: var(--warn); animation: blink 1s infinite; }

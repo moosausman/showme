@@ -94,33 +94,47 @@ phone 30–50 cm away and fairly steady, and hold the plug still for a moment on
     low cue.
 - **Sounds** (a cue as it starts listening, a chime when a step's done, a low cue when something's wrong) can be
   turned off; on Android the phone also buzzes.
-- **First launch:** three quick cards (point it at the thing, hold to talk, it checks your work), then a word on why
+- **First launch:** three quick cards (point it at the thing, tap to talk, it checks your work), then a word on why
   the browser's about to ask for the camera and the microphone, before it does.
 - **Settings:** the engine, a model for each job, planning effort and deep mode, the voice, the language, how
   careful the checks are (careful, normal or quick; it never moves on while your hand is over the part that
   matters), captions, sounds, push to talk, tap or hands-free, and the debug overlay.
 - Every control is at least 48 px, in the system font.
 
-## Push to talk
+## Talking: tap to talk
 
-The mic is **off** until you hold the big button at the bottom ([`public/talk.js`](../public/talk.js)). Or, with
-Settings → Talking → Tap, tap to start; it stops by itself after ~1.2 s of quiet.
+The mic is **off** until you tap the big button at the bottom ([`public/talk.js`](../public/talk.js)): tap, say it,
+tap again and it answers. A pause while you think doesn't stop it; only your second tap does. (Settings → Talking
+also has hold-to-talk, and hands-free, below. A "hold" saved by an older version, when hold was the default and no
+one chose it, is tap now.)
 - **The mic:** asked for with its own `getUserMedia`, separate from the camera, with echo cancellation, noise
-  suppression and auto gain. Its track is stopped the moment you let go, so the phone's mic light goes off.
-- **Accidental taps:** in hold mode, a press under ~250 ms sends nothing.
-- **Talking over it:** pressing while showme is talking stops its voice at once, then listens.
+  suppression and auto gain. Its track is stopped the moment it's sent, so the phone's mic light goes off. The audio's
+  woken inside the tap itself (an iPhone gives nothing from a mic woken later), and the mic's worklet is loaded when
+  the session starts, so the first tap hears from your first word.
+- **Taps that aren't talking:** a second tap under ~0.35 s after the first is a double tap: nothing's sent, and it
+  says how ("Tap once, say it, then tap again to send"). Listening 25 s to nothing at all turns the mic off and says
+  so; 45 s of talking is sent. In hold mode, a press under ~250 ms sends nothing.
+- **Nothing's lost without a word:** a tap while it's reconnecting says so; if the mic can't start (no microphone, a
+  broken audio context), it says why and the next tap works (before, it could get stuck "opening" and ignore every
+  tap after); no words heard says "Didn't catch that"; the server failing to hear it says so, differently.
+- **Talking over it:** tapping while showme is talking stops its voice at once, then listens; talking while it's
+  thinking is answered next.
 - **Without the mic:** the camera check loop keeps running, so steps still move on by themselves. Back, Repeat and
   Next are on the card.
 - **The button shows the state:**
-  - idle: dimmed;
-  - listening: it glows, with a live waveform and live words where the engine gives them;
-  - thinking: three dots;
+  - idle: dimmed, "Tap to talk";
+  - listening: it glows, with a live waveform and live words where the engine gives them; "Listening · tap to send";
+  - thinking: three dots (from your second tap, while it's being heard, too);
   - speaking: a speaker.
 - **Gemini Live:** automatic voice detection is off in the session setup
-  (`realtimeInputConfig.automaticActivityDetection.disabled`). The phone sends `activityStart` when you press and
-  `activityEnd` when you let go.
-- **Claude:** what you said while holding goes to ElevenLabs speech-to-text, or to the browser's own recognition.
-- **On a computer:** hold the space bar.
+  (`realtimeInputConfig.automaticActivityDetection.disabled`). The phone sends `activityStart` on the first tap and
+  `activityEnd` on the second.
+- **Claude:** what you said goes to ElevenLabs realtime speech-to-text as you say it (the words ready on the second
+  tap); if realtime can't start or doesn't answer within 2.5 s, the whole clip goes to batch speech-to-text. With no
+  ElevenLabs, the browser's own recognition, which browsers stop by themselves on a pause: while you're still talking
+  it's started again, keeping what it heard, and all of it goes on the second tap.
+- **On a computer:** the space bar, as the button: once to start, again to send.
+- **Snapshot mode's mic** is tap, say it, tap again too.
 - **Hands-free** (Settings → Talking → Hands-free): for when your hands are on the task. Prop the phone up and just
   talk: the mic stays open (its light stays on), and [`public/lib/vad.js`](../public/lib/vad.js) hears when you start
   (loud for 180 ms, well above the room's own noise, which it learns as it goes) and when you stop (a second of quiet).
@@ -622,7 +636,7 @@ checklist need the real things.
 npm test
 ```
 
-153 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
+158 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
 your hands as shapes and pointing, outlines from a mask (regions, boundaries round necks, believable or not), the
 hands-free voice detector (a sentence, a click, a cough, a fan, showme's own echo), cleaning model output (marks with a box and a point, notes,
 sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
@@ -641,7 +655,7 @@ a crowd with no overlap, from both engines); and what the models are told about 
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-28 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+29 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
 side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
 frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
 each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
@@ -664,6 +678,17 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   not again.
 - **The buddy:** it shakes its head at "not quite" and hops at "nice", looks where you point, and trails your finger
   while you draw.
+- **Speech, tap to talk** (one test, fifteen ways): the default is tap ("Tap to talk", "Listening · tap to send"), and
+  a pause in the middle doesn't stop it; an older saved "hold" is tap; realtime speech-to-text's words reach Claude;
+  with no realtime token, or a realtime socket that never answers, the whole clip goes to batch; no words → "Didn't
+  catch that"; batch failing too → "Couldn't hear that", and it's ready again; a quick double tap sends nothing and
+  says how; talking while it thinks is answered next; a tap while it talks stops it; a tap while reconnecting says so;
+  no ElevenLabs: the browser's recognition, stopping by itself on a pause, is started again and all of it goes;
+  snapshot mode's mic too; Gemini Live gets start, audio, end; the mic refused says so and the next tap tries again;
+  the sound asleep (an iPhone suspends it) is woken by the tap.
+- **The artist, through the server:** a turn asks for a drawing; the phone streams the Worker's `/api/draw` (a
+  stand-in artist writing the dragon element by element), draws it, counts its cost, and the overlay shows how long
+  its first shape took.
 - **Checks (Claude), with a stand-in hand:** your hand at the port, then away: a look within half a second, with the
   before picture; its unsure "done" gets a second opinion from Sonnet, and the task finishes.
 - **Recorded clips** cut the ink out under your hand, as the screen does.

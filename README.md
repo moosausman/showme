@@ -167,7 +167,7 @@ flowchart LR
   H -- "each shape<br/>as it's written" --> G
 ```
 
-1. **You ask**, by holding the mic button or hands-free. What you said and the newest camera frame go to Claude
+1. **You ask**: tap the mic, say it, tap again (or hands-free). What you said and the newest camera frame go to Claude
    through the Worker, which keeps the API keys off the phone.
 2. **Claude talks first.** Its words stream back as speech while it's still writing the steps, and each mark comes
    with a box round the target and a point on the exact spot.
@@ -260,7 +260,7 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (153 unit tests); Playwright with Chromium's fake camera and mic (28 end-to-end tests) |
+| **Tests** | `node:test` (158 unit tests); Playwright with Chromium's fake camera and mic (29 end-to-end tests) |
 
 ## Testing
 

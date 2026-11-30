@@ -1,28 +1,32 @@
-// Push to talk. The mic is off until the big button is held (or, in tap mode, tapped); it's asked for with its own
-// getUserMedia, separate from the camera, and its track is stopped the moment it's let go, so the phone's mic light
-// goes off. Holding for under ~250 ms is taken for an accidental tap and nothing is sent. In tap mode it also stops by
-// itself after ~1.2 s of quiet once you've spoken (or after a while if you never do).
+// Talking. The mic is off until the big button's tapped (the default: tap, say it, tap again to send) or held (hold
+// mode); it's asked for with its own getUserMedia, separate from the camera, and its track is stopped the moment it's
+// done, so the phone's mic light goes off.
+// - Tap mode: the first tap starts listening, the second sends what you said. A pause while you think doesn't stop it.
+//   A second tap too quick to have said anything (under ~0.35 s) is taken for a double tap and nothing's sent
+//   (onShort); listening 25 s to nothing at all turns the mic off (onIdle); 45 s sends what there is.
+// - Hold mode: holding for under ~250 ms is taken for an accidental tap and nothing is sent.
+// - Hands-free: see arm().
 //
-// Events (callbacks): onBegin() once it's really listening (past the accidental-tap time), onChunk(pcm, rms) for
-// each 40 ms of 16 kHz audio after that (what was said in the first 250 ms is kept and sent first), onEnd({cancelled})
-// when it stops, onLevel(rms) for the waveform.
+// Events (callbacks): onBegin() once it's really listening, onChunk(pcm, rms) for each 40 ms of 16 kHz audio after
+// that (what came before it began is kept and sent first), onEnd({cancelled}) when it stops, onLevel(rms) for the
+// waveform.
 
 import { Vad } from "./lib/vad.js";
 
 export const TALK = {
   minHoldMs: 250, // shorter than this, in hold mode, is an accidental tap
-  silenceMs: 1200, // tap mode: stops after this much quiet once there's been speech
-  noSpeechMs: 8000, // tap mode: stops if nothing's said at all
-  maxMs: 30000, // stops whatever happens
-  speechRms: 0.02,
+  minTapMs: 350, // tap mode: a second tap sooner than this is a double tap, not something said
+  noSpeechMs: 25000, // tap mode: the mic goes off if nothing at all's been heard in this long
+  maxMs: 45000, // what's been said is sent after this long, whatever happens
+  speechRms: 0.012, // (loud enough to be someone talking, near the phone)
 };
 
 export class Talk {
   /** openMic() → MediaStream; sound: { startMic(stream), stopMic(), onChunk }; mode() → "hold" | "tap" | "free";
    *  echo() → whether showme's speaking (hands-free: its voice through the mic isn't you); onArm(on): hands-free
    *  started or stopped listening for you */
-  constructor({ openMic, sound, mode, now = () => performance.now(), onBegin, onChunk, onEnd, onLevel, onError, echo = () => false, onArm = null }) {
-    Object.assign(this, { openMic, sound, mode, now, onBegin, onChunk, onEnd, onLevel, onError, echo, onArm });
+  constructor({ openMic, sound, mode, now = () => performance.now(), onBegin, onChunk, onEnd, onLevel, onError, echo = () => false, onArm = null, onShort = null, onIdle = null }) {
+    Object.assign(this, { openMic, sound, mode, now, onBegin, onChunk, onEnd, onLevel, onError, echo, onArm, onShort, onIdle });
     this.state = "idle"; // idle | opening | pending (held, under minHoldMs) | listening | armed (hands-free, waiting for you)
     this.stream = null;
     this.buffer = [];
@@ -66,10 +70,29 @@ export class Talk {
     }
     this.stream = stream;
     this.sound.onChunk = (pcm, rms) => this.chunk(pcm, rms);
-    await this.sound.startMic(stream);
+    if (!(await this.startMic(stream))) return;
     if (this.state !== "opening") return;
     this.state = "armed";
     this.onArm?.(true);
+  }
+
+  /** The mic's sound into the PCM chunks; false (and everything let go, and said) if it can't start. A stream with no
+   *  audio track (the browser's own recognition has the mic) has no chunks, and that's fine. */
+  async startMic(stream) {
+    if (typeof stream.getAudioTracks === "function" && !stream.getAudioTracks().length) return true;
+    try {
+      await this.sound.startMic(stream);
+      return true;
+    } catch (err) {
+      // (it never got going: nothing left on, nothing stuck "opening", so the next tap works)
+      this.free = false;
+      this.state = "idle";
+      this.sound.onChunk = null;
+      stream.getTracks().forEach((t) => t.stop());
+      this.stream = null;
+      this.onError?.(err);
+      return false;
+    }
   }
 
   /** Stop listening for you (what you were saying, if anything, is dropped) */
@@ -85,7 +108,15 @@ export class Talk {
    *  hands-free: pause, or listen again) */
   async press() {
     if (this.mode() === "free") return this.free ? this.disarm() : this.arm();
-    if (this.mode() === "tap" && this.active) return this.stop(false);
+    if (this.mode() === "tap" && this.active) {
+      // the second tap: send it (unless it came too soon to have said anything, or before the mic was even on)
+      if (this.now() - this.t0 < TALK.minTapMs || this.state === "opening") {
+        this.stop(true);
+        this.onShort?.();
+        return;
+      }
+      return this.stop(false);
+    }
     if (this.active) return;
     this.state = "opening";
     this.t0 = this.now();
@@ -108,7 +139,7 @@ export class Talk {
     }
     this.stream = stream;
     this.sound.onChunk = (pcm, rms) => this.chunk(pcm, rms);
-    await this.sound.startMic(stream);
+    if (!(await this.startMic(stream))) return;
     if (this.state !== "opening") return;
     this.state = "pending";
     if (this.released) return this.release();
@@ -148,9 +179,10 @@ export class Talk {
     if (this.state === "pending" || this.state === "opening") this.buffer.push([pcm, rms]);
     else if (this.state === "listening") this.onChunk?.(pcm, rms);
     if (now - this.t0 > TALK.maxMs) return this.stop(false);
-    if (this.mode() === "tap" && this.state === "listening") {
-      if (this.heard && now - this.lastLoud > TALK.silenceMs) this.stop(false);
-      else if (!this.heard && now - this.t0 > TALK.noSpeechMs) this.stop(true);
+    // (tap mode keeps listening through pauses, till it's tapped again; but not for ever to nothing at all)
+    if (this.mode() === "tap" && this.state === "listening" && !this.heard && now - this.t0 > TALK.noSpeechMs) {
+      this.stop(true);
+      this.onIdle?.();
     }
   }
 
