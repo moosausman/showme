@@ -6,7 +6,8 @@
 // artist's drawings (a sketch with `art`: lib/art.js): a whole illustration, its strokes and colour coming as it's
 // drawn (artPush), the pen drawing each as it comes, colouring each shape in, and keeping up when they come quickly.
 //
-// A mark the tracker loses fades ("finding it…"); one off screen is shown as an arrow at the screen's edge.
+// A mark the tracker loses fades ("finding it…"); one off screen is shown as an arrow at the screen's edge; one whose
+// place isn't known (tracking broke: tracker.js) is hidden until the tracker sees its place again.
 // Colours: the current step's marks in the accent colour, a step with a mistake in orange, a step done in green.
 // With reduced motion, everything's there at once: nothing is drawn in, glides, pulses or nudges.
 import { coverMap, screenSize, toImage, toScreen } from "./lib/cover.js";
@@ -32,6 +33,7 @@ const f1 = (n) => n.toFixed(1);
 const LOST_CONF = 0.42;
 const REPOINT_AFTER_MS = 1300;
 const REPOINT_EVERY_MS = 4500;
+const UNSURE_REPOINT_MS = 2500; // a step's mark unsure this long (its place not seen again): it's looked for afresh
 const SPRING = { k: 1600, c: 2 * Math.sqrt(1600), deadband: 1.2 }; // critically damped (no overshoot), quick (~50 ms behind a moving target); moves under a pixel or so (jitter) ignored
 const SIZE = { min: 36, maxW: 0.8, maxH: 0.6 }; // a circle or box: at least this many px, at most this share of the screen
 const HOP_MS = 260; // the pen's hop from one mark to the next, at least
@@ -1021,10 +1023,14 @@ export class MarkLayer {
           m.v = a.v;
           m.scale = a.scale;
           m.conf = a.conf;
+          m.unsure = a.sure === false;
         } else {
           m.conf = 0; // the tracker started over (a camera change): keep it where it was, faded
+          m.unsure = false;
         }
       }
+      // (found again after it was unsure: straight to where it is, not gliding there across the screen)
+      if (m.unsure) m.shown = null;
       this.spring(m, toScreen(map, m.u, m.v), dt);
       const [sx, sy] = m.shown;
       // the surface under it: its drawing turns and tilts with the thing (eased, so the tracker's jitter doesn't show)
@@ -1042,16 +1048,24 @@ export class MarkLayer {
       const off = m.kind === "sketch" && e
         ? out(sx + e.x0, sy + e.y0) && out(sx + e.x1, sy + e.y1) && out(sx + e.x0, sy + e.y1) && out(sx + e.x1, sy + e.y0) && out(sx + (e.x0 + e.x1) / 2, sy + (e.y0 + e.y1) / 2)
         : out(sx, sy);
-      const lost = m.anchor || m.pin ? m.conf < LOST_CONF : false;
-      const state = off ? "off" : lost ? "lost" : "ok";
+      // (only what points at a step's target is "lost" and looked for: a drawing, a note or a label on something plain
+      // has few points of its own to follow, and the scene's motion carries it fine)
+      const pointer = m.kind === "arrow" || m.kind === "circle" || m.kind === "box";
+      const lost = (m.anchor || m.pin) && pointer ? m.conf < LOST_CONF : false;
+      // unsure: tracking broke and its place hasn't been seen again: hidden (not left on the glass over whatever's
+      // there now), back when it's found
+      const state = m.unsure ? "unsure" : off ? "off" : lost ? "lost" : "ok";
       if (state !== m.state) {
         m.state = state;
         m.g.dataset.state = state;
         m.g.classList.toggle("finding", state === "lost");
         m.g.classList.toggle("off", state === "off");
+        m.g.classList.toggle("unsure", state === "unsure");
         m.pill?.classList.toggle("finding", state === "lost");
         m.pill?.classList.toggle("off", state === "off");
+        m.pill?.classList.toggle("unsure", state === "unsure");
         m.edge.classList.toggle("on", state === "off" && m.kind !== "sketch");
+        if (state === "unsure") m.unsureSince = now;
       }
       const wrong = m.step > 0 && m.step === this.wrongStep;
       if (wrong !== !!m.wrong) {
@@ -1060,7 +1074,9 @@ export class MarkLayer {
         m.pill?.classList.toggle("wrong", wrong);
         m.edge.classList.toggle("wrong", wrong);
       }
-      if (lost && !off) {
+      // (lost, or unsure for a while without its place turning up again: what it points at is looked for afresh)
+      const looking = (lost && !off) || (m.unsure && pointer && now - (m.unsureSince || now) > UNSURE_REPOINT_MS);
+      if (looking) {
         if (!m.lostSince) m.lostSince = now;
         if (now - m.lostSince > REPOINT_AFTER_MS && now - m.lastRepoint > REPOINT_EVERY_MS) {
           m.lastRepoint = now;

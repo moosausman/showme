@@ -19,3 +19,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+---
+Changed in showme: optical_flow_lk.track starts each point's search at its position in curr_xy (an initial guess,
+as OpenCV's OPTFLOW_USE_INITIAL_FLOW does) when jsfeat.optical_flow_lk.guess is true; tracker.js fills it from the
+last frame's motion, so a quick pan is followed further than the pyramid could find on its own.

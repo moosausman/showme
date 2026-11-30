@@ -39,7 +39,8 @@ export const VOICES = [
 
 export const CLAUDE_MODELS = [
   ["", "Default for this job"],
-  ["claude-opus-5-5", "Claude Opus 5.5 · most capable"],
+  ["claude-fable-5-2", "Claude Fable 5.2 · biggest (slower, costs more)"],
+  ["claude-opus-5-5", "Claude Opus 5.5 · very capable"],
   ["claude-sonnet-5-5", "Claude Sonnet 5.5 · balanced"],
   ["claude-haiku-5-5", "Claude Haiku 5.5 · fastest"],
   ["custom", "Another model…"],

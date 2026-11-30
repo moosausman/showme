@@ -748,7 +748,12 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
     const body = JSON.parse(r.request().postData());
     calls.checkBodies = [...(calls.checkBodies || []), { mistakes: body.step.common_mistakes, target: body.target, model: body.model, w: body.width, h: body.height, thumb: body.thumb?.length || 0 }];
     const usage = { input_tokens: 900, output_tokens: 30 };
-    r.fulfill({ json: calls.check >= 2 ? { status: "done", what_is_off: "", confidence: 0.95, model: body.model, usage } : { status: "not_yet", what_is_off: "", confidence: 0.9, model: body.model, usage } });
+    // (step 1: "not yet" the first time, then done; step 2 is never done, so the test can look at it: the checks go
+    // on while showme's talking, so a check that said "done" to anything would finish step 2 too, quicker than the
+    // test can look)
+    const first = body.step.text === "Plug the HDMI cable in";
+    if (first) calls.firstStep = (calls.firstStep || 0) + 1;
+    r.fulfill({ json: first && calls.firstStep >= 2 ? { status: "done", what_is_off: "", confidence: 0.95, model: body.model, usage } : { status: "not_yet", what_is_off: "", confidence: 0.9, model: body.model, usage } });
   });
   await page.route("**/api/say", (r) => {
     calls.say.push(JSON.parse(r.request().postData()));
@@ -807,7 +812,16 @@ await test("Claude live: you ask, Claude points and talks (ElevenLabs), and move
   await talkFor(1200);
   await page.waitForFunction(() => window.__showme.S.timings.turn?.how === "realtime", null, { timeout: 6000 });
   // the checks (a close-up round the target) find it done → step 2
-  await page.waitForFunction(() => document.getElementById("step-count").textContent === "Step 2 of 2", null, { timeout: 15000 });
+  await page.waitForFunction(() => document.getElementById("step-count").textContent === "Step 2 of 2", null, { timeout: 15000 }).catch(async (err) => {
+    // (what the checks were doing, to see why)
+    const st = await page.evaluate(() => {
+      const { S, client, tracker, marks } = window.__showme;
+      const m = marks.marks.find((x) => x.kind === "arrow");
+      return { current: S.current, done: S.done, steps: S.steps.length, count: document.getElementById("step-count").textContent, checks: S.checks, reasons: S.checkReasons, last: S.lastVerdict, checking: client.checking, busy: client.busy, speaking: client.speaking, watch: S.watch && { since: S.watch.since, last: S.watch.last, event: S.watch.event, changed: S.watch.changed, before: !!S.watch.before }, mark: m && { state: m.state, unsure: m.unsure, conf: m.conf }, tracker: tracker.stats, err: client.checkError, now: performance.now() };
+    });
+    console.log(`     check calls: ${calls.check}; turns: ${JSON.stringify(calls.turn.map((t) => [t.said?.slice(0, 50), t.current]))}; ${JSON.stringify(st)}`);
+    throw err;
+  });
   await page.waitForSelector("#overlay .mark-circle", { timeout: 3000 });
   await page.waitForTimeout(500);
   await shot(page, "claude-2-next-step");
@@ -1067,6 +1081,9 @@ await test("drawings: Max's pen draws each mark and writes its label by hand (th
   const a = await look();
   await page.waitForTimeout(280);
   const b = await look();
+  // (a third look a little later: two looks can land either side of the nudge's turn, the same distance from it)
+  await page.waitForTimeout(190);
+  const b2 = await look();
   await shot(page, "draw-1-pen-notes-sketch");
   const [arrow, circle] = a.marks;
   check(arrow.num === "1" && circle.num === "2", `the step's two targets aren't numbered: ${arrow.num}, ${circle.num}`);
@@ -1075,7 +1092,7 @@ await test("drawings: Max's pen draws each mark and writes its label by hand (th
   // (the spotlight's on the first target while it's in view; when the video's taken it under the card, it's off)
   if (arrow.state === "ok") check(a.spot.on && arrow.sx >= a.spot.x && arrow.sx <= a.spot.x + a.spot.w && arrow.sy >= a.spot.y && arrow.sy <= a.spot.y + a.spot.h, `the spotlight isn't on the first target: ${JSON.stringify({ spot: a.spot, at: [arrow.sx, arrow.sy] })}`);
   else check(!a.spot.on, "the spotlight's on a target that's out of view");
-  check(arrow.action === "plug" && arrow.body !== b.marks[0].body, `the plug arrow doesn't nudge: ${arrow.body} → ${b.marks[0].body}`);
+  check(arrow.action === "plug" && (arrow.body !== b.marks[0].body || arrow.body !== b2.marks[0].body), `the plug arrow doesn't nudge: ${arrow.body} → ${b.marks[0].body} → ${b2.marks[0].body}`);
   for (const m of a.marks) {
     const p = m.pill;
     check(p && p.x >= 0 && p.x + p.w <= a.W && p.y >= a.top.y + a.top.h - 2 && p.y + p.h <= a.card.y + 2, `label ${m.id} is off screen or under the card/top bar: ${JSON.stringify({ p, card: a.card, top: a.top })}`);
@@ -1255,6 +1272,192 @@ await test("hands: the ink goes under your fingers; your fingertip on the target
   await context.close();
 });
 
+// ---------------------------------------------------------------- the tracker: through quick moves, and back again
+
+/** A synthetic desk seen by a camera that follows `plan` (still, wobbling, moving to a place A/B/C), fed frame by
+ *  frame to a Tracker of its own, with five marks made early on: where each is, against where it really is, every
+ *  frame (in the page, so it's the real tracker and jsfeat) */
+const trackScene = async (opts) => {
+    const { Tracker } = await import("/tracker.js");
+    const W = 360, H = 640;
+    // ---- the world: a long desk, three places (A: where the marks go; B: to the right; C: far left, never seen first)
+    const WW = 4200, WH = 1400;
+    let seed = 11;
+    const r = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const world = document.createElement("canvas");
+    world.width = WW;
+    world.height = WH;
+    const g = world.getContext("2d");
+    g.fillStyle = "#8a6440";
+    g.fillRect(0, 0, WW, WH);
+    for (let y = 0; y < WH; y += 3) {
+      g.fillStyle = `rgba(${60 + r() * 40},${40 + r() * 30},${20 + r() * 20},${0.15 + r() * 0.2})`;
+      g.fillRect(0, y, WW, 1 + r() * 2);
+    }
+    for (let k = 0; k < 120; k++) {
+      const pw = 120 + r() * 220, ph = 90 + r() * 200, px = r() * (WW - pw), py = r() * (WH - ph);
+      g.save();
+      g.translate(px + pw / 2, py + ph / 2);
+      g.rotate((r() - 0.5) * 0.5);
+      g.fillStyle = r() < 0.3 ? "#f5df7a" : r() < 0.5 ? "#9fd3f0" : "#ecece6";
+      g.fillRect(-pw / 2, -ph / 2, pw, ph);
+      g.fillStyle = "#334";
+      for (let ly = -ph / 2 + 12; ly < ph / 2 - 10; ly += 11 + r() * 4) {
+        let lx = -pw / 2 + 10;
+        while (lx < pw / 2 - 20) {
+          const ww = 8 + r() * 30;
+          g.fillRect(lx, ly, Math.min(ww, pw / 2 - 10 - lx), 4);
+          lx += ww + 5 + r() * 6;
+        }
+      }
+      g.restore();
+    }
+    for (let k = 0; k < 90; k++) {
+      g.fillStyle = `hsl(${r() * 360},60%,${30 + r() * 40}%)`;
+      g.beginPath();
+      g.arc(r() * WW, r() * WH, 10 + r() * 40, 0, Math.PI * 2);
+      g.fill();
+    }
+    // ---- the camera: world → frame = R(th)·(p − c)·s + frame centre
+    const toFrame = (cam, [x, y]) => {
+      const dx = (x - cam.c[0]) * cam.s, dy = (y - cam.c[1]) * cam.s, co = Math.cos(cam.th), si = Math.sin(cam.th);
+      return [co * dx - si * dy + W / 2, si * dx + co * dy + H / 2];
+    };
+    const toWorld = (cam, [u, v]) => {
+      const X = u - W / 2, Y = v - H / 2, co = Math.cos(-cam.th), si = Math.sin(-cam.th);
+      return [(co * X - si * Y) / cam.s + cam.c[0], (si * X + co * Y) / cam.s + cam.c[1]];
+    };
+    const A = [2200, 700], B = [3300, 700], C = [700, 650];
+    const ease = (t) => (t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t));
+    const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    const FPS = 30;
+    const plan = opts.plan;
+    // the camera at time t (s): the segments of the plan, one after another
+    const camAt = (t) => {
+      let t0 = 0, c = A, s = 0.8, th = 0;
+      for (const seg of plan) {
+        const t1 = t0 + seg.d;
+        const to = { A, B, C }[seg.to] || c;
+        const k = seg.kind === "move" ? ease((t - t0) / seg.d) : seg.kind === "wobble" ? 0 : 0;
+        if (t < t1) {
+          if (seg.kind === "move") return { c: lerp(c, to, k), s, th, phase: seg.name };
+          if (seg.kind === "wobble") {
+            const p = (t - t0) / seg.d;
+            return { c: [c[0] + 160 * Math.sin(p * Math.PI * 2), c[1] + 60 * Math.sin(p * Math.PI * 4)], s: s * (1 + 0.12 * Math.sin(p * Math.PI * 2)), th: 0.08 * Math.sin(p * Math.PI * 2), phase: seg.name };
+          }
+          return { c, s, th, phase: seg.name };
+        }
+        if (seg.kind === "move") c = to;
+        t0 = t1;
+      }
+      return { c, s, th, phase: "end" };
+    };
+    const total = plan.reduce((a, s) => a + s.d, 0);
+    const frame = document.createElement("canvas");
+    frame.width = W;
+    frame.height = H;
+    const f = frame.getContext("2d");
+    const draw = (cam, alpha = 1) => {
+      const co = Math.cos(cam.th), si = Math.sin(cam.th);
+      f.globalAlpha = alpha;
+      f.setTransform(co * cam.s, si * cam.s, -si * cam.s, co * cam.s, W / 2 - (co * cam.c[0] - si * cam.c[1]) * cam.s, H / 2 - (si * cam.c[0] + co * cam.c[1]) * cam.s);
+      f.drawImage(world, 0, 0);
+      f.setTransform(1, 0, 0, 1, 0, 0);
+      f.globalAlpha = 1;
+    };
+    const tr = new Tracker();
+    const anchors = [];
+    const log = [];
+    let prevCam = camAt(0);
+    const placeAt = opts.placeAt;
+    const pts = [[0.3, 0.3], [0.7, 0.35], [0.5, 0.5], [0.25, 0.72], [0.75, 0.7]];
+    let tms = 0;
+    for (let i = 0; i <= total * FPS; i++) {
+      const t = i / FPS;
+      const cam = camAt(t);
+      // the exposure: blurred by how far the camera moved during it (half the frame time)
+      const move = Math.hypot(...toFrame(cam, cam.c).map((v, k) => v - toFrame(prevCam, cam.c)[k]));
+      const subs = Math.min(12, Math.max(1, Math.round(move / 6)));
+      f.fillStyle = "#000";
+      f.fillRect(0, 0, W, H);
+      if (subs === 1 || !opts.blur) draw(cam);
+      else for (let k = 0; k < subs; k++) {
+        const q = 0.5 + 0.5 * (k / (subs - 1));
+        draw({ c: lerp(prevCam.c, cam.c, q), s: prevCam.s + (cam.s - prevCam.s) * q, th: prevCam.th + (cam.th - prevCam.th) * q }, 1 / (k + 1));
+      }
+      const t0 = performance.now();
+      tr.process(frame, W, H);
+      tms += performance.now() - t0;
+      if (Math.abs(t - placeAt) < 1e-6) {
+        for (const [u, v] of pts) anchors.push({ id: tr.anchor(null, u, v), w: toWorld(cam, [u * W, v * H]) });
+      }
+      if (anchors.length) {
+        const rows = anchors.map((a) => {
+          const s = tr.get(a.id);
+          const truth = toFrame(cam, a.w);
+          const tin = truth[0] >= 0 && truth[0] <= W && truth[1] >= 0 && truth[1] <= H;
+          if (!s) return { gone: true };
+          const at = [s.u * W, s.v * H];
+          const shown = s.sure && s.visible;
+          return { tin, shown, sure: s.sure, err: Math.hypot(at[0] - truth[0], at[1] - truth[1]) };
+        });
+        log.push({ t: +t.toFixed(3), phase: cam.phase, move: +move.toFixed(1), q: +tr.stats.quality.toFixed(2), broken: tr.broken, seg: tr.seg, kfs: tr.kfs.length, rows });
+      }
+      prevCam = cam;
+    }
+    return { log, stats: tr.stats, msPerFrame: tms / (total * FPS) };
+  };
+
+await test("tracker: marks stay on their spot through a wobble; a whip away hides them (never left over the wrong place), somewhere new keeps them hidden, and coming back puts them exactly where they were", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?code=test`);
+  await page.waitForFunction(() => !!window.jsfeat);
+  const plan = [
+    { kind: "still", d: 1.0, name: "A still" },
+    { kind: "wobble", d: 2.0, name: "A wobble" },
+    { kind: "move", d: 0.35, to: "B", name: "fast to B" },
+    { kind: "still", d: 1.6, name: "B still" },
+    { kind: "move", d: 0.35, to: "A", name: "fast back to A" },
+    { kind: "still", d: 1.2, name: "A again" },
+    { kind: "move", d: 0.12, to: "C", name: "whip to C" },
+    { kind: "still", d: 1.5, name: "C (new)" },
+    { kind: "move", d: 0.12, to: "A", name: "whip back to A" },
+    { kind: "still", d: 1.5, name: "A after whip" },
+    { kind: "move", d: 2.0, to: "B", name: "slow to B" },
+    { kind: "move", d: 2.0, to: "A", name: "slow back to A" },
+    { kind: "still", d: 1.0, name: "A at last" },
+  ];
+  const res = await page.evaluate(trackScene, { plan, placeAt: 0.5, blur: true });
+  const phases = {};
+  for (const row of res.log) {
+    const p = (phases[row.phase] ||= { frames: 0, errs: [], wrong: 0, hiddenIn: 0, inView: 0, firstShown: null, n: 0 });
+    p.frames++;
+    for (const a of row.rows) {
+      if (a.gone) continue;
+      if (a.shown && a.tin) p.errs.push(a.err);
+      if (a.shown && (!a.tin || a.err > 40)) p.wrong++;
+      if (a.tin) p.inView++;
+      if (a.tin && !a.shown) p.hiddenIn++;
+    }
+    if (p.firstShown == null && row.rows.some((a) => a.shown)) p.firstShown = p.frames - 1;
+  }
+  const med = (xs) => (xs.length ? xs.slice().sort((a, b) => a - b)[xs.length >> 1] : NaN);
+  const max = (xs) => (xs.length ? Math.max(...xs) : NaN);
+  for (const [name, p] of Object.entries(phases)) console.log(`     ${name.padEnd(15)} error ${med(p.errs).toFixed(1)} px (max ${max(p.errs).toFixed(1)}), shown where it isn't ${p.wrong}, hidden in view ${p.hiddenIn}/${p.inView}`);
+  console.log(`     tracker: ${res.stats.breaks} breaks, found again ${res.stats.found}, checked ${res.stats.verified}, ${res.msPerFrame.toFixed(1)} ms a frame`);
+  const P = (n) => phases[n];
+  check(med(P("A wobble").errs) < 4 && max(P("A wobble").errs) < 10, `marks drifted in the wobble: ${med(P("A wobble").errs)} / ${max(P("A wobble").errs)}`);
+  const wrong = Object.values(phases).reduce((n, p) => n + p.wrong, 0);
+  check(wrong <= 3, `marks were shown where they aren't ${wrong} times`);
+  check(P("C (new)").errs.length === 0 && P("C (new)").wrong === 0, "marks were shown somewhere they never were");
+  for (const n of ["A again", "A after whip", "A at last"]) {
+    check(P(n).firstShown != null && P(n).firstShown <= 6, `${n}: the marks weren't back within 6 frames (${P(n).firstShown})`);
+    check(med(P(n).errs) < 2 && max(P(n).errs) < 8, `${n}: back, but not where they were: ${med(P(n).errs).toFixed(1)} px (max ${max(P(n).errs).toFixed(1)})`);
+  }
+  check(res.stats.breaks >= 2 && res.stats.found >= 2, `the whips didn't break tracking and get found again: ${JSON.stringify(res.stats)}`);
+  await context.close();
+});
+
 await test("checks (Claude): your hand leaving the target is looked at at once, with the before picture; an unsure done gets a second opinion", async () => {
   const { context, page } = await phone();
   await context.addInitScript(fakeHands);
@@ -1315,6 +1518,154 @@ await test("checks (Claude): your hand leaving the target is looked at at once, 
   check((state.reasons?.["hand-left"] || 0) >= 1, `no hand-left check: ${JSON.stringify(state.reasons)}`);
   check(checks.some((c) => /sonnet/.test(c.model)), `the unsure done got no second opinion: ${JSON.stringify(checks)}`);
   check(/check \(/.test(state.overlay) && /→ /.test(state.overlay), "the debug overlay doesn't show the checks");
+  await context.close();
+});
+
+await test("checks (Claude): it keeps watching while it talks (your hand at the port and away, mid-sentence, is caught, and it stops to say nice); a quick 'not yet' gets a smarter look at once; the before picture is from when the step began", async () => {
+  const { context, page } = await phone();
+  await context.addInitScript(fakeHands);
+  const checks = [];
+  let handLeftAt = 0, doneAfter = Infinity;
+  await page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: false, providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [], jobs: { plan: { model: "claude-sonnet-5-5", effort: "low" } } } }));
+  await page.route("**/api/ping", (r) => r.fulfill({ json: { ok: true } }));
+  const look = (b64) => page.evaluate(async (b) => {
+    const img = new Image();
+    img.src = `data:image/jpeg;base64,${b}`;
+    await img.decode();
+    return window.__decodeFrame(img, img.width, img.height);
+  }, b64);
+  const portAt = async (b64) => {
+    const t = truth.truth[await look(b64)];
+    return [Math.round(t.hdmi[1] * 1000), Math.round(t.hdmi[0] * 1000)];
+  };
+  let turns = 0;
+  await page.route("**/api/turn", async (r) => {
+    const body = JSON.parse(r.request().postData());
+    turns++;
+    let reply = { say: "", actions: [] }, long = false;
+    if (turns === 1) {
+      reply = { say: "Plug the HDMI cable in here.", actions: [
+        { name: "set_steps", args: { steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in the port", action: "plug" }, { text: "Push it all the way in", done_when: "the plug is flush with the port", action: "plug" }] } },
+        { name: "point_at", args: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: await portAt(body.image) }] } }] };
+    } else if (/next: Step 1 is done/.test(body.said)) {
+      // (step 2, said slowly: six seconds of it, while you get on with it)
+      reply = { say: "Now push it all the way in until it stops.", actions: [{ name: "point_at", args: { step: 2, marks: [{ kind: "arrow", label: "HDMI port", point: await portAt(body.image) }] } }] };
+      long = true;
+    }
+    let text = ndjsonTurn(reply, { audio: false, model: body.model });
+    if (long) text = text.replace(/\n(\{"t":"actions")/, `\n${JSON.stringify({ t: "audio", data: Buffer.alloc(24000 * 2 * 6).toString("base64"), rate: 24000 })}\n$1`);
+    r.fulfill({ body: text, headers: { "content-type": "application/x-ndjson" } });
+  });
+  await page.route("**/api/check", async (r) => {
+    const body = JSON.parse(r.request().postData());
+    const at = Date.now();
+    const state = await page.evaluate(() => ({ busy: window.__showme.client.busy, playing: window.__showme.sound.playing, step: window.__showme.S.current + 1, beforeFrom: window.__showme.S.watch?.beforeFrom || "", reason: window.__showme.S.lastCheckReason }));
+    const smart = /sonnet/.test(body.model || "");
+    checks.push({ at, ms: handLeftAt ? at - handLeftAt : null, model: body.model || "", before: !!body.before, ...state });
+    // (step 1: the quick checker sees it; step 2: done only once your hand's been at it, and the quick checker
+    // misses it: only the smarter look sees it)
+    const afterHand = at > doneAfter && state.step === 2;
+    const v = state.step === 1 ? { status: "done", confidence: 0.95 } : smart && afterHand ? { status: "done", confidence: 0.95 } : { status: "not_yet", confidence: 0.9 };
+    r.fulfill({ json: { ...v, what_is_off: "", model: body.model || "claude-haiku-5-5", usage: { input_tokens: 900, output_tokens: 20 } } });
+  });
+  await page.goto(`${BASE}/?code=test&checkms=60000&debug=1&hands=fake`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => window.__showme.client.sendText("How do I connect this to the TV?"));
+  await page.waitForFunction(() => window.__showme.marks.marks.some((m) => m.kind === "arrow" && m.drawn && m.step === 1), null, { timeout: 10000 });
+  const touch = async () => {
+    await page.evaluate(() => (window.__fakeHands = "touch"));
+    await page.waitForTimeout(1300);
+    handLeftAt = Date.now();
+    await page.evaluate(() => (window.__fakeHands = null));
+  };
+  // step 1: done, seen at once
+  await touch();
+  await page.waitForFunction(() => window.__showme.S.current === 1, null, { timeout: 8000 });
+  // step 2 is being said (six seconds of it): you do it while it's still talking
+  await page.waitForFunction(() => window.__showme.client.busy && window.__showme.sound.playing && window.__showme.marks.marks.some((m) => m.kind === "arrow" && m.drawn && m.step === 2), null, { timeout: 10000 });
+  await page.waitForFunction(() => !!window.__showme.S.watch?.before, null, { timeout: 6000 });
+  const n1 = checks.length;
+  doneAfter = Date.now() + 600;
+  await touch();
+  await page.waitForFunction(() => document.getElementById("step-count").textContent === "All done", null, { timeout: 9000 });
+  const doneAt = Date.now();
+  await page.waitForTimeout(300);
+  const end = await page.evaluate(() => ({ playing: window.__showme.sound.playing, cut: window.__showme.client.cutTurn === window.__showme.client.turnId, reasons: window.__showme.S.checkReasons }));
+  const mine = checks.slice(n1).map((c) => ({ ...c, ms: c.at - handLeftAt }));
+  console.log(`     step 2's looks: ${JSON.stringify(mine.map((c) => ({ ms: c.ms, why: c.reason, model: c.model, busy: c.busy, playing: c.playing, before: c.before, from: c.beforeFrom })))}; all done ${doneAt - handLeftAt} ms after the hand left`);
+  // (your hand leaving is seen a little before the test lets go when the video's own hand passes over the port)
+  const i = mine.findIndex((c) => c.reason === "hand-left" && c.at > doneAfter - 600);
+  const first = mine[i], next = mine[i + 1];
+  check(first && first.ms < 1600, `no look straight after the hand left while it was talking: ${JSON.stringify(mine)}`);
+  check(first.busy && first.playing, `the look wasn't while it was still talking: ${JSON.stringify(first)}`);
+  check(first.before && first.beforeFrom === "start", `the before picture wasn't from when the step began: ${JSON.stringify(first)}`);
+  check(next && /sonnet/.test(next.model) && next.at - first.at < 1500, `the quick 'not yet' got no smarter look at once: ${JSON.stringify(mine)}`);
+  check(doneAt - handLeftAt < 4500, `it took ${doneAt - handLeftAt} ms to see step 2 was done`);
+  check(end.cut && !end.playing, `it kept talking about the step after it was done: ${JSON.stringify(end)}`);
+  check((end.reasons?.second || 0) >= 1, `no second look counted: ${JSON.stringify(end.reasons)}`);
+  await context.close();
+});
+
+await test("checks (Claude): a quick 'wrong' isn't said until the smarter look agrees (a not-done step said wrongly stays quiet)", async () => {
+  const { context, page } = await phone();
+  await context.addInitScript(fakeHands);
+  const checks = [];
+  let phase = "a";
+  await page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: false, providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [], jobs: { plan: { model: "claude-sonnet-5-5", effort: "low" } } } }));
+  await page.route("**/api/ping", (r) => r.fulfill({ json: { ok: true } }));
+  let turns = 0;
+  await page.route("**/api/turn", async (r) => {
+    const body = JSON.parse(r.request().postData());
+    turns++;
+    let reply = { say: "", actions: [] };
+    if (turns === 1) {
+      const f = await page.evaluate(async (b) => {
+        const img = new Image();
+        img.src = `data:image/jpeg;base64,${b}`;
+        await img.decode();
+        return window.__decodeFrame(img, img.width, img.height);
+      }, body.image);
+      const t = truth.truth[f];
+      reply = { say: "Plug it in here.", actions: [
+        { name: "set_steps", args: { steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in the HDMI port" }] } },
+        { name: "point_at", args: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: [Math.round(t.hdmi[1] * 1000), Math.round(t.hdmi[0] * 1000)] }] } }] };
+    }
+    r.fulfill({ body: ndjsonTurn(reply, { audio: false, model: body.model }), headers: { "content-type": "application/x-ndjson" } });
+  });
+  await page.route("**/api/check", (r) => {
+    const body = JSON.parse(r.request().postData());
+    const smart = /sonnet/.test(body.model || "");
+    checks.push({ phase, smart, at: Date.now() });
+    // (the quick checker always says it's wrong; the smarter one: not yet, the first time; wrong, the second)
+    const v = !smart ? { status: "wrong", what_is_off: "That's not plugged in yet.", confidence: 0.9 } : phase === "a" ? { status: "not_yet", what_is_off: "", confidence: 0.9 } : { status: "wrong", what_is_off: "That's the USB-C port; HDMI is the wider one to the left.", confidence: 0.9 };
+    r.fulfill({ json: { ...v, model: body.model || "claude-haiku-5-5", usage: { input_tokens: 900, output_tokens: 20 } } });
+  });
+  await page.goto(`${BASE}/?code=test&checkms=60000&debug=1&hands=fake&speak=0`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => window.__showme.client.sendText("How do I connect this to the TV?"));
+  await page.waitForFunction(() => window.__showme.marks.marks.some((m) => m.kind === "arrow" && m.drawn), null, { timeout: 10000 });
+  const touch = async () => {
+    await page.evaluate(() => (window.__fakeHands = "touch"));
+    await page.waitForTimeout(1300);
+    await page.evaluate(() => (window.__fakeHands = null));
+  };
+  await touch();
+  await page.waitForFunction(() => window.__showme.S.checkReasons?.second >= 1, null, { timeout: 6000 });
+  await page.waitForTimeout(1500);
+  const a = await page.evaluate(() => ({ wrong: window.__showme.S.wrong, verdict: window.__showme.S.lastVerdict }));
+  check(checks.some((c) => c.phase === "a" && c.smart), `the quick 'wrong' got no smarter look: ${JSON.stringify(checks)}`);
+  check(!a.wrong, `a 'wrong' the smarter look didn't agree with was said: ${JSON.stringify(a)}`);
+  phase = "b";
+  await page.waitForTimeout(1000);
+  await touch();
+  await page.waitForFunction(() => !!window.__showme.S.wrong, null, { timeout: 8000 });
+  const b = await page.evaluate(() => window.__showme.S.wrong);
+  console.log(`     looks: ${JSON.stringify(checks.map((c) => `${c.phase}:${c.smart ? "sonnet" : "quick"}`))}; said: "${b}"`);
+  check(/USB-C/.test(b), `the agreed 'wrong' wasn't the smarter look's words: ${b}`);
   await context.close();
 });
 
@@ -1705,6 +2056,32 @@ await test("artist: a drawing asked for is drawn by the artist, stroke by stroke
   await c.context.close();
 });
 
+await test("clear: the eraser wipes the drawings, the note and the labels (stopping a drawing that's still coming), keeps the step's arrow, and goes away", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-clear.json&artrate=400`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  // everything's up, and the artist's drawing has started (slowly: 400 ms an element)
+  await page.waitForFunction(() => {
+    const ms = window.__showme.marks.marks;
+    return ms.some((m) => m.kind === "arrow") && ms.some((m) => m.kind === "note" && !m.spec.tag) && ms.filter((m) => m.spec.tag).length === 2 && ms.some((m) => m.art?.n > 0);
+  }, null, { timeout: 12000 });
+  await page.waitForSelector("#btn-clear:not([hidden])", { timeout: 2000 });
+  const before = await page.evaluate(() => ({ marks: window.__showme.marks.marks.map((m) => m.kind + (m.art ? ":art" : m.spec.tag ? ":tag" : "")), busy: window.__showme.S.artBusy }));
+  const art = await page.evaluate(() => window.__showme.marks.marks.find((m) => m.art)?.art.n);
+  await page.click("#btn-clear");
+  await page.waitForTimeout(250);
+  const after = await page.evaluate(() => ({ marks: window.__showme.marks.marks.map((m) => m.kind), hidden: document.getElementById("btn-clear").hidden, left: document.querySelectorAll("#overlay .mark:not(.leaving)").length }));
+  await page.waitForTimeout(1500);
+  const later = await page.evaluate(() => ({ marks: window.__showme.marks.marks.length, busy: window.__showme.S.artBusy, pills: document.querySelectorAll("#labels .pill:not(.leaving)").length }));
+  console.log(`     before: ${before.marks.join(", ")} (drawing at element ${art}); after: ${after.marks.join(", ")}; drawing still coming: ${later.busy}`);
+  check(after.marks.length === 1 && after.marks[0] === "arrow", `the eraser didn't leave just the step's arrow: ${JSON.stringify(after.marks)}`);
+  check(after.hidden, "the eraser's still there with nothing to clear");
+  check(later.marks === 1 && !later.busy, `the drawing kept coming after it was cleared: ${JSON.stringify(later)}`);
+  check(later.pills <= 1, `labels or the note are still on the screen: ${later.pills}`);
+  await context.close();
+});
+
 await test("labels: 'what are all these ports?' names every one at once, written one after another, none on another, each line to its own port, and they stay on them", async () => {
   const { context, page } = await phone();
   const errors = [];
@@ -1792,6 +2169,45 @@ await test("hello: the first time, before you've asked anything, the buddy says 
   await page.waitForTimeout(2200);
   check(await page.evaluate(() => !window.__showme.client?.texts?.some((t) => t.startsWith("[phone] hello"))), "it said hello again");
   await context.close();
+});
+
+await test("captions: never over the middle of the view, the step card or the mic, through the whole demo, on a tall phone and a short one", async () => {
+  for (const [w, h] of [[390, 844], [375, 667]]) {
+    const context = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, permissions: ["camera", "microphone"] });
+    await context.addInitScript(vision, truth);
+    await context.addInitScript(() => localStorage.setItem("showme:intro", "seen"));
+    const page = await context.newPage();
+    await page.goto(`${BASE}/?mock=live&speak=0&demo=1`);
+    await page.click("#btn-start");
+    const bad = [];
+    let n = 0, seen = 0;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 16000) {
+      const st = await page.evaluate(() => {
+        const r = (id) => {
+          const e = document.getElementById(id);
+          if (!e || e.hidden) return null;
+          const b = e.getBoundingClientRect();
+          return b.height ? { top: Math.round(b.top), bottom: Math.round(b.bottom) } : null;
+        };
+        const vis = (e) => e.textContent && !e.classList.contains("faded") && getComputedStyle(e).display !== "none";
+        const capM = document.getElementById("cap-model"), capU = document.getElementById("cap-user");
+        return { card: r("card"), talk: r("talk"), capM: vis(capM) ? r("cap-model") : null, capU: vis(capU) ? r("cap-user") : null, H: innerHeight };
+      });
+      n++;
+      for (const c of [st.capM, st.capU]) {
+        if (!c) continue;
+        seen++;
+        const over = (b) => b && c.bottom > b.top + 2 && c.top < b.bottom - 2;
+        if (over(st.card) || over(st.talk) || (c.bottom > st.H * 0.4 && c.top < st.H * 0.6)) bad.push({ ms: Date.now() - t0, cap: c, card: st.card });
+      }
+      await page.waitForTimeout(200);
+    }
+    console.log(`     ${w}×${h}: ${seen} captions seen in ${n} looks, ${bad.length} in the way`);
+    check(seen > 10, `${w}×${h}: hardly any captions were seen (${seen})`);
+    check(!bad.length, `${w}×${h}: captions in the way: ${JSON.stringify(bad.slice(0, 3))}`);
+    await context.close();
+  }
 });
 
 await test("first launch: three cards (point it, tap to talk, it checks your work), why the browser asks, then the camera", async () => {

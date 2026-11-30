@@ -26,15 +26,29 @@ At the end, a one-line recap: "3 steps, 1 fix". With Gemini Live, the model repo
 `step_check` tool, and the same rules apply.
 
 **When it looks, and what it sees** (Claude live):
+- **It's always watching, even while it talks.** Your hand at the target and away again, or a change there, is
+  noticed the moment it happens, while showme's still saying the step too (you're often quicker than the sentence).
+  The look goes as soon as it can: one at a time, and not while you're talking (then the moment you stop).
 - **The moment your hand leaves the target.** Your hand at the target for a moment (doing the step), then away from
   it: it looks at once, and again a moment later. That's the strongest sign a step's just been done. While your hand
   covers the target it doesn't spend a look on it (for 12 s at most).
-- **When something there changes and settles,** from the tracker's patch round the target; and every 6 s anyway.
-- **A "before" picture.** The target's close-up from when the step began (before you've touched it) goes with every
-  look, so the checker judges the change (an empty port, then a plug in it) instead of guessing from one close-up.
-  The prompt says which picture is which, and to be confident when it's plainly done.
-- **A second opinion.** An unsure "done" is looked at again by a smarter model (Sonnet, unless the checker chosen in
-  Settings is already a bigger one).
+- **When something there changes and settles,** from the tracker's patch round the target; and every 4.5 s anyway.
+- **What it sees:** a close-up round the target, wide enough to see a basket pulled out or a lid off (3.5× the
+  target, 40–85% of the frame), the whole frame at 512 px (where a moved thing went), and a **"before" picture**: the
+  same close-up cropped from the frame the step began with (found through the tracker), so it shows the thing before
+  you touched it even when you're quicker than the step's mark. The checker judges the change (a basket flush with
+  the fryer, then a gap) instead of guessing from one picture. The plan's `done_when` describes a state you can see
+  in a photo ("the basket is out of the fryer, with a gap"), not a motion ("pull the basket"); the check prompt says
+  how pulled-out and pushed-in things look (bigger or smaller, a gap or seam opening or closing).
+- **A second opinion, at once.** A quick "not yet" or "can't see" right after your hand left or something changed, an
+  unsure "done", and any "wrong" are looked at again straight away by a smarter model (Sonnet, unless the checker
+  chosen in Settings is already a bigger one). A "wrong" is said out loud only if the second look agrees: the quick
+  checker sometimes says "wrong: the basket's still in" when it means "not yet".
+- **Done while it's talking:** when a look finds the step done while showme's still saying the step, it stops there
+  and says "nice" and the next step; when it's answering a question of yours, it finishes first.
+- **A moved target isn't "covered".** For a step that moves its target (pull, plug, unplug, slide, turn, flip), the
+  tracker losing the target's patch is the step happening, not a hand over it; with your hands being tracked, only a
+  hand over the target's own spot hides it.
 - **It keeps watching while a step is open:** it rests only after 2 minutes with nothing happening (20 s otherwise),
   and your hands in view count as something happening. You're probably off getting the cable.
 - **Your hand only hides the target** when the target's own spot is under it: a hand beside the port, holding the plug
@@ -281,8 +295,32 @@ The phone fills the gap:
    a ✓. If the target was covered in the frame the model looked at, the step waits for a clear frame and a second
    `step_done`. "Next", "back" and "skip" work by voice or with the buttons.
 
-These are 2D stickers on the video. Small moves are fine; a big turn means a re-point (about a second). AR mode
-(below) pins them in 3D instead.
+6. **Quick moves:** each point's search starts where the last frame's motion says it'll be (an initial guess for the
+   optical flow: the vendored jsfeat's one change), so a pan is followed further than the pyramid (now 4 levels)
+   could find alone. A frame's motion is believed only when most of its points agree with it: in a blurred frame a
+   few can line up with a motion that isn't the camera's.
+7. **Remembering the place (keyframes, [`public/lib/keyframes.js`](../public/lib/keyframes.js)):** while there are
+   marks, the tracker keeps up to 8 views of the scene, taken with the camera still: their ORB features (FAST corners
+   on 0.7× and 0.5× copies, each turned by its intensity centroid, 256-bit descriptors), and where each mark is in
+   each one. ~9 ms to take one, and only when the view's new.
+8. **When tracking breaks** (a whip of the phone, the lens covered, a frame that can't be tracked while moving, or the
+   whole picture changing at once), the marks aren't left stuck to the glass over whatever's there now: they're
+   "unsure", hidden, until their place is seen again. The frame now is matched against the keyframes (descriptors by
+   Hamming distance with a ratio test, then a homography by RANSAC, refitted on its inliers): a match puts every
+   mark from before back exactly where it is now (from where it was in that keyframe), and they fade back in. Tried
+   every other frame just after a break, every third after that. Somewhere new, they stay hidden; come back, and
+   they're there. A step's mark that stays unsure 2.5 s is pointed at afresh.
+9. **Off screen and back:** a mark keeps moving with the scene while it's out of view; when it comes back after a
+   second or more, it's checked against a keyframe once the camera's still, and nudged to where the match says (the
+   chain drifts a little over a long pan).
+10. **Drawings, notes and labels aren't "lost"** when there are few points round them (a drawing on a plain wall):
+   the scene's motion carries them fine, so they don't fade or ask to be pointed at again; only what points at a
+   step's target is.
+
+Measured on a synthetic desk ([`test/e2e.mjs`](../test/e2e.mjs), "tracker:"): through a wobble the marks are within
+3 px; after a quick pan away and back, a whip somewhere never seen and back, or a slow pan away and back, they're
+back within 1–6 frames and within 0–1 px of where they were; somewhere new, none is ever shown. These are 2D
+stickers on the video; AR mode (below) pins them in 3D instead.
 
 ### AR mode: true 3D anchors ([`public/xr.js`](../public/xr.js))
 
@@ -393,6 +431,10 @@ the cute things that look best done by hand:
 - **Tap to ask.** Tap any of the model's marks, notes or drawings: it lights up, and the model says what it is and
   what to do with it. A sketch's shapes are told apart, so a tap on the crown asks about the crown.
 - **A step done** gets a tick by its target (nothing more: no bursts or sparkles).
+- **Clearing up.** Drawings stay stuck where they were drawn, out of view when you look elsewhere and back when you
+  look again. The eraser at the top (there only when there's something to clear) wipes the drawings, notes, labels
+  and your own ink, and stops a drawing that's still coming; what points at the open step's target stays. They're
+  all cleared when the task's done, and the model clears them when you move on to something else.
 
 Try it with no keys: `?mock=live&script=mock/doodle-script.json` (the model doodles; then draw round something, or
 tap the crown).
@@ -415,9 +457,15 @@ draw:
    the usual speed), with the server-side refusal fallback. Its prompt (`ART_SYSTEM` in
    [`src/prompts.js`](../src/prompts.js)) asks for a finished vector illustration: flowing Bézier contours in a dark
    ink with weights for contours, inner lines and detail; flat fills from a small palette with shadow and highlight
-   shapes (light from the top left); closed shapes filled and outlined in one element; written back to front (what's
-   behind first), effects last; no background; 60 to 140 elements, under 5,000 tokens. With no Claude key, Gemini
-   draws (`GEMINI_DRAW_MODEL`); `DRAW_PROVIDER` chooses.
+   shapes (light from the top left); closed shapes filled and outlined in one element; composed so every part reads
+   (a plan with each main part's rough box; the face never covered, wings rising behind the head, every part joined
+   to the body where it really joins); written back to front a part at a time, each part finished, details and all,
+   before the next (no pass of details over everything at the end, which is how a dragon's wing lines once crossed
+   its face), the head and face last; effects last; no background; 60 to 140 elements, under 5,000 tokens. **A
+   bigger artist:** pick Claude Fable 5.2 (the most capable model) for "Drawing what you ask for" in Settings, for
+   finer drawings: slower and twice the price, fast mode too, and if the account can't use Fable (it needs its data
+   kept 30 days), Opus 5.5 draws instead. With no Claude key, Gemini draws (`GEMINI_DRAW_MODEL`); `DRAW_PROVIDER`
+   chooses.
 4. **The SVG is read as it's written.** `SvgStream` finds each tag the moment it's whole and hands on each shape
    (path, circle, ellipse, line, polyline, polygon, rect) as one element: its outline as path data, its transform
    with its groups' composed, and its paint inherited from its groups as SVG does (a gradient as its middle colour;
@@ -655,7 +703,7 @@ a crowd with no overlap, from both engines); and what the models are told about 
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-29 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+34 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
 side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
 frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
 each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
@@ -690,7 +738,18 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   stand-in artist writing the dragon element by element), draws it, counts its cost, and the overlay shows how long
   its first shape took.
 - **Checks (Claude), with a stand-in hand:** your hand at the port, then away: a look within half a second, with the
-  before picture; its unsure "done" gets a second opinion from Sonnet, and the task finishes.
+  before picture; its unsure "done" gets a second opinion from Sonnet, and the task finishes. **While it's still
+  talking** (six seconds of the next step being said), your hand at the port and away is caught mid-sentence, with
+  the before picture from when the step began; the quick checker's "not yet" gets a Sonnet look at once, which sees
+  it's done; it stops talking and says nice. **A quick "wrong"** isn't said until Sonnet agrees: when it says
+  "not yet", nothing's said; when it agrees, its words are.
+- **The tracker, on a synthetic desk** (its own frames, fed to a tracker of its own, five marks measured against the
+  truth every frame): a wobble (within 3 px), a quick pan away and back, a whip with blur somewhere never seen and
+  back, a slow pan away and back. Never shown where it isn't; back within 6 frames, within 2 px.
+- **The eraser:** with a step's arrow, a note, two labels, a sketch and a drawing still coming, it clears all but the
+  arrow, stops the drawing, and goes away.
+- **Captions** through the whole demo on a tall phone and a short one: never over the middle of the view, the card
+  or the mic.
 - **Recorded clips** cut the ink out under your hand, as the screen does.
 - **A check that never gets an answer** (a stalled connection) gives up after 12 s, and the next one goes.
 - **Hands-free:** its own browser, with a fake mic playing a voice-like WAV: a turn each time it plays (with the half
@@ -723,12 +782,13 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **Push to talk** (tap mode), **History, the share card, a recorded clip and settings**, **AR mode** (a mark pinned
   in 3D from a frame seen 1.2 s earlier stays on the button, with a stand-in WebXR device), **the access code**.
 
-Latest full run: 25/25 and 124/124. Ink on the surface turned with the camera to within 0.08° (median), 0.17° (p90)
-over turns of 6.8°. Marks on the moving camera: the port's arrow median 1.6%, p90 2.4%; the Input
-button's circle median 1.6%, p90 2.3% of the screen's width; in AR, median 1.0%. "Live, scripted" passed 12 runs out
-of 12 (arrow p90 2.3–2.4% each time); it used to fail its p90 limit (7%) about one run in five, after a re-point from
-a frame seen 1.4 s earlier, until the tracker refitted each frame's motion on all its inliers and dropped the points
-that drift from it.
+Latest full run: 34/34 and 164/164. Ink on the surface turned with the camera to within 0.10° (median), 0.19° (p90)
+over turns of 6.9°. Marks on the moving camera: the port's arrow median 1.8%, p90 3.0%; the Input button's circle
+median 1.6%, p90 2.2% of the screen's width; in AR, median 1.0%. The tracker's synthetic desk: 2.7 px through the
+wobble, and back exactly where they were (0.0–0.3 px) after each quick pan, whip and slow pan away. While it was
+still talking, your hand leaving the port was looked at at once and Sonnet's second look 0.2 s after.
+"Live, scripted" used to fail its p90 limit about one run in five, after a re-point from a frame seen 1.4 s earlier,
+until the tracker refitted each frame's motion on all its inliers and dropped the points that drift from it.
 
 **The evals (with real keys; every call is paid):**
 

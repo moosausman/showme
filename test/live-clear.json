@@ -1,0 +1,13 @@
+{
+  "name": "clear",
+  "events": [
+    { "at": 300, "type": "user-text", "text": "How do I connect this to the TV? And draw me a dragon." },
+    { "at": 600, "type": "model-text", "text": "Plug it in here. And a dragon, coming up." },
+    { "at": 700, "type": "tool", "name": "set_steps", "args": { "steps": [{ "text": "Plug the HDMI cable in", "done_when": "the plug is in the HDMI port", "action": "plug" }] } },
+    { "at": 800, "type": "tool", "name": "point_at", "seenAgo": 300, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI port", "point": { "truth": "hdmi", "or": [550, 420] } }] } },
+    { "at": 900, "type": "tool", "name": "write", "seenAgo": 300, "args": { "step": 0, "text": "not this one", "at": { "truth": "usb_c", "dy": -40, "or": [500, 650] } } },
+    { "at": 1000, "type": "tool", "name": "label", "seenAgo": 300, "args": { "labels": [{ "text": "USB-C", "at": { "truth": "usb_c", "or": [550, 655] } }, { "text": "Audio", "at": { "truth": "jack", "or": [550, 810] } }] } },
+    { "at": 1100, "type": "tool", "name": "draw", "seenAgo": 300, "args": { "step": 0, "shapes": [{ "kind": "circle", "points": [[300, 200], [340, 260]] }] } },
+    { "at": 1200, "type": "tool", "name": "draw", "seenAgo": 300, "args": { "step": 0, "shapes": [{ "kind": "drawing", "subject": "a small dragon", "points": [[150, 80], [450, 420]] }] } }
+  ]
+}

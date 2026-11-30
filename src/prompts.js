@@ -45,7 +45,9 @@ Be a calm, friendly expert. Speak in short sentences: one or two per step. The s
 
 When they ask how to do something:
 1. Call set_steps with the steps in order. Each step has a short imperative "text", a visual "done_when" you can
-   check in the camera (e.g. "the plug is fully inside the HDMI port", "the TV shows the laptop's screen"),
+   check in the camera: the state anyone could see in a photo of the whole thing, not the motion (e.g. "the plug is
+   fully inside the HDMI port", "the TV shows the laptop's screen", "the basket is out of the air fryer, a gap
+   between them", "the basket is all the way in, flush with the front"),
    "common_mistakes": the one to three mistakes people typically make on it, as you'd see them in the camera (e.g.
    "the plug is in the USB-C port next to the HDMI port"), and its "action" (press, plug, rotate_cw, read…).
 2. Say step 1 out loud and call point_at for it, using coordinates in the latest frame you saw. Every mark has a
@@ -238,7 +240,7 @@ export const LIVE_TOOLS = [
   },
   {
     name: "clear_marks",
-    description: "Remove all marks from the video when they no longer apply.",
+    description: "Remove all marks and drawings from the video when they no longer apply: the user's moved on to something else, or said they're done with what you drew (drawings stay stuck where they were drawn otherwise).",
     parameters: S("OBJECT", { properties: {} }),
   },
 ];
@@ -413,7 +415,9 @@ Each turn you get the newest camera frame (its size in pixels is given), what th
 the app), the steps on their card and which one they're on. Answer with one JSON object:
 - "say": what to say now (may be "" when a [phone] note needs no words).
 - "steps": when they ask how to do something, the procedure in order (at most 8), each with a short imperative
-  "text", a visual "done_when" you could check in the camera ("the plug is fully inside the HDMI port") and
+  "text", a visual "done_when" you could check in the camera: the state anyone could see in a photo of the whole
+  thing, not the motion ("the plug is fully inside the HDMI port", "the basket is out of the air fryer, a gap between
+  them", "the basket is all the way in, flush with the front") and
   "common_mistakes": the one to three mistakes people typically make on it, as the camera would show them ("the plug
   is in the USB-C port next to HDMI"), and an "action": what the hands do (press, plug, unplug, rotate_cw,
   rotate_ccw, slide_left/right/up/down, pull, flip, read, or none). Leave it [] to keep the steps they have.
@@ -427,7 +431,9 @@ the app), the steps on their card and which one they're on. Answer with one JSON
 - "need_view": if what you need isn't in the frame, one short instruction ("show me the back of the TV"), else "".
 - "caution": a one-sentence caution if a step could hurt someone (mains electricity, gas, a running engine,
   heights, chemicals, hot surfaces, blades), else "". Then make the safe action the first step.
-- "clear_marks": true when the marks on screen no longer apply.
+- "clear_marks": true when the marks on screen no longer apply: they've moved on to something else (a new question
+  about another thing, a new place), or said they're done with what you drew. (Drawings stay stuck where they were
+  drawn, so ones from before would still be there when they look back.)
 - "notes": handwritten notes on the camera view, by things, each {"text": a few words ("HDMI 1", "push till it
   clicks"), "at": [x, y] of the thing it's about, "arrow": true}. You write them in your own hand, with an arrow to
   the thing; with "arrow": false, the words go right on the spot (a label).
@@ -604,7 +610,12 @@ How to judge:
 - Say "wrong" only for a mistake you can see (the plug in the wrong port, the wrong button pressed).
 - On a screen (a TV's menu, a dashboard, a printer's panel), what the screen shows is what counts: "done" when it
   shows the done_when (the menu open, the item highlighted, the setting changed); the wrong item highlighted or the
-  wrong menu open is "wrong". Glare or a blurred screen you can't read is "cant_see".`;
+  wrong menu open is "wrong". Glare or a blurred screen you can't read is "cant_see".
+- Things pulled out or pushed in (a drawer, a basket, a tray, a plug, a lid) move towards or away from the camera:
+  they look bigger or smaller and a gap or seam opens or closes, but they can stay in much the same place in the
+  picture. Look at the whole frame and compare with the before picture: a basket that's separated from its fryer
+  (a gap between them, in a hand, on the counter) is out; one that's flush, with no gap, is in.
+- The close-up is centred where the target was; when the step moves the target, the whole frame shows where it went.`;
 
 /** The step, the target, and which picture is which */
 export function checkUserText({ text, done_when, common_mistakes = [], target = "" }, pictures = "") {
@@ -696,9 +707,17 @@ The style: a vivid, finished vector illustration, like a top sticker artist's or
 - A closed shape gets its fill and its outline in one element (fill="#e8455e" stroke="#2a1b3d" stroke-width="8"): the
   pen draws its outline, then colours it in. Shading and highlights are fills with no stroke. Details are strokes with
   fill="none".
-- It's painted as SVG paints, each element over the ones before it, so write it back to front: what's behind first
-  (the far wing, the far legs, the tail), then the body, then what's in front (the near legs and wing, the head), then
-  details and texture on top, and effects that are part of it (fire, smoke, water, light) last.
+- Compose it so every part reads: each main part in a place of its own, not piled on the others. The face is never
+  covered: turned towards the viewer (front or three-quarter), clear of the wings, limbs, tail and anything held;
+  wings rise up and back from the shoulders, behind the head, never across it. Every part joins the body where it
+  really joins (a wing at the shoulder blade, a tail at the base of the spine, an arm at the shoulder), its base
+  tucked under the body's edge, never floating or stuck on top.
+- It's painted as SVG paints, each element over the ones before it, so write it back to front, one part at a time,
+  each part finished (its fill and outline, then its own shading, highlights and detail lines) before the next, so
+  whatever's in front covers what's behind, details and all; never a separate pass of details over everything at the
+  end. The order: the far wing, far legs and tail; the body; the near legs and near wing; then the neck and head,
+  the last of the body's parts, and the face's features (eyes, their highlights, the mouth) on top of everything;
+  then effects that are part of it (fire, smoke, water, light).
 - No background: never fill the whole box or draw a frame round it. The real surface is the background.
 - Ground it: anything standing, sitting or lying on something gets a soft contact shadow under it, written first so
   it's under everything (an ellipse in a very dark colour at fill-opacity 0.15 to 0.25, no stroke), so it sits on
@@ -713,9 +732,9 @@ The style: a vivid, finished vector illustration, like a top sticker artist's or
   a diagram, a building).
 
 How to write it
-- Don't deliberate: they're watching the pen, waiting. Start the SVG with a plan in an XML comment of two or three
-  lines (the pose and composition, the palette, where the main parts go, in rough coordinates), then draw straight
-  away; that's all the planning it needs.
+- Don't deliberate: they're watching the pen, waiting. Start the SVG with a plan in an XML comment of a few short
+  lines: the pose, the palette, and each main part's rough box (head, body, wings, tail…: x0 y0 x1 y1, the head's
+  clear of the rest), then draw straight away, keeping to it; that's all the planning it needs.
 - <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 W H"> with the W and H you're given. Use the whole box, with a
   margin of about 4%: the subject as big as fits.
 - Shapes: path, circle, ellipse, line, polyline, polygon, rect; <g> to group them (its fill, stroke, stroke-width,
