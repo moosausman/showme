@@ -311,6 +311,12 @@ test("/api/turn and /api/check go to Claude with a cleaned request", async () =>
   assert.deepEqual(await c.json(), { status: "wrong", what_is_off: "That's USB-C.", confidence: 0.9 });
   assert.deepEqual(got.step, { text: "s1", done_when: "d1", common_mistakes: ["m1"], target: "HDMI port" });
   assert.equal(got.thumb, undefined);
+  assert.equal(got.before, undefined);
+  // the close-up from when the step began goes along; something that isn't a picture doesn't
+  await w.fetch(req("/api/check", { body: { image: IMG, width: 320, height: 640, step: { text: "s1", done_when: "d1" }, thumb: IMG, before: IMG } }), ENV);
+  assert.equal(got.before, IMG);
+  await w.fetch(req("/api/check", { body: { image: IMG, width: 320, height: 640, step: { text: "s1", done_when: "d1" }, before: "<script>" } }), ENV);
+  assert.equal(got.before, undefined);
   assert.equal((await w.fetch(req("/api/check", { body: { image: IMG, width: 320, height: 640, step: { text: "s1" } } }), ENV)).status, 400);
   assert.equal((await w.fetch(req("/api/turn", { body: { image: IMG, width: 0, height: 1 } }), ENV)).status, 400);
   assert.equal((await makeWorker().fetch(req("/api/turn", { body: { image: IMG, width: 1, height: 1 } }), { ...ENV, ANTHROPIC_API_KEY: "" })).status, 503);
@@ -388,6 +394,13 @@ test("claudeCheck: the step, its mistakes and target go in the prompt; the verdi
   const c2 = fakeClaude({ status: "done", what_is_off: "", confidence: 0.9 });
   await claudeCheck({}, { image: "CROP", thumb: "THUMB", width: 10, height: 10, step: { text: "a", done_when: "b" } }, c2);
   assert.deepEqual(c2.calls[0].messages[0].content.slice(0, 2).map((x) => x.source.data), ["THUMB", "CROP"]);
+  // with the target as it was when the step began: the whole frame, then before, then now; and which is which, in words
+  const c5 = fakeClaude({ status: "done", what_is_off: "", confidence: 0.95 });
+  await claudeCheck({}, { image: "CROP", thumb: "THUMB", before: "BEFORE", width: 10, height: 10, step: { text: "a", done_when: "b" } }, c5);
+  const parts = c5.calls[0].messages[0].content;
+  assert.deepEqual(parts.slice(0, 3).map((x) => x.source.data), ["THUMB", "BEFORE", "CROP"]);
+  assert.match(parts[3].text, /pictures, in order: the whole frame now; the target when this step began \(before\); the target now, close up/);
+  assert.match(c5.calls[0].system[0].text, /"before"/);
   // Sonnet 5.5 turns thinking off its own way; Opus can't, so it's left out
   const c3 = fakeClaude({ status: "done", what_is_off: "", confidence: 0.9 });
   await claudeCheck({}, { image: IMG, width: 10, height: 10, step: { text: "a", done_when: "b" }, model: "claude-sonnet-5-5" }, c3);

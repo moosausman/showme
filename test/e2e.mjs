@@ -899,6 +899,69 @@ await test("hands: the ink goes under your fingers; your fingertip on the target
   await context.close();
 });
 
+await test("checks (Claude): your hand leaving the target is looked at at once, with the before picture; an unsure done gets a second opinion", async () => {
+  const { context, page } = await phone();
+  await context.addInitScript(fakeHands);
+  const checks = [];
+  let handLeftAt = 0;
+  // (which frame of the video a picture is, from its barcode)
+  const look = (b64) => page.evaluate(async (b) => {
+    const img = new Image();
+    img.src = `data:image/jpeg;base64,${b}`;
+    await img.decode();
+    return { f: window.__decodeFrame(img, img.width, img.height) };
+  }, b64);
+  await page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: false, providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [], jobs: { plan: { model: "claude-sonnet-5-5", effort: "low" } } } }));
+  await page.route("**/api/ping", (r) => r.fulfill({ json: { ok: true } }));
+  let turns = 0;
+  await page.route("**/api/turn", async (r) => {
+    const body = JSON.parse(r.request().postData());
+    turns++;
+    let reply = { say: "", actions: [] };
+    if (turns === 1) {
+      const { f } = await look(body.image);
+      const t = truth.truth[f];
+      const g = (n) => Math.round(n * 1000);
+      reply = { say: "Plug the HDMI cable in here.", actions: [
+        { name: "set_steps", args: { steps: [{ text: "Plug the HDMI cable in", done_when: "the plug is in the port" }] } },
+        { name: "point_at", args: { step: 1, marks: [{ kind: "arrow", label: "HDMI port", point: [g(t.hdmi[1]), g(t.hdmi[0])] }] } }] };
+    }
+    r.fulfill({ body: ndjsonTurn(reply, { audio: false, model: body.model }), headers: { "content-type": "application/x-ndjson" } });
+  });
+  await page.route("**/api/check", (r) => {
+    const body = JSON.parse(r.request().postData());
+    const at = Date.now();
+    const afterHand = handLeftAt && at - handLeftAt < 2500 && !checks.some((c) => c.afterHand);
+    checks.push({ at, afterHand, before: body.before?.length || 0, model: body.model || "" });
+    // (unsure the first time after your hand left; sure when the smarter model looks again)
+    const v = /sonnet/.test(body.model || "") ? { status: "done", what_is_off: "", confidence: 0.95 } : afterHand ? { status: "done", what_is_off: "", confidence: 0.6 } : { status: "not_yet", what_is_off: "", confidence: 0.9 };
+    r.fulfill({ json: { ...v, model: body.model || "claude-haiku-5-5", usage: { input_tokens: 900, output_tokens: 20 } } });
+  });
+  await page.goto(`${BASE}/?code=test&checkms=60000&debug=1&hands=fake&speak=0`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => window.__showme.client.sendText("How do I connect this to the TV?"));
+  await page.waitForFunction(() => window.__showme.marks.marks.some((m) => m.kind === "arrow" && m.drawn), null, { timeout: 10000 });
+  // the target as it was when the step began, kept to compare with
+  await page.waitForFunction(() => !!window.__showme.S.watch?.before, null, { timeout: 6000 });
+  // your fingertip on the port for a moment, then away
+  await page.evaluate(() => (window.__fakeHands = "touch"));
+  await page.waitForTimeout(1300);
+  handLeftAt = Date.now();
+  await page.evaluate(() => (window.__fakeHands = null));
+  await page.waitForFunction(() => document.getElementById("step-count").textContent === "All done", null, { timeout: 9000 });
+  const state = await page.evaluate(() => ({ reasons: window.__showme.S.checkReasons, overlay: document.getElementById("debug").textContent }));
+  const first = checks.find((c) => c.afterHand);
+  console.log(`     checks: ${JSON.stringify(checks.map((c) => ({ ms: c.at - (handLeftAt || c.at), before: c.before > 0, model: c.model })))}`);
+  check(first && first.at - handLeftAt < 1600, `no look straight after the hand left: ${JSON.stringify(checks)}`);
+  check(first.before > 0, "the look didn't take the before picture along");
+  check((state.reasons?.["hand-left"] || 0) >= 1, `no hand-left check: ${JSON.stringify(state.reasons)}`);
+  check(checks.some((c) => /sonnet/.test(c.model)), `the unsure done got no second opinion: ${JSON.stringify(checks)}`);
+  check(/check \(/.test(state.overlay) && /→ /.test(state.overlay), "the debug overlay doesn't show the checks");
+  await context.close();
+});
+
 await test("outlines: a loop goes round the thing's own shape (the segmenter's outline), and not when it isn't believable", async () => {
   const { context, page } = await phone();
   // a stand-in segmenter: a lopsided diamond round the point it's asked about (no oval looks like that)

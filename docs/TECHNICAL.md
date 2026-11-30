@@ -25,6 +25,23 @@ each check of the camera ([`/api/check`](../src/worker.js)) says one of four thi
 At the end, a one-line recap: "3 steps, 1 fix". With Gemini Live, the model reports what it sees through a
 `step_check` tool, and the same rules apply.
 
+**When it looks, and what it sees** (Claude live):
+- **The moment your hand leaves the target.** Your hand at the target for a moment (doing the step), then away from
+  it: it looks at once, and again a moment later. That's the strongest sign a step's just been done. While your hand
+  covers the target it doesn't spend a look on it (for 12 s at most).
+- **When something there changes and settles,** from the tracker's patch round the target; and every 6 s anyway.
+- **A "before" picture.** The target's close-up from when the step began (before you've touched it) goes with every
+  look, so the checker judges the change (an empty port, then a plug in it) instead of guessing from one close-up.
+  The prompt says which picture is which, and to be confident when it's plainly done.
+- **A second opinion.** An unsure "done" is looked at again by a smarter model (Sonnet, unless the checker chosen in
+  Settings is already a bigger one).
+- **It keeps watching while a step is open:** it rests only after 2 minutes with nothing happening (20 s otherwise),
+  and your hands in view count as something happening. You're probably off getting the cable.
+- **Your hand only hides the target** when the target's own spot is under it: a hand beside the port, holding the plug
+  that's in it, doesn't stop a "done".
+- **`?debug=1`** shows each check: why it ran, the model, whether it had the before picture, the verdict and its
+  confidence, what was decided (and why), any check that failed, and when it's resting.
+
 - **Try each case without keys:** `?mock=live&scenario=done`, `wrong`, `not_yet` or `cant_see`.
 - **The check eval** ([`test/eval-checks.mjs`](../test/eval-checks.mjs)) measures verdict accuracy, false "done" and
   time to verdict on real photos and clips. It gates the speed work: at least 90% correct and zero false "done".

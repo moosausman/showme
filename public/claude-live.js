@@ -73,6 +73,13 @@ export class ClaudeLive extends EventTarget {
     return true;
   }
 
+  /** Which model checks: the one chosen for checks (Settings), or, for a second opinion, a smarter one */
+  checkModel(second = false) {
+    const chosen = this.choice("check");
+    if (!second) return chosen;
+    return { model: chosen.model && !/haiku/.test(chosen.model) ? chosen.model : "claude-sonnet-5-5" };
+  }
+
   /** A [phone] note from the app, or something typed */
   sendText(text) {
     if (!text) return false;
@@ -328,7 +335,11 @@ export class ClaudeLive extends EventTarget {
   /** Check the open step: in `shot` (a close-up round the target and a thumbnail of the frame, taken by the app when
    *  something changed there and then settled), or else the newest frame. The verdict goes to the app as a "check"
    *  event; it decides what to do (lib/verdict.js). */
-  async checkStep(shot = null, reason = "") {
+  /** Check the open step in `shot` ({b64, thumb, before, w, h, ref, id, capturedAt}: a close-up round the target, a
+   *  small picture of the whole frame, and the close-up from when the step began), or the newest frame. `second`: a
+   *  second opinion on an unsure "done", from a smarter model than the quick checker (Sonnet, unless the checker
+   *  chosen in Settings is already a bigger one) */
+  async checkStep(shot = null, reason = "", second = false) {
     if (!this.ready || this.checking) return false;
     const st = this.state();
     if (!st.steps.length || st.done) return false;
@@ -343,18 +354,22 @@ export class ClaudeLive extends EventTarget {
       const res = await this.api("/api/check", {
         method: "POST",
         body: JSON.stringify({
-          image: f.b64, width: f.w, height: f.h, ...(shot?.thumb ? { thumb: shot.thumb } : {}),
+          image: f.b64, width: f.w, height: f.h, ...(shot?.thumb ? { thumb: shot.thumb } : {}), ...(shot?.before ? { before: shot.before } : {}),
           step: { text: step.text, done_when: step.done_when, common_mistakes: step.common_mistakes || [] },
-          target: st.target || "", ...this.choice("check"),
+          target: st.target || "", ...this.checkModel(second),
         }),
       });
       const now = this.state();
-      this.checkTimeline = { kind: "check", reason, capture: shot?.capturedAt, sent: t0, verdict: performance.now(), status: res.status, model: res.model, cropped: !!shot?.thumb };
+      this.checkTimeline = { kind: "check", reason, capture: shot?.capturedAt, sent: t0, verdict: performance.now(), status: res.status, confidence: res.confidence, model: res.model, cropped: !!shot?.thumb, before: !!shot?.before };
       this.emit("timing", this.checkTimeline);
       // (only if it's still the same step)
       if (now.current === st.current && !now.done) this.emit("check", { ...res, step: st.current + 1, frame: f.id, ref: shot?.ref, ms: performance.now() - t0 });
       return true;
     } catch (err) {
+      // (shown in ?debug=1: a check that fails is otherwise silent)
+      this.checkError = { at: performance.now(), status: err.status || 0, message: String(err?.message || err).slice(0, 120) };
+      this.checkErrors = (this.checkErrors || 0) + 1;
+      console.warn("step check failed:", this.checkError);
       if (err.status === 401) this.close();
       return false;
     } finally {

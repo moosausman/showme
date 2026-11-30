@@ -147,9 +147,10 @@ flowchart LR
    though the phone has moved in the second it took. From then on, the marks follow the thing.
 4. **The pen draws them by hand,** through the surface's turn and tilt, and under your fingers. A small target gets a
    close-up second look, so the arrow lands on the port and not next to it.
-5. **It watches you do the step.** When something changes at the target and then settles, a close-up goes to a fast
-   checking model. The answer is done, wrong, not yet, or can't see. It never says done while your hand covers the
-   target, and it waits for real confidence before moving on.
+5. **It watches you do the step.** The moment your hand leaves the target (or something there changes and settles),
+   a close-up goes to a fast checking model, with a "before" picture of the target from when the step began, so it
+   judges the change. The answer is done, wrong, not yet, or can't see. An unsure "done" gets a second opinion from a
+   smarter model, and it never says done while your hand covers the target.
 
 The full story, with every file and every number, is in **[docs/TECHNICAL.md](docs/TECHNICAL.md)**.
 
