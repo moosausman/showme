@@ -54,7 +54,7 @@ export const EFFORTS = [
 ];
 const MODEL_RE = /^claude-[a-z0-9][a-z0-9.-]{2,60}$/;
 
-const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", talk: "hold", planModel: "", checkModel: "", pointModel: "", snapshotModel: "", planEffort: "", deep: false, sounds: true, captions: true, sensitivity: "normal", debug: false };
+const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", talk: "hold", planModel: "", checkModel: "", pointModel: "", snapshotModel: "", planEffort: "", deep: false, sounds: true, captions: true, sensitivity: "normal", debug: false, vision: true };
 
 /** The jobs Claude does, and what each is set to (blank: the job's default, set on the server) */
 export const JOBS = [
@@ -87,6 +87,7 @@ export function loadSettings() {
       ...(typeof s.captions === "boolean" ? { captions: s.captions } : {}),
       ...(["careful", "normal", "quick"].includes(s.sensitivity) ? { sensitivity: s.sensitivity } : {}),
       ...(typeof s.debug === "boolean" ? { debug: s.debug } : {}),
+      ...(typeof s.vision === "boolean" ? { vision: s.vision } : {}),
     };
   } catch {
     return { ...DEFAULTS };

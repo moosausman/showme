@@ -102,7 +102,7 @@ export class Outliner {
     }
     this.stats.ms = Math.round(performance.now() - t0);
     if (res.points) this.stats.kept++;
-    else this.stats.rejected.push(res.reject);
+    else this.stats.rejected = [...this.stats.rejected.slice(-9), res.reject];
     return res;
   }
 }
