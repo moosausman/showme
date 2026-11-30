@@ -306,8 +306,10 @@ async function check(request, env, deps, meter = { calls: [] }) {
   if (!step?.done_when) return fail(400, "no_step");
   try {
     const target = typeof body.target === "string" ? body.target.slice(0, 40) : "";
-    const thumb = typeof body.thumb === "string" && /^[A-Za-z0-9+/=]+$/.test(body.thumb.slice(0, 2000)) && body.thumb.length < 400 * 1024 ? body.thumb : undefined;
-    const out = await (deps.claudeCheck || claudeCheck)(env, { ...f, thumb, step: { ...step, target }, model: claudeChoice(body).model }, deps.claude);
+    // (a small picture of the whole frame, and a close-up of the target from when the step began, as well as the close-up now)
+    const extra = (v) => (typeof v === "string" && /^[A-Za-z0-9+/=]+$/.test(v.slice(0, 2000)) && v.length < 400 * 1024 ? v : undefined);
+    const thumb = extra(body.thumb), before = extra(body.before);
+    const out = await (deps.claudeCheck || claudeCheck)(env, { ...f, thumb, before, step: { ...step, target }, model: claudeChoice(body).model }, deps.claude);
     if (out.usage) meter.calls.push({ provider: "claude", model: out.model, usage: out.usage });
     return json(out);
   } catch (err) {

@@ -340,12 +340,14 @@ function toBase64(bytes) {
 export async function claudeCheck(env, req, clientImpl = null) {
   const { model } = modelFor("check", env, { model: req.model });
   const thinking = thinkingOff(model);
-  const images = req.thumb ? [req.thumb, req.image] : [req.image];
+  // (the whole frame now, the target when the step began, the target now: each that's there, in that order)
+  const parts = [[req.thumb, "the whole frame now"], [req.before, "the target when this step began (before)"], [req.image, req.thumb || req.before ? "the target now, close up" : "the frame now"]].filter(([b]) => b);
+  const images = parts.map(([b]) => b);
   const { raw, usage } = await claudeJson(env, clientImpl, {
     model,
     system: CHECK_SYSTEM,
     images,
-    text: checkUserText(req.step),
+    text: checkUserText(req.step, parts.length > 1 ? parts.map(([, what]) => what).join("; ") : ""),
     schema: CLAUDE_CHECK_SCHEMA,
     effort: "low",
     thinking,

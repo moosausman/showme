@@ -531,18 +531,27 @@ The JSON's shape, exactly:
             {"kind": "drawing", "points": [[x0, y0], [x1, y1]], "path": "M20 80 L50 20 L80 80 Z", "color": "pink"}]}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
-export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera. You get a small picture of the whole frame and
-a close-up around the target (or just the frame). Answer with JSON:
-- "status": "done" only if the done_when is clearly and fully visible; "wrong" if they've made a mistake (a listed one
-  or any other you can see); "not_yet" if it isn't done and nothing's wrong; "cant_see" if the part that matters is
-  hidden (a hand over it, out of view, too blurry or dark).
+export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera, while they do it. The pictures (their order is
+given with the step): a small picture of the whole frame now; sometimes a close-up of the target as it was when the
+step began ("before"); and a close-up of the target now, centred on it. Answer with JSON:
+- "status": "done" if the done_when is visible now; "wrong" if they've made a mistake (a listed one or any other you
+  can see); "not_yet" if it isn't done yet and nothing's wrong; "cant_see" only if the part that matters is truly
+  hidden now (a hand over it, out of view, too blurry or dark).
 - "what_is_off": for "wrong", exactly what's off and what's right, in one short sentence you'd say to them ("that's
   the USB-C port; HDMI is the wider one to the left"); for "cant_see", what to show you; otherwise "".
 - "confidence": 0 to 1.
-Be strict: a plug near the port, half in or at an angle is "not_yet", not "done".`;
+How to judge:
+- Judge the picture of now. The "before" close-up shows what changed: the target going from not done to done (a plug
+  now in the port, a switch now flipped, a light now on) is strong evidence. If the before already looks done, just
+  judge now.
+- When it's done, say "done" and be confident (0.9 or more): you don't need to see inside the port or every detail,
+  just what a person standing there would accept as done.
+- Not done yet: a plug near the port, half in or at an angle; a hand still on its way. That's "not_yet", not "wrong".
+- Say "wrong" only for a mistake you can see (the plug in the wrong port, the wrong button pressed).`;
 
-export function checkUserText({ text, done_when, common_mistakes = [], target = "" }) {
-  return `Step: "${text}"${target ? ` (target: ${target})` : ""}. Done when: ${done_when}.${common_mistakes.length ? ` Common mistakes: ${common_mistakes.join("; ")}.` : ""}`;
+/** The step, the target, and which picture is which */
+export function checkUserText({ text, done_when, common_mistakes = [], target = "" }, pictures = "") {
+  return `Step: "${text}"${target ? ` (target: ${target})` : ""}. Done when: ${done_when}.${common_mistakes.length ? ` Common mistakes: ${common_mistakes.join("; ")}.` : ""}${pictures ? `\nThe pictures, in order: ${pictures}.` : ""}`;
 }
 
 // ------------------------------------------------------------------ pointing: one thing, precisely

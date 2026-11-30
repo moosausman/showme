@@ -40,13 +40,15 @@ const DEBUG = !DEMO && (params.has("debug") || loadSettings().debug);
 const LAG_MS = Number(params.get("lag")) || 600; // a frame is only "seen" this long after it's sent (a real model takes longer than this to answer about one)
 const FRAME_MS = 1000; // one frame a second to the model (its limit)
 const IDLE_PAUSE_MS = 20000; // nothing happening this long: stop sending frames and checking
+const TASK_PAUSE_MS = 120000; // (the same while a step is open: you're probably off doing it, so it keeps watching)
 const NO_TASK_PAUSE_MS = 6000; // no task (and nobody talking) this long: the same
 const TRACK_MIN_MS = 32; // the tracker at 30 frames a second at most
 const CODE_KEY = "showme:code";
 const LOST_CONF = 0.42;
 // when to check the open step (Claude): something changed round the target, then it's held still this long; again
 // soon after an unsure "done"; and now and then anyway (in case the tracker missed it)
-const CHECK = { change: 14, moving: 12, still: 5, settleMs: 600, confirmMs: 1200, backupMs: Number(params.get("checkms")) || 6000, backupNoMarkMs: 3000, gapMs: 900 };
+const CHECK = { change: 14, moving: 12, still: 5, settleMs: 600, confirmMs: 1200, backupMs: Number(params.get("checkms")) || 6000, backupNoMarkMs: 3000, gapMs: 900,
+  handHereMs: 350, handAwayMs: 300, coveredMaxMs: 12000 }; // (your hand at the target this long, then away this long: look now; while it covers the target, no look, for a while at most)
 
 const app = $("app");
 const video = $("video");
@@ -538,8 +540,8 @@ function handOverTarget(m, time, ref) {
   if (!hands.ready || time == null) return false;
   let [u, v] = [m.u, m.v];
   if (ref && m.anchor) [u, v] = tracker.back(ref, m.u, m.v) || [u, v];
-  const pad = Math.max(0.012, Math.min(0.05, Math.max(m.spec.w || 0, m.spec.h || 0) * 0.35));
-  return hands.coveredAt(time, u, v, pad) === true;
+  // (the target's own spot under your hand: a hand beside it, holding the plug that's in it, doesn't hide it)
+  return hands.coveredAt(time, u, v, 0.004) === true;
 }
 
 /** The same, for a frame by the tracker's ref (a check's close-up) */
@@ -724,7 +726,7 @@ async function notThere() {
 function framesPaused() {
   const task = S.steps.length && !S.done;
   const idle = performance.now() - Math.max(S.lastVoiceAt, S.lastActivity || 0, S.awaitingReply ? performance.now() : 0);
-  return idle > IDLE_PAUSE_MS || (!task && !marks.marks.length && idle > NO_TASK_PAUSE_MS);
+  return idle > (task ? TASK_PAUSE_MS : IDLE_PAUSE_MS) || (!task && !marks.marks.length && idle > NO_TASK_PAUSE_MS);
 }
 
 /** Something's happening at the target (a hand there, or what's there changed), for framesPaused */
@@ -1173,12 +1175,34 @@ function onFrame() {
 function maybeCheck(vw, vh, now) {
   if (!S.steps.length || S.done || client.checking || client.busy || talk.active || framesPaused()) return;
   const w = (S.watch ||= { since: now, changed: false, stillSince: 0, last: now, confirmAt: 0 });
-  if (w.step !== S.current) Object.assign(w, { step: S.current, since: now, changed: false, stillSince: 0, last: now, confirmAt: 0 });
-  if (now - w.last < CHECK.gapMs) return;
+  if (w.step !== S.current) Object.assign(w, { step: S.current, since: now, changed: false, stillSince: 0, last: now, confirmAt: 0, before: null, beforeTaking: false, handNear: 0, handAway: 0 });
   const m = currentMark();
+  // your hand at the target (doing the step), then away from it: the moment to look
+  const near = !!m && handNearTarget(m);
+  let handLeft = false;
+  if (near) {
+    w.handNear ||= now;
+    w.handAway = 0;
+  } else if (w.handNear) {
+    w.handAway ||= now;
+    if (now - w.handAway >= CHECK.handAwayMs) {
+      handLeft = w.handAway - w.handNear >= CHECK.handHereMs;
+      w.handNear = 0;
+      w.handAway = 0;
+    }
+  }
+  // the target as it was when the step began, before you've touched it: later looks compare with it
+  if (!w.before && !w.beforeTaking && m?.drawn && m.state === "ok" && !near && m.anchor && tracker.get(m.anchor)?.visible) {
+    w.beforeTaking = true;
+    const step = S.current;
+    targetShot(m, vw, vh).image.then((b64) => {
+      if (S.watch === w && w.step === step) w.before = b64;
+    });
+  }
+  if (now - w.last < CHECK.gapMs) return;
   const act = m?.anchor ? tracker.activity(m.anchor) : null;
-  let reason = "";
-  if (act) {
+  let reason = handLeft ? "hand-left" : "";
+  if (!reason && act) {
     if (act.change > CHECK.change || act.motion > CHECK.moving || act.suspect) w.changed = true;
     if (act.motion > CHECK.still) w.stillSince = 0;
     else w.stillSince ||= now;
@@ -1187,17 +1211,35 @@ function maybeCheck(vw, vh, now) {
   if (!reason && w.confirmAt && now >= w.confirmAt) reason = "confirm";
   if (!reason && now - w.last >= (act ? CHECK.backupMs : CHECK.backupNoMarkMs)) reason = "timer";
   if (!reason) return;
+  // (your hand still over the target: a look couldn't see it, so wait for it to move; for a while at most)
+  if (near && reason !== "confirm" && now - w.handNear < CHECK.coveredMaxMs) return;
   w.last = now;
   w.changed = false;
   w.confirmAt = 0;
+  // (straight after your hand left, and again a moment later to be sure)
+  if (reason === "hand-left") w.confirmAt = now + CHECK.confirmMs * 1.5;
   const shot = targetShot(m, vw, vh);
   const ref = tracker.ref();
   const c = client;
   const capturedAt = performance.now();
+  const before = w.before;
+  // (an unsure "done" being looked at again: a second opinion from a smarter model)
+  const second = reason === "confirm" && S.judge?.streak?.status === "done";
+  S.checks = (S.checks || 0) + 1;
+  S.checkReasons = { ...(S.checkReasons || {}), [reason]: ((S.checkReasons || {})[reason] || 0) + 1 };
   Promise.all([shot.image, shot.thumb]).then(([image, thumb]) => {
     if (c !== client) return;
-    c.checkStep({ b64: image, thumb, w: shot.w, h: shot.h, ref, id: `c${capturedAt.toFixed(0)}`, capturedAt }, reason).then((ok) => ok && m?.anchor && tracker.markRef(m.anchor));
+    c.checkStep({ b64: image, thumb, before, w: shot.w, h: shot.h, ref, id: `c${capturedAt.toFixed(0)}`, capturedAt }, reason, second).then((ok) => ok && m?.anchor && tracker.markRef(m.anchor));
   });
+}
+
+/** Whether your hand is at the open step's target now (on it or close by: doing the step) */
+function handNearTarget(m) {
+  if (!hands.ready || !hands.hands.length || !m?.shown || m.state !== "ok") return false;
+  const map = marks.map();
+  const t = marks.targetBox(m, map);
+  const [ox, oy] = xf(m.xf, t.ox, t.oy);
+  return marks.handOver(m.shown[0] + ox, m.shown[1] + oy, Math.max(36, Math.max(t.w || 0, t.h || 0) * 0.75));
 }
 
 /** A close-up round the open step's target (about three times its size, a quarter to 60% of the frame's short
@@ -2139,9 +2181,15 @@ function timingText() {
   const p = S.timings.point;
   if (p) out.push(`point (${p.passes.map((x) => `${x.provider} ${Math.round(x.ms || 0)}${x.found ? "" : " ✗"}`).join(" → ") || "-"}): ${Math.round(p.ms)} ms${p.found ? "" : ", not found"}`);
   if (c) {
-    out.push(`check (${c.reason || "-"}, ${c.model || "?"}${c.cropped ? ", close-up" : ""}): ${c.status}`);
+    out.push(`check (${c.reason || "-"}, ${c.model || "?"}${c.cropped ? ", close-up" : ""}${c.before ? ", before" : ""}): ${c.status} ${c.confidence != null ? Number(c.confidence).toFixed(2) : ""}`);
     out.push(`  capture→verdict ${c.capture != null ? Math.round(c.verdict - c.capture) : "–"}  request ${Math.round(c.verdict - c.sent)}`);
   }
+  // what the check decided, and why (the rules: lib/verdict.js), and any check that failed
+  const v = S.lastVerdict;
+  if (v) out.push(`  → ${v.action}${v.hidden ? " (target hidden)" : ""}  ${S.checks || 0} checks ${JSON.stringify(S.checkReasons || {})}`);
+  const e = client?.checkError;
+  if (e) out.push(`  check failed ×${client.checkErrors}: ${e.status || ""} ${e.message}`);
+  if (S.steps.length && !S.done && framesPaused()) out.push("  paused: nothing's happened for a while (talk or move to wake it)");
   return out.length ? `\n${out.join("\n")}` : "";
 }
 
@@ -2163,6 +2211,8 @@ function seeHands(vw, vh, now) {
   hands.detect(video, vw, vh, now);
   if (hands.looks === looks) return; // (no new look this frame)
   marks.setHands(hands.hands);
+  // (your hands in view: you're doing something, so it keeps watching)
+  if (hands.hands.length) S.lastActivity = now;
   const p = hands.pointing();
   if (p) {
     const was = S.pointing;
