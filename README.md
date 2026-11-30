@@ -1,731 +1,277 @@
-# showme
+<p align="center">
+  <img src="docs/media/logo.svg" width="104" alt="showme logo: a pink pointer">
+</p>
 
-Point your phone camera at anything and ask out loud. It talks back in real time, draws hand-drawn arrows on the
-**live video** that stay on the thing as you move, and **moves on by itself** when it sees you've done each step.
+<h1 align="center">showme</h1>
 
-It's a web app, so it opens from a link with no App Store. The plan it was built from is [docs/build-plan.md](docs/build-plan.md).
+<p align="center">
+  <b>Point your phone at anything and ask out loud.<br>It talks back, draws on the live video, and checks your work.</b>
+</p>
 
-| Pointing, stuck to the port | It saw the plug go in: step 2 | Done | Snapshot mode |
-|---|---|---|---|
-| ![](docs/screenshots/live-1-pointing.png) | ![](docs/screenshots/live-3-step-two.png) | ![](docs/screenshots/live-4-done.png) | ![](docs/screenshots/snapshot-1-answer.png) |
+<p align="center">
+  <img alt="Web app, no install" src="https://img.shields.io/badge/web%20app-no%20install-F2709C?style=flat-square">
+  <img alt="Claude" src="https://img.shields.io/badge/AI-Claude-B07CFF?style=flat-square">
+  <img alt="Gemini Live" src="https://img.shields.io/badge/optional-Gemini%20Live-7c8cff?style=flat-square">
+  <img alt="MediaPipe on device" src="https://img.shields.io/badge/on%20device-MediaPipe-6fd19a?style=flat-square">
+  <img alt="Cloudflare Workers" src="https://img.shields.io/badge/runs%20on-Cloudflare%20Workers-F38020?style=flat-square">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-124%20unit%20%C2%B7%2023%20end--to--end-6fd19a?style=flat-square">
+</p>
 
-| The ink goes under a real hand | Pointing with your finger | Max's pen, ink and look | Hands-free |
-|---|---|---|---|
-| ![](docs/screenshots/hands-real.png) | ![](docs/screenshots/hands-3-pointing.png) | ![](docs/screenshots/draw-1-pen-notes-sketch.png) | ![](docs/screenshots/handsfree-1-armed.png) |
+<p align="center">
+  <a href="#try-it-in-a-minute">Try it</a> ·
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#run-it-for-real">Run it for real</a> ·
+  <a href="docs/TECHNICAL.md">Technical deep dive</a>
+</p>
 
-| AR mode (Android): pinned in 3D | The share card | History | A recorded clip |
-|---|---|---|---|
-| ![](docs/screenshots/ar-pinned.png) | ![](docs/screenshots/share-card.png) | ![](docs/screenshots/history.png) | ![](docs/screenshots/clip.png) |
+<p align="center">
+  <img src="docs/media/demo.gif" width="300" alt="showme drawing an arrow on an HDMI port and circling a remote in hand-drawn ink, catching a wrong port, then saying Nice! and moving on">
+  <br>
+  <sub>Recorded in showme's scripted mode, with a fake camera and a stand-in model, so it runs with no API keys.</sub>
+</p>
 
-*(Screenshots from the end-to-end test: Chromium's fake camera playing a generated video of a laptop and a TV remote at
-iPhone size, and for AR a stand-in WebXR device. The model's side is scripted there; see [Testing](#testing). "Under
-a real hand" is MediaPipe's real hand tracking on one of its own test photos, played as the camera.)*
+---
 
-**What's in it**
-- **Live mode on Claude** (the default): you talk, Claude looks at the camera and answers out loud, draws marks that
-  stick to the thing as you move, and moves on by itself when it sees you've done a step. ElevenLabs is optional and
-  gives it a voice and ears. You choose the Claude model and effort in Settings.
-- **Live mode on Gemini Live** (optional): the same, with voice both ways in real time.
-- **Ink on the thing, under your fingers:** marks turn and tilt with the surface they're on, your hand goes over
-  them as it would over real ink, a ring round something follows that thing's own outline, and the buddy flies in the
-  scene with its shadow, heard as it goes.
-- **Point with your real finger:** "this one?" while pointing tells it what "this" is; your fingertip on the right
-  thing lights it up before you press.
-- **AR mode (Android Chrome):** marks pinned in 3D on the real surface, so they stay put as you walk around.
-- **Snapshot mode:** a fallback using one photo and one answer, from Gemini or Claude.
-- **History:** your past tasks on the phone, each with its picture, plus "do it again".
-- **A share card:** the picture with its marks, the question and the steps, as one image.
-- **Replay:** record a clip of the session (camera, marks, captions, step card, both voices) to share.
-- **Languages and voices:** 19 languages plus "same as this phone", and 8 live voices.
+## The idea
 
-## Try it without any keys
+*"How do I connect my laptop to the TV?"*
+
+Help for real-world things is usually a video you keep pausing, or a chatbot describing a button you can't find.
+showme is more like a friend standing next to you. It looks through your phone's camera, answers out loud, and draws
+right on the live video: an arrow on the exact port, a loop round the right button, a note in handwriting. The marks
+stay on the thing as you move. Then it **watches you do it**. Plug into the wrong port and it tells you exactly what's
+off (*"that's HDMI 2; HDMI 1 is just to its left"*). Get it right and it says *"Nice!"* and moves on by itself.
+
+It's a web app, so it opens from a link with no App Store.
+
+> showme was inspired by [Clicky](https://heyclicky.com), the AI buddy that points at things on your screen. A phone
+> can't see your other apps, but it has a camera, so showme brings that pointing to the physical world.
+
+## What it does
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/draw-1-pen-notes-sketch.png" alt="Hand-drawn arrows and labels on a laptop's HDMI port and a TV remote">
+      <h3>Draws on the real thing</h3>
+      Arrows, loops and notes in hand-drawn ink, written a stroke and a letter at a time by a little pointer.
+      They stick to the object as you move, and turn and tilt with its surface.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/check-wrong.png" alt="The step card turns coral: Not quite, that's the USB-C port">
+      <h3>Checks your work</h3>
+      Every step has a "done when". showme watches, and when you've done it it says "Nice!" and moves on.
+      When something's off it says exactly what, and points at the right thing again.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/hands-real.png" alt="Ink going behind a real hand and finger">
+      <h3>Goes under your fingers</h3>
+      Hand tracking runs on the phone, so your hand passes over the ink as it would over real ink drawn
+      on the thing. If ink is drawn round something, it follows that thing's real outline.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/hands-3-pointing.png" alt="A cyan ring where a finger points, on a remote's button">
+      <h3>Point with your finger</h3>
+      Ask "this one?" while pointing: a ring marks the spot, and the AI knows what "this" means. Put your fingertip
+      on the right thing and it lights up before you press it.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/handsfree-1-armed.png" alt="Hands-free mode: Just talk">
+      <h3>Hands-free</h3>
+      Your hands are on the task, so prop the phone up and just talk. It hears when you start and stop, ignores
+      clicks and coughs, and lets you talk over it.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/ar-pinned.png" alt="AR mode: a mark pinned on a red button">
+      <h3>Real 3D on Android</h3>
+      With WebXR, marks are pinned on real surfaces in 3D, so they stay put as you walk around.
+    </td>
+  </tr>
+</table>
+
+**And also:**
+
+- **Speaks first, fast.** Its spoken answer starts streaming while the AI is still working out the steps.
+- **Two AI engines.** Claude by default, with a model for each job. Gemini Live is optional and gives instant
+  two-way voice.
+- **Snapshot mode.** One photo and one answer, as a fallback.
+- **History and sharing.** Past tasks with a "do it again" button, a share card, and a recorded clip of the session
+  with both voices.
+- **Languages.** 19 of them, plus "same as this phone".
+- **Safety first.** Risky tasks (mains power, gas, a running engine) get a spoken caution before anything else.
+- **Max's look.** The pen, the pointer and the interface are ported from [Max](https://github.com/moosausman/max).
+
+## Try it in a minute
+
+No API keys needed. A scripted model stands in for the AI.
 
 ```bash
+git clone https://github.com/moosausman/showme && cd showme
 npm install
-```
-
-```bash
 npm run serve
 ```
 
-Then open <http://127.0.0.1:8787/?mock=live> (a scripted live session) or <http://127.0.0.1:8787/?mock=1> (snapshot mode
-with a canned answer). The camera needs https or localhost, so to try it on a phone, deploy it (below) and open
-`https://…/?mock=live`.
+Then open one of these:
 
-## Deploy (Cloudflare Workers)
-
-From the project folder. `npm install` also copies MediaPipe's hand tracking into `public/vendor/mediapipe/`, so the app
-serves its own copy (without it, the phone fetches it from jsDelivr):
-
-```bash
-npm install
-```
-
-```bash
-npm install -g wrangler
-```
-
-```bash
-wrangler login
-```
-
-```bash
-wrangler secret put GEMINI_API_KEY
-```
-
-```bash
-wrangler secret put ANTHROPIC_API_KEY
-```
-
-```bash
-wrangler secret put ACCESS_CODE
-```
-
-```bash
-wrangler deploy
-```
-
-That prints `https://showme.<your-subdomain>.workers.dev`. Open `https://showme.<your-subdomain>.workers.dev/?code=<ACCESS_CODE>`
-on your phone: the code is kept on the phone and dropped from the address bar. Tap **Start**. To add it to the home
-screen, use Share → *Add to Home Screen* (iPhone) or *Install app* (Android).
-
-Before deploying, **check the model names** in `wrangler.toml` against Google's and Anthropic's model lists. The
-`[vars]` there are the plan's: `GEMINI_LIVE_MODEL = "gemini-3.1-flash-live-preview"`, `GEMINI_MODEL =
-"gemini-3.7-flash"`, `CLAUDE_MODEL = "claude-sonnet-5-5"`. Live model names change often. `ANTHROPIC_API_KEY` is
-optional; without it, snapshot mode uses Gemini only.
-
-For `wrangler dev`, copy `.dev.vars.example` to `.dev.vars` and fill it in.
-
-## It checks your work
-
-Every step has a `done_when` and a few `common_mistakes`, written by the model when it plans. While a step is open,
-each check of the camera ([`/api/check`](src/worker.js)) says one of four things, as
-`{status, what_is_off, confidence}`. What the phone does about it is decided by [`public/lib/verdict.js`](public/lib/verdict.js):
-
-| verdict | what happens |
+| Open | What you'll see |
 |---|---|
-| **done** | a short "nice", the next step, and a mark on it. It needs high confidence (≥ 0.85) or two "done" checks in a row on different frames, and **never** happens while the target is covered by a hand or off screen (the tracker knows). |
-| **wrong** | it says exactly what's off ("that's the USB-C port; HDMI is the wider one to the left"), the step card turns orange and shakes, and it points at the right target again. The same mistake isn't repeated within 6 s. |
-| **not_yet** | it keeps watching quietly; after ~20 s with no change it offers one hint. |
-| **cant_see** | it asks you to show it the target, at most every 8 s. |
+| <http://127.0.0.1:8787/?mock=live> | A scripted live session on your own camera |
+| <http://127.0.0.1:8787/?mock=live&demo=1> | The HDMI demo: a wrong port caught, then the right one, then "All done" |
+| <http://127.0.0.1:8787/?mock=live&script=mock/doodle-script.json> | The AI doodles on things. Draw with your finger, or tap a drawing to ask about it |
+| <http://127.0.0.1:8787/?mock=1> | Snapshot mode with a canned answer |
 
-At the end, a one-line recap: "3 steps, 1 fix". With Gemini Live, the model reports what it sees through a
-`step_check` tool, and the same rules apply.
-
-- **Try each case without keys:** `?mock=live&scenario=done`, `wrong`, `not_yet` or `cant_see`.
-- **The check eval** ([`test/eval-checks.mjs`](test/eval-checks.mjs)) measures verdict accuracy, false "done" and
-  time to verdict on real photos and clips. It gates the speed work: at least 90% correct and zero false "done".
-  [`test/checks/README.md`](test/checks/README.md) lists exactly what to record.
-
-## Demo mode (`?demo=1`)
-
-For recording the clip. Open `https://…/?code=YOUR_CODE&demo=1` on the phone:
-- no debug anything (even with the overlay on in Settings), no "demo" chip;
-- the best voice: ElevenLabs whenever the server has a key, whatever Settings says;
-- a bigger step card, captions and handwriting, easy to read in a video;
-- recording (● at the top) starts by itself when a task starts, and stops a few seconds after the recap is said; the
-  clip opens ready to share or save, with showme's voice in it.
-
-The flow it's built for: "how do I connect my laptop to the TV?" → it points at HDMI 1 and writes "the wide one" → you
-plug into HDMI 2 → it says exactly what's off, the card turns orange, the arrow points at HDMI 1 again → you plug into
-HDMI 1 → "nice", a green flash and a tick → "press Input" → "All done: 2 steps, 1 fix".
-
-To rehearse it with no keys at all: `?mock=live&demo=1` plays exactly that flow, scripted
-([`public/mock/demo-script.json`](public/mock/demo-script.json)). Tips for the real take: good light on the ports, the
-phone 30–50 cm away and fairly steady, and hold the plug still for a moment once it's in.
-
-## The screen
-
-- **Max's look** ([moosausman/max](https://github.com/moosausman/max)'s tokens, Night): black with a trace of purple at
-  the very top; what floats (the status line, the step card, the menu, the captions, the banner) is glass with one
-  soft light edge; headings medium, never bold; buttons full pills. The main thing to press (Next, Start, the mic) is
-  the logo's gradient with dark ink on it; the soft pink is for highlights and the focus ring. What showme says is
-  Max's subtitle (a dark pill, each word lighting up as it's said) and what you said is the pink pill Max gives a
-  student's message. Max's greens and corals for done and not quite.
-- **The cursor buddy is Max's pointer** (which is Clicky's): a petite flat triangle, 11 px tall, sharp at its tip, in
-  Max's pink with a breath of glow. While showme thinks it's a little spinning ring; it pulses while listening and
-  breathes while talking; it says "Nice!" or "Not quite" in a bubble that springs in and types itself.
-- **The camera fills it.** At the top, a slim status line (the engine, whether it's connected and what it's doing,
-  ● to record a clip) and the menu. At the bottom, a glass step card (blurred, big text, progress dots, Back, Repeat,
-  Not there, Next) above the big mic button, centred where a thumb reaches. The notch and the home bar are kept
-  clear; held sideways, the card goes left and the mic right.
-- **What it's doing, at a glance:**
-  - listening: the mic button glows, with a live waveform and your words as you say them;
-  - thinking: the cursor buddy becomes a little spinning ring;
-  - speaking: big captions, two lines at most, each word lit as it's said (by the streamed voice's playback, or the
-    phone's own voice's word timings);
-  - checking: a small eye pulses by the target;
-  - done: a green flash round the screen, a tick drawn by the pen at what was done, the card's check mark, "Nice!"
-    from the buddy, a chime;
-  - wrong: the card shakes and turns coral with "Not quite · " and what's off, the buddy says "Not quite", and a soft
-    low cue.
-- **Sounds** (a cue as it starts listening, a chime when a step's done, a low cue when something's wrong) can be
-  turned off; on Android the phone also buzzes.
-- **First launch:** three quick cards (point it at the thing, hold to talk, it checks your work), then a word on why
-  the browser's about to ask for the camera and the microphone, before it does.
-- **Settings:** the engine, a model for each job, planning effort and deep mode, the voice, the language, how
-  careful the checks are (careful, normal or quick; it never moves on while your hand is over the part that
-  matters), captions, sounds, push to talk, tap or hands-free, and the debug overlay.
-- Every control is at least 48 px, in the system font.
-
-## Push to talk
-
-The mic is **off** until you hold the big button at the bottom ([`public/talk.js`](public/talk.js)). Or, with
-Settings → Talking → Tap, tap to start; it stops by itself after ~1.2 s of quiet.
-- **The mic:** asked for with its own `getUserMedia`, separate from the camera, with echo cancellation, noise
-  suppression and auto gain. Its track is stopped the moment you let go, so the phone's mic light goes off.
-- **Accidental taps:** in hold mode, a press under ~250 ms sends nothing.
-- **Talking over it:** pressing while showme is talking stops its voice at once, then listens.
-- **Without the mic:** the camera check loop keeps running, so steps still move on by themselves. Back, Repeat and
-  Next are on the card.
-- **The button shows the state:**
-  - idle: dimmed;
-  - listening: it glows, with a live waveform and live words where the engine gives them;
-  - thinking: three dots;
-  - speaking: a speaker.
-- **Gemini Live:** automatic voice detection is off in the session setup
-  (`realtimeInputConfig.automaticActivityDetection.disabled`). The phone sends `activityStart` when you press and
-  `activityEnd` when you let go.
-- **Claude:** what you said while holding goes to ElevenLabs speech-to-text, or to the browser's own recognition.
-- **On a computer:** hold the space bar.
-- **Hands-free** (Settings → Talking → Hands-free): for when your hands are on the task. Prop the phone up and just
-  talk: the mic stays open (its light stays on), and [`public/lib/vad.js`](public/lib/vad.js) hears when you start
-  (loud for 180 ms, well above the room's own noise, which it learns as it goes) and when you stop (a second of quiet).
-  The half second before it noticed is kept and sent first, so your first word isn't lost. A click, a clunk or a cough
-  isn't talking. While showme's speaking, its own voice through the mic has to be beaten (2.8 times louder) to count,
-  which is you talking over it: then it stops and listens. The big button pauses and resumes it. Pointing with your
-  finger works the same as with the button held. It needs to hear the mic itself, so on Claude it needs ElevenLabs (or
-  use Gemini); without, it says so and you tap instead.
-
-## Running it with Claude (and ElevenLabs)
-
-Put your keys in `.dev.vars` (copy `.dev.vars.example`). For a deployed copy, use `wrangler secret put` instead.
-
-```
-ANTHROPIC_API_KEY=sk-ant-...
-ELEVENLABS_API_KEY=...          # optional: a natural voice, and hearing you on any phone
-ACCESS_CODE=pick-a-code
-GEMINI_API_KEY=                  # optional: Gemini Live as the other engine
-```
-
-Claude has no real-time voice-and-video API, so Claude live mode ([`public/claude-live.js`](public/claude-live.js))
-is built from turns, each stage arranged so the first word comes as soon as it can:
-- **Ears:** while you hold the talk button, the mic streams to ElevenLabs realtime speech-to-text
-  (`scribe_v2_realtime`, over a WebSocket opened with a single-use token from `/api/stt-token`; the key stays on the
-  server). Your words appear as you say them, and are ready the moment you let go. If realtime isn't available, the
-  clip goes to batch speech-to-text (`/api/listen`, `scribe_v2`) after you let go. Without ElevenLabs, the browser's
-  own speech recognition does it.
-- **Brain:** what you said goes to Claude with the newest camera frame (768 px), the steps and the conversation
-  (`/api/turn`, streamed). Claude writes the spoken words first (`<say>…</say>`) and then the steps and marks as JSON
-  (the same actions Gemini Live takes). The fixed part of the prompt is cached. Claude saw exactly the frame it points
-  in, so marks land without guessing which frame it meant.
-- **Voice:** the server turns each sentence into speech (ElevenLabs `eleven_flash_v2_5`, raw 24 kHz PCM) while Claude
-  is still writing, and sends the audio in the same stream; the phone plays it through its AudioContext as it
-  arrives. Or the phone's own voice. Pressing the talk button stops it. Short clips ("Nice!", "Not quite.", "Next
-  step.") are made once per session and play the instant a step's checked, while the next sentence is on its way.
-- **Watching:** the tracker watches the patch round the open step's target. When something changes there and then
-  holds still for 0.6 s, the phone sends a close-up round the target (384 px) and a small picture of the whole frame
-  to `/api/check`. Also every 6 s anyway, in case the tracker missed it, and again 1.2 s after an unsure "done". The
-  verdict goes through the rules in "It checks your work".
-- **Warm:** pressing the button pings the server, so the connection's open by the time you let go.
-
-**A model for each job** (Settings → Claude, or on the server: `CLAUDE_PLAN_MODEL`, `CLAUDE_CHECK_MODEL`,
-`CLAUDE_POINT_MODEL`, `CLAUDE_SNAPSHOT_MODEL`, `CLAUDE_DEEP_MODEL`; see [`src/models.js`](src/models.js)):
-
-| job | default | why |
-|---|---|---|
-| planning and talking | Sonnet 5.5, low effort | quick, and good at steps |
-| checking each step | Haiku 5.5, no extended thinking, a tiny prompt, a verdict only | it runs often and has to be fast |
-| pointing again (after a mistake or a lost mark) | Haiku 5.5 | just a mark, no words |
-| snapshot answers | Opus 5.5, high effort | there's no hurry, so the best answer |
-| deep mode (Settings → Deep mode) | Opus 5.5, high effort, for planning | for hard tasks, slower |
-
-Each can be set to any model (or a `claude-…` name you type). Planning's effort is a setting too. If Haiku turns
-out worse at the checks in the eval (`node test/eval-checks.mjs --models claude-haiku-5-5,claude-sonnet-5-5`), set
-the check model to Sonnet 5.5; the latency bench below shows what that costs in speed.
-
-## Speed
-
-The targets: under 2 s from letting go of the button to the first word heard, and under 2 s from doing a step to the
-verdict.
-
-- **See it on the phone:** open with `?debug=1`. The overlay shows the last turn's stages in ms from letting go
-  (heard, sent, first byte, first word written, the whole sentence, first audio, playback start, marks, end) and the
-  server's own (Claude's first token, the spoken part done, the first audio from ElevenLabs, Claude done). It also
-  shows the last check: why it ran, the model, and capture → verdict.
-- **Measure it:** `node test/bench-latency.mjs` runs the old path against the new through your running server (with
-  real keys) and prints a before/after table (it's saved to `test/out/latency.json`). It uses Playwright to make the
-  JPEGs and Node 22+ for the realtime WebSocket. Try it with stand-ins first:
-  `node test/serve.mjs --fake-providers --fake-voice`, then `node test/bench-latency.mjs --code test`.
+Phones only allow the camera over HTTPS (or on localhost). To try it on your phone, deploy it (below) or use a
+tunnel such as `cloudflared tunnel --url http://localhost:8787`.
 
 ## How it works
 
-```
-LIVE (main)
-  Phone ──POST /api/live-token (X-Access-Code)──► Worker ──► mints a one-use Gemini token, the session's setup locked in
-  Phone ⇄ Gemini Live over WebSocket (with that token)
-          out: mic audio (16 kHz PCM) + 1 camera frame a second (768 px JPEG)
-          in:  spoken audio (24 kHz PCM), transcripts, tool calls: set_steps, point_at, step_done, need_view, caution, clear_marks
-  Phone:  tracks the scene every camera frame, so the marks stick between the model's looks
-
-SNAPSHOT (fallback)
-  Phone ──POST /api/ask {image, question, history}──► Worker ──► Gemini (structured JSON, [y, x] in 0–1000)
-                                                               └► Claude (structured output, pixels), each the other's fallback
+```mermaid
+flowchart LR
+  A["Phone camera<br/>and mic"] --> B["On the phone<br/>tracker · hand tracking · outlines"]
+  B -- "the newest frame<br/>and what you said" --> C["Cloudflare Worker<br/>keys stay here"]
+  C --> D["Claude<br/>plans · points · checks each step"]
+  C --> E["ElevenLabs<br/>voice and ears"]
+  C -. optional .-> F["Gemini Live"]
+  D -- "words first, then<br/>steps and marks" --> G["Max's pen draws on the<br/>live video, stuck to the thing"]
 ```
 
-- **The API keys never reach the phone.** The Worker checks the access code (compared in constant time), rate-limits
-  each route per client, and hands out a short-lived token. The token can be used once, must start a session within
-  a minute, and has the whole session setup locked into it (model, system prompt, tools, voice). So a leaked token
-  can only run this app's session. Requests from other origins are refused.
-- **Everything drawn in live mode comes through tool calls**, because Live sessions have no structured output. The
-  phone answers each call at once (`{ok: true, frame_id: 812}`) so the model keeps talking.
-- **Sessions:** context-window compression is on. A GoAway or a dropped socket reconnects with the session-resumption
-  handle and a fresh token, and the conversation carries on. Steps are kept on the phone. A new session started in
-  the middle of a task is told where you are. Sessions are capped at 5 minutes (`LIVE_SESSION_MINUTES`). Frames stop
-  after 20 seconds with no task and nobody talking. Everything stops when the app goes to the background.
-- **Fallback:** if the live connection fails twice, or replies keep taking more than 3 seconds, it switches to
-  snapshot mode and says so.
+1. **You ask**, by holding the mic button or hands-free. What you said and the newest camera frame go to Claude
+   through the Worker, which keeps the API keys off the phone.
+2. **Claude talks first.** Its words stream back as speech while it's still writing the steps, and each mark comes
+   with a box round the target and a point on the exact spot.
+3. **The marks land where the thing is now.** The phone tracks the scene every frame (optical flow and a homography).
+   It knows which frame Claude was looking at, so it carries Claude's coordinates from that frame to now, even
+   though the phone has moved in the second it took. From then on, the marks follow the thing.
+4. **The pen draws them by hand,** through the surface's turn and tilt, and under your fingers. A small target gets a
+   close-up second look, so the arrow lands on the port and not next to it.
+5. **It watches you do the step.** When something changes at the target and then settles, a close-up goes to a fast
+   checking model. The answer is done, wrong, not yet, or can't see. It never says done while your hand covers the
+   target, and it waits for real confidence before moving on.
 
-### Pointing precisely ([`public/pointing.js`](public/pointing.js), [`public/lib/pointing.js`](public/lib/pointing.js))
+The full story, with every file and every number, is in **[docs/TECHNICAL.md](docs/TECHNICAL.md)**.
 
-- **A box and a point.** Every mark comes with a tight box round the target (what to highlight) and a point on the
-  exact spot to act on (the port's opening, the button's centre). Arrows sit on the point; circles and boxes go round
-  the box.
-- **Two passes for small targets.** When a target's box is under 12% of the frame (ports, holes, buttons, switches),
-  the phone crops a square round it from the full-resolution frame the model saw (a quarter of the frame wide, or
-  three times the target), sends it to `/api/point` for a precise box and point, maps that back to the frame, and the
-  mark glides there. The phone keeps the last six frames it sent, at full resolution, for this.
-- **Correcting for lag.** Each answer is about a frame the phone sent a moment ago, and the phone has moved since. The
-  frame's tracker reference goes with it, so the mark is placed where that spot is *now* (the tracker's history
-  carries it from that frame to the current one), and then follows it.
-- **Gemini for coordinates.** With a Gemini key on the server, `/api/point` uses `gemini-3.7-flash`
-  (`GEMINI_POINT_MODEL`), which is trained to give `[y, x]` and `[ymin, xmin, ymax, xmax]` in 0–1000, and every
-  target Claude points at gets Gemini's own look too. Claude still plans and talks. Without a Gemini key, Claude Haiku
-  5.5 does the pointing. `POINT_PROVIDER` (`gemini` / `claude`) and `POINT_PASSES` (`two` / `one`) override it.
-- **"Not there".** When a mark is on the wrong thing, tap Not there on the card. The phone draws a red X on each spot
-  it was told is wrong, asks again on the current frame (with the close-up pass for a small target) and moves the
-  mark. If it can't find it, it asks you to show more.
-- **Found again.** A mark the tracker has lost, or a target after a mistake, is found the same way (no words needed),
-  instead of a whole Claude turn.
-- **Snapshot mode** gives small targets the same close-up look on the frozen photo.
+### Under the hood
 
-### Making the arrows stick ([`public/tracker.js`](public/tracker.js))
+- **Sticky marks:** FAST corners, pyramidal Lucas-Kanade optical flow and a RANSAC homography refitted on all its
+  inliers, every frame ([jsfeat](https://github.com/inspirit/jsfeat)). The homographies are chained, so any frame from
+  the last ~8 s maps to now.
+- **Ink on the surface:** the Jacobian of that homography at each mark, split into turn and stretch. The turn is
+  followed in full; the tilt is softened and capped so a mark never becomes a sliver.
+- **Hands:** the [MediaPipe](https://ai.google.dev/edge/mediapipe) hand landmarker runs on the phone's GPU. Each hand
+  becomes an SVG mask over the ink. A pointing finger is told apart from an open hand, a V and a thumbs-up.
+- **Outlines:** MediaPipe's interactive segmenter looks at a close-up 3.5 times the size of the target. The edge is
+  traced (flood fill, a Moore-neighbour boundary, then simplified and smoothed) and drawn as a hand-drawn loop.
+  Anything unbelievable is thrown away.
+- **Hands-free:** a voice detector that learns the room's noise, keeps the half second before it noticed you, and
+  has to be beaten by a lot while showme itself is speaking.
+- **A model for each job:** Claude Sonnet plans and talks, Haiku checks steps and points again, and Opus handles
+  snapshot answers and a "deep mode".
 
-The model sees about one frame a second, and its answer arrives up to a second or more after the frame it looked at.
-The phone fills the gap:
+## Run it for real
 
-1. **Every camera frame:** grayscale at 480 px, FAST corners, pyramidal Lucas–Kanade optical flow, and a homography
-   by RANSAC ([jsfeat](https://github.com/inspirit/jsfeat), MIT, vendored). The homographies are chained, so the
-   transform from any frame in the last ~8 s to now is known.
-2. **Latency compensation:** each frame sent to the model carries a small frame number in its corner (`F812`), and
-   `point_at` names the frame it pointed in. The mark goes through that frame's transform to where the thing is now.
-   When the model doesn't name a frame, the app uses the last frame sent longer ago than the model usually takes. It
-   learns that delay from the calls where the model did name the frame.
-3. **Each mark also tracks its own small patch of points.** Those points are checked forward and backward, and only
-   their movement beyond the scene's own motion is added, which helps where the scene isn't flat. If the patch
-   wanders from where the scene's motion puts the mark, the patch is following something else (a hand over the
-   port). The mark then sticks with the scene's motion and fades.
-4. **Confidence:** a mark the tracker can't hold fades to 40% with a "finding it…" pulse. After 1.3 s the app quietly
-   tells the model `[phone] Re-point step 2…`, and it calls `point_at` again. A mark that's off screen, or hidden
-   under the step card, becomes an arrow at the edge pointing to it, with its label.
-5. **Auto-advance:** each step has a visual `done_when`. The model calls `step_done` when it sees it, with a chime and
-   a ✓. If the target was covered in the frame the model looked at, the step waits for a clear frame and a second
-   `step_done`. "Next", "back" and "skip" work by voice or with the buttons.
-
-These are 2D stickers on the video. Small moves are fine; a big turn means a re-point (about a second). AR mode
-(below) pins them in 3D instead.
-
-### AR mode: true 3D anchors ([`public/xr.js`](public/xr.js))
-
-On Android Chrome, live mode runs inside a WebXR `immersive-ar` session. It uses:
-- `hit-test`;
-- `anchors`;
-- `dom-overlay`, so the page's own UI and marks are drawn over the AR view;
-- `camera-access`, the camera image sent to the model.
-
-The phone's AR tracking knows where the camera was at every frame. So when the model points at a spot in a frame it
-saw a second ago:
-1. That spot becomes a ray in the world, cast from where the camera **was** then ([`lib/xrmath.js`](public/lib/xrmath.js)).
-2. A hit test finds the real surface along that ray.
-3. An anchor pins the mark there.
-
-From then on the mark is projected onto the screen each frame from wherever the camera is now. If you walk round,
-turn away and come back, it's still on the thing, with no re-pointing. If no surface is found within 1.2 s, it's
-pinned at a guessed depth of 60 cm. If the phone loses track of where it is, the mark fades, as in 2D mode.
-
-AR mode is offered only where `navigator.xr` says `immersive-ar` is supported (Android Chrome with ARCore). It's on by
-default there and can be turned off on the start screen or in Settings. iPhone Safari has no WebXR AR, so there it's
-the 2D mode; a native ARKit app would be the way to get 3D anchors on an iPhone.
-
-### History, share card, replay, languages
-
-- **History** ([`public/history.js`](public/history.js)): every procedure is kept, live (from its `set_steps`) or
-  snapshot (each answer). Each keeps the question, the steps, how far you got, and one picture with its marks. It's
-  stored in IndexedDB on the phone only, and the last 50 are kept. **Do it again** puts the steps back on the card
-  and tells a new live session to start from step 1.
-- **Share card** ([`public/sharecard.js`](public/sharecard.js)): a 1080 × 1350 image of the picture, its hand-drawn
-  marks, the question and the numbered steps. Get it from **Share** when you're done, the ⋯ menu, or a history entry.
-  It goes through the phone's share sheet where there is one, and is saved where there isn't.
-- **Replay** ([`public/recorder.js`](public/recorder.js)): ● in the top bar records a clip of up to 90 s. A phone
-  can't screen-record a web page, so each frame is drawn again onto a canvas and recorded with MediaRecorder: the
-  camera, the marks as they draw in and follow, the cursor buddy, the captions and the step card. The sound is
-  showme's voice, the chime and your mic. It saves as MP4 where the browser can (Chrome, Safari), else WebM. The
-  browser's own voice in snapshot mode can't be recorded.
-- **Languages and voices** ([`public/settings.js`](public/settings.js)): "Same as this phone" follows whatever
-  language you speak; choosing a language makes showme always speak it. The live voice is one of Gemini's eight
-  prebuilt ones. Both are locked into the session's token by the Worker, so the voice is checked against a list there.
-  Snapshot mode uses the language for the answer, the browser's speech recognition and the read-out answer.
-
-### The marks: Max's pen on the camera ([`public/marks.js`](public/marks.js), [`public/lib/pen.js`](public/lib/pen.js), [`public/lib/hand.js`](public/lib/hand.js))
-
-showme draws like Max does: the cursor buddy is the pen.
-- **It draws as you watch.** The buddy flies to a thing on Clicky's arc, then draws its arrow, loop or box a stroke at
-  a time, riding the tip of the stroke, and writes its label by hand a letter at a time, then moves on to the next.
-  Strokes are paced like a real hand (Max's `pace`: off slowly, quick in the middle, slowing on bends and at corners).
-- **Marker ink.** Every stroke is perfect-freehand ink (Excalidraw's pen, MIT, vendored in `public/vendor/`): tapered
-  where it starts and lifts, heavier where the pen was slow. The shapes are Max's hand: a loop that overshoots where
-  it began and doesn't quite close, a box in one stroke that runs on past its corner, an arrow that bows a little
-  with its head drawn in one go, each a little different (seeded), with a hand's slight shake.
-- **Handwriting.** Labels and notes are written in Max's hand (Patrick Hand, with Excalifont for what it doesn't
-  have; both OFL, in `public/fonts/`), each letter uncovered from its left as the pen crosses it. When a step has
-  more than one target, each is numbered with a circled number.
-- **It writes and draws what helps.** Besides pointing, the model can `write` a few words by something ("HDMI 1, not
-  USB", "push till it clicks"), with an arrow to it, and `draw` a quick sketch round it: an arrow showing where a
-  thing goes, a curve, a loop or a box, a tick on what's right, a cross on what's wrong, an underline, a highlight.
-  Both stay on the thing as the camera moves. (Gemini Live has `write` and `draw` tools; Claude answers with
-  `notes` and `sketch`.)
-- **The spotlight** is the main highlight: everything but the current target is dimmed, through a soft rounded
-  cutout that fades in, with a glowing edge.
-- **What to do.** Each step has an action, and the mark shows it: plug, an arrow nudging into the port; unplug or
-  pull, an arrow nudging out; rotate, an arc arrow turning the right way; press, a ring pulsing on the point; slide,
-  an arrow alongside; flip, an up-and-down arrow; read, a magnifier.
-- **Readable anywhere.** Bright ink on a dark halo. The current step is drawn in Max's colours (the logo's gradient,
-  peach to pink to purple, its handwriting pink), a step with a mistake coral, a step done green as it fades.
-- **Smooth.** Marks ride a critically damped spring towards where the tracker puts them, with moves under a pixel
-  ignored. When a mark is pointed at again (a closer look, "Not there", the model again), it glides there.
-- **Labels** go where there's most room (beyond an arrow's tail, or the clearest side of a loop, outside its
-  glyph), never under the step card, off screen or on another label, with a leader line when they had to move away.
-  A note finds the clearest side of its thing, off other marks, labels and arrows.
-- **Sizes** follow the target's box, with limits so marks stay readable near and far.
-- **Reduced motion** (the system setting): everything is there at once; nothing is drawn in, glides, pulses or nudges.
-- A recorded clip draws the same strokes and handwriting, as far as they'd got.
-
-The pen, the hand and the buddy's flight are ported from Max ([`moosausman/max`](https://github.com/moosausman/max):
-`lib/hand.ts`, `components/max/ink.ts`, `lib/pen.ts`, `lib/cursor.ts`, `lib/maxBoard.ts`).
-
-### Doodles, drawings, and drawing together ([`public/lib/doodles.js`](public/lib/doodles.js), [`public/lib/svgpath.js`](public/lib/svgpath.js), [`public/fingerpad.js`](public/fingerpad.js))
-
-As in Max, the model draws on the spot from what it describes, out of building blocks, and has a set of doodles for
-the cute things that look best done by hand:
-- **Its own drawings.** For anything that isn't a doodle (a cat, a little TV, a plug the right way up, the outline of
-  the part to press), the model writes an SVG path in a 0–100 box and says which box on the frame it goes in. Every
-  command is followed (M L H V C S Q T A Z, relative too); curves and arcs are flattened; each M is a pen lift. The
-  strokes are fitted into the box and drawn in Max's hand, a stroke at a time, short ones tapering less. A big
-  drawing is drawn in 4.5 s at most. Paths are bounded (2,400 characters, 40 strokes, 2,400 points).
-- **Max's building blocks:** lines, arrows, curves, loops, boxes, ticks, crosses, underlines, highlights, dashed
-  routes, polygons and ellipses; and words, as a note with an arrow to the thing or as a plain label on it.
-
-- **Doodles.** The model can doodle on real things, in Max's hand and pen: 30 hand-drawn doodles (star, sparkle,
-  sparkles, heart, burst, lines, swirl, smiley, sun, cloud, bolt, crown, flower, exclaim, question, music, squiggle,
-  zigzag, eyes, top hat, party hat, glasses, mustache, speech bubble, target, light bulb, drop, flame, pin,
-  snowflake), each put where the model says (a point, or two corners of the box it fills), a little tilted and
-  uneven each time, drawn a stroke at a time. And a dashed **route** with an arrowhead ("the cable goes this way").
-  Any sketch can be in colour: yellow, pink, red, orange, green, blue, purple, white. They stick to the thing like
-  every mark, and show in recorded clips and the share card. While helping with a task the model keeps it sparse;
-  ask it to draw ("draw a crown on it", "make my desk fun", "draw how it goes") and it goes for it, up to 8 shapes.
-- **You draw too.** Drag a finger on the camera view and your ink appears, in cyan (so it's never taken for the
-  model's). Each point is placed on the thing under your finger as you draw it, so a loop round something stays round
-  it even if the phone moved while you drew. Your drawing goes into the frames the model sees. Draw while you talk
-  ("this one?") and it goes with your question; draw without talking and, a second after you stop, the model is told
-  what you drew ("a loop round something near the middle left") and answers. Your ink fades after 25 s, or when you
-  start a new drawing.
-- **Tap to ask.** Tap any of the model's marks, notes or drawings: it lights up, and the model says what it is and
-  what to do with it. A sketch's shapes are told apart, so a tap on the crown asks about the crown.
-- **A step done** gets a green burst round its target along with the tick.
-
-Try it with no keys: `?mock=live&script=mock/doodle-script.json` (the model doodles; then draw round something, or
-tap the crown).
-
-### Ink on the thing, not on the glass ([`public/lib/surface.js`](public/lib/surface.js))
-
-A mark used to be a sticker that followed one point. Now each mark's drawing goes through how the surface under it has
-turned and tilted since it was made: the Jacobian of the tracker's homography at its anchor (`tracker.surface`). As the
-phone rolls, the arrow turns with the laptop; as it tips, a loop round a port on the laptop's side flattens into an
-ellipse, as if it were drawn there.
-- **Turn in full, tilt softened, growth left out.** The matrix is split (2 × 2 SVD) into turn and stretch. Its turn is
-  followed exactly; its squash is softened (`tilt` 0.8) and limited (`maxAniso` 1.9: a mark seen nearly edge on would
-  be a sliver); its growth is left to the refit that keeps marks readable near and far. Eased over ~70 ms, so the
-  tracker's jitter doesn't show.
-- **Everything that's drawn round a mark follows it:** its label (placed beyond the turned tail), a note's words (where
-  they were written on the surface, upright), leader lines, the buddy's resting place, the pen's tip while it draws, the
-  spotlight's hole, taps on it, your ink in the frames the model sees, and recorded clips.
-- **Pointed at again**, a mark starts from the screen as it is then, its turn so far folded into its drawing, so it
-  doesn't swing back.
-- **Checked:** the e2e compares each mark's turn with the fake camera's true roll: within 0.08° (median), 0.17° (p90),
-  over turns of 6.8°.
-
-### The buddy in the scene, and heard ([`public/buddy.js`](public/buddy.js), [`public/audio.js`](public/audio.js))
-
-- **It flies, it lands.** It lifts off the surface to fly (a little bigger: nearer the camera), its soft shadow left on
-  the surface below and a faint trail behind; it squashes as it lands to draw, its shadow meeting its tip, as a pen
-  touching down. Resting by a mark, it hovers just above it, as big as the thing is near. Clips draw the shadow too.
-- **The pen, heard:** a felt-tip's whisper while ink goes down or a label's written, following the pen's speed on the
-  screen; a sweep of air as the buddy flies, panned the way it goes; a tiny tick as it touches down; a soft "ting" for
-  "that's it" (below). All made from filtered noise and two sine notes, no files; quiet under showme's voice; off with
-  Settings → Sounds; through the same output as the voice, so clips have them.
-
-### Your hands ([`public/hands.js`](public/hands.js), [`public/lib/handshape.js`](public/lib/handshape.js))
-
-MediaPipe's hand landmarker runs on the phone (GPU, about 30 looks a second; [`public/vision.js`](public/vision.js)
-loads it in the background when a live session starts): 21 points for each of up to two hands.
-- **The ink goes under your fingers.** Each hand becomes shapes on the screen: each finger a thick round-ended line as
-  wide as a finger of a hand that size, the palm, the wrist. They mask the marks, their leader lines and the buddy (an
-  SVG mask with a soft edge), so a hand reaching for the port goes over the arrow, not under it. A label your hand's
-  over fades.
-- **Point with your real finger.** Hold the talk button while pointing at something: a cyan ring shows where your
-  finger's pointing (just past its tip, along it); the frame the model sees has the ring on the spot; and the model's
-  told that "this", "that" or "here" means that spot. Pointing is the index finger out and straight and the middle one
-  curled (a V, an open hand, a fist and a thumbs-up aren't).
-- **"That's it."** Your fingertip on the open step's target, for a moment, lights it up (a ring tightening onto it, a
-  soft ting, a tap of the buzzer) before you press, plug or turn it. Once a step, unless you go away and come back.
-- **Checks know your hand's there.** A step isn't judged done in a frame where your hand was over its target, whatever
-  the tracker's points say.
-- **Checked on real photos** (MediaPipe's own test pictures, the real model in Chromium): a pointing finger is found
-  and called pointing, its tip within a few pixels; a V, a thumbs-up and an open hand aren't. On a fake camera showing a
-  real hand, the marks go under its finger and fist.
-- `?hands=off` turns it off; it's off on a connection that asks to save data, or a 2G one. ~15 MB of WebAssembly and an
-  8 MB model, fetched once and cached.
-
-### Outlines that hug the thing ([`public/outline.js`](public/outline.js), [`public/lib/contour.js`](public/lib/contour.js))
-
-When the model rings something, the phone asks MediaPipe's interactive segmenter ("magic touch") what's under the point
-it gave, in a close-up about 3.5 times the target's size (in the whole frame it takes the remote for its button). The
-thing's edge is traced (flood fill, Moore-neighbour boundary, simplified and smoothed), and the pen goes round the real
-button, plug or remote (`handOutline`: a little outside it, overshooting where it began, as Max's loops do) instead of an
-oval. If what comes back isn't believable (most of the picture; a speck; running off the close-up's edges; much bigger
-or smaller than the box the model gave) the oval stays. It's done while the buddy's still flying there, and never once
-any ink is down. `?outline=off` turns it off.
-
-## Files
+**1. Add your keys.** Copy `.dev.vars.example` to `.dev.vars` and fill it in:
 
 ```
-src/worker.js        routes, access code, rate limits, /api/session, /api/live-token, /api/ask
-src/providers.js     snapshot: gemini(), claude() (Anthropic SDK, structured output, server-side refusal fallback);
-                     Claude live: the streamed turn (words, then speech, then actions), the quick check
-src/models.js        which Claude model and effort each job uses
-public/pointing.js   the close-up second pass, "Not there", finding a mark again (POST /api/point)
-public/lib/pointing.js  the close-up's crop, mapping it back, hit and overlap (shared with the pointing eval)
-public/lib/prices.js the prices (Claude, Gemini, ElevenLabs), in one place
-public/cost.js       a session's cost, as it goes
-src/spend.js         the daily spending cap per access code
-src/saystream.js     picks the spoken part out of Claude's streamed answer, sentence by sentence
-src/prompts.js       the live system instruction and tool declarations; the snapshot prompt and schemas
-public/app.js        the state machine: idle → connecting → live (listening | talking) ⇄ reconnecting; snapshot; error;
-                     and the menu, sheets, history, share card and recording wiring
-public/claude-live.js  Claude live: realtime / batch / browser ears, streamed turns, the step check, timings
-src/voice.js         ElevenLabs text-to-speech, speech-to-text, realtime tokens
-public/live.js       Gemini Live over WebSocket: setup, audio and frames out, audio, transcripts and tool calls in, resume
-public/mock-live.js  ?mock=live: the same interface, playing a script
-public/camera.js     camera and mic, every-frame callback, frames for the model (with their number and tracker reference)
-public/audio.js      AudioContext unlocked by the Start tap, mic → PCM worklet, the model's voice queued, the chime
-public/pcm-worklet.js  mic → 16 kHz 16-bit PCM in 40 ms chunks
-public/tracker.js    optical-flow tracking, latency compensation, per-mark patches, confidence
-public/marks.js      the SVG marks: spotlight, springs, action glyph motion, labels and leader lines, edge arrows
-public/lib/markshape.js  each mark's strokes, its action glyph, sketches; drawn the same on SVG and canvas
-public/lib/hand.js   Max's hand: pace, loops, boxes, lines, arrows, arcs, ticks, crosses
-public/lib/doodles.js  the 30 doodles, the dashed route, freehand drawings, polygons and ellipses in Max's hand; the colours
-public/lib/svgpath.js  reading a model's SVG path (every command) into strokes, bounded; fitting them into a box
-public/fingerpad.js  drawing with your finger on the camera view, and tapping what's drawn
-public/lib/finger.js  your strokes tidied and put in words for the model; which mark a tap is on
-public/lib/pen.js    Max's pen: marker ink (perfect-freehand), stroke and letter timing
-public/vendor/       jsfeat (optical flow) and perfect-freehand (the ink), served as they are; mediapipe/ copied in by
-                     `npm install` (scripts/vendor.mjs, not committed)
-public/lib/surface.js  ink on the surface: the turn and tilt of the surface under a mark (from the tracker's Jacobian)
-public/hands.js      your hands (MediaPipe's hand landmarker): masks for the ink, pointing, "that's it", checks
-public/lib/handshape.js  a hand's 21 points as shapes on the screen; whether it's pointing, and at what
-public/outline.js    outlines of what's ringed (MediaPipe's interactive segmenter, in a close-up)
-public/lib/contour.js  a segmentation mask's region under a point, its boundary, simplified and smoothed; believable?
-public/vision.js     loading MediaPipe (this app's copy, else jsDelivr) and its models (Google's)
-public/lib/vad.js    hands-free: when you start and stop talking, from the mic's loudness
-public/fonts/        the handwriting: Patrick Hand and Excalifont (OFL)
-public/buddy.js      the cursor buddy
-public/speech.js     snapshot mode's hold-to-talk (Web Speech) and spoken answers
-public/xr.js         AR mode: the WebXR session, the camera image, hit tests and anchors, pins projected to the screen
-public/history.js    past tasks (IndexedDB)
-public/sharecard.js  the share card, and sharing a file (share sheet, else download)
-public/recorder.js   recording a clip of the session
-public/settings.js   language, voice, read-out, AR
-public/lib/          pure code shared with the tests (and norm.js with the Worker): cover mapping, homographies,
-                     cleaning model output, hand-drawn strokes and mark shapes, AR rays and projection
+ANTHROPIC_API_KEY=sk-ant-...    # Claude: planning, pointing and checking
+ELEVENLABS_API_KEY=...          # optional: a natural voice, and hearing you on any phone
+GEMINI_API_KEY=                 # optional: Gemini Live as the other engine, and sharper pointing
+ACCESS_CODE=pick-a-code         # who's allowed in (several, comma-separated, each with its own daily cap)
 ```
 
-### Settings in the link
+**2. Run it locally** with `npm run serve`, then open <http://127.0.0.1:8787/?code=pick-a-code>.
+
+**3. Deploy it to Cloudflare Workers:**
+
+```bash
+npx wrangler login
+```
+
+```bash
+npx wrangler secret put ANTHROPIC_API_KEY
+```
+
+```bash
+npx wrangler secret put ACCESS_CODE
+```
+
+```bash
+npx wrangler deploy
+```
+
+That prints `https://showme.<your-subdomain>.workers.dev`. Open it on your phone with `?code=<your access code>`
+(the code is remembered and dropped from the address bar), and add it to your home screen. Set `ELEVENLABS_API_KEY`
+and `GEMINI_API_KEY` the same way if you use them. Model names live in `wrangler.toml` and `src/models.js`, so check
+them against the providers' current lists.
+
+Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.md).
+
+## Privacy, cost and limits
+
+- **Your keys never reach the phone.** The Worker checks the access code (in constant time), rate-limits each route,
+  and hands out one-use tokens locked to showme's own session.
+- **Nothing is kept on a server.** The picture and your voice go to the AI only while a session is on. Hand tracking
+  and outlines run on the phone. Your history stays in the phone's own storage.
+- **A daily spending cap** per access code ($5 by default), and a live cost estimate in the `?debug=1` overlay.
+- **Easy on the battery.** Sessions are capped at 5 minutes. Frames and checks rest when nothing's happening, and
+  the camera stops when the app goes to the background.
+
+## Built with
 
 | | |
 |---|---|
-| `?code=…` | the access code (kept on the phone, removed from the address bar) |
-| `?mock=live` / `?mock=1` | the scripted live demo / snapshot with a canned answer (no server calls) |
-| `?mode=snapshot` | start in snapshot mode |
-| `?provider=claude` | snapshot mode asks Claude first |
-| `?debug` | tracker numbers, the last turn's, check's and pointing's timings, and the cost, on screen |
-| `?demo=1` | demo mode: no debug, the best voice, big card and captions, a clip from the task's start to its recap |
-| `?checkms=6000` | Claude live: the backup check timer, in ms (the tests make it quicker) |
-| `?stamp=0` | don't number the frames sent to the model |
-| `?lag=600` | how long after sending a frame the model can first have seen it, in ms (default 600) |
-| `?hands=off` | no hand tracking (`real` to force it on; `fake` takes hands from the tests) |
-| `?outline=off` | no outlines (`real` to force them on; `fake` for the tests) |
+| **App** | Plain JavaScript, no framework: SVG ink, Web Audio, `getUserMedia`, WebXR |
+| **Vision on the phone** | jsfeat (optical flow), MediaPipe Tasks (hand landmarker, interactive segmenter) |
+| **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
+| **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
+| **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
+| **Tests** | `node:test` (124 unit tests); Playwright with Chromium's fake camera and mic (23 end-to-end tests) |
 
 ## Testing
-
-Everything runs without API keys: the models, ElevenLabs and Gemini Live are stood in for. Three evals and a
-checklist need the real things.
 
 ```bash
 npm test
 ```
 
-124 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
-your hands as shapes and pointing, outlines from a mask (regions, boundaries round necks, believable or not), the
-hands-free voice detector (a sentence, a click, a cough, a fan, showme's own echo), cleaning model output (marks with a box and a point, notes,
-sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
-the check rules and sensitivity, push to talk, the streamed "say first" parser, the models for each job, pointing
-(the close-up's crop and mapping back, hits), prices, the evals' scoring, and the Worker's routes: access codes,
-origin, rate limits, the daily spending cap per code, photo checks, provider fallback, the streamed turn with its
-audio, `/api/check`, `/api/point` (Gemini's 0–1000 [y, x] and Claude's pixels), ElevenLabs, the Live token's exact
-body.
-
 ```bash
-node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
+node test/make-video.mjs && node test/e2e.mjs
 ```
 
-23 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
-side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
-frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
-each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
-- **Live, scripted:** marks stay on the port as the camera moves (error as a share of the screen width) and turn as it
-  rolls (against its true roll), step 1 → step 2 → done, the task in History.
-- **Hands:** a stand-in hand tracker (from the video's own hand going over the port): the marks and the buddy are
-  masked by it while it's there and never when it isn't; a fingertip on the port lights the arrow up with its ting;
-  pointing at the remote while holding the button shows the ring on it and tells the model.
-- **Outlines:** a stand-in segmenter's outline: the loop goes round that shape, not an oval.
-- **Hands-free:** its own browser, with a fake mic playing a voice-like WAV: a turn each time it plays (with the half
-  second before it noticed), the click in it ignored, the button pausing it and closing the mic.
-- **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (nine tools), a frame a second,
-  mic audio only while the button's held, tool calls and responses, GoAway, a resumed reconnect.
-- **Falling back** to snapshot mode when live fails twice; **snapshot mode** (freeze, marks, steps, back to live).
-- **Claude live:** a typed question, a spoken one streamed to a stand-in realtime speech-to-text socket, one sent as
-  a WAV after realtime is refused; the streamed turn's words lit in the caption as its audio plays; close-up checks
-  on their own model; the quick clips; the connection warmed on press; the timings and the cost in the overlay; the
-  eye while checking.
-- **Pointing:** a rough point gets a close-up second look (52 → about 10 px off); Not there draws a red X on the
-  wrong spot, asks again and moves the mark (about 220 → 10 px off); "can't find it" is said.
-- **Drawings:** the buddy flies to each mark and draws it on the pen's tip, a stroke at a time; labels written a
-  letter at a time; circled numbers; a note with its arrow; a sketch; the spotlight on the target; the plug arrow
-  nudging, the press ring pulsing, the rotate arc; orange on a mistake, green when done; labels clear of the card;
-  reduced motion.
-- **Doodles:** the model's crown, sparkles, heart and route are drawn in their colours and stay on the port as the
-  camera moves; its freehand drawing (a plug, from an SVG path), an ellipse round the Input button and a plain
-  "Input" label are drawn; a loop you draw round the port with the mouse (following it as it moves) is your cyan ink, stays
-  round the port, is on the next frame the model sees, and the model is told "a loop round something" and answers;
-  tapping the crown lights it up and the model is asked about "your crown (a doodle)".
-- **First launch** (the three cards, the camera explained, then started; not shown again) and **the screen** (every
-  control 48 px or more, the card and the mic in thumb reach, portrait and landscape).
-- **Battery and limits:** frames and tracking rest when nothing's happening and wake on talk; the camera stops in the
-  background; the daily cap ends a session, saying so.
-- **The four check states** (mock scenarios): done waits for a second unsure "done"; wrong says what's off, turns
-  the card orange and counts the fix in the recap; not yet stays quiet and gives one hint after ~20 s; can't see
-  asks to be shown.
-- **Push to talk** (tap mode), **History, the share card, a recorded clip and settings**, **AR mode** (a mark pinned
-  in 3D from a frame seen 1.2 s earlier stays on the button, with a stand-in WebXR device), **the access code**.
+The end-to-end tests run at iPhone size on a generated video of a desk, a laptop and a TV remote. Every frame carries
+its number as a barcode, so the tests know exactly where the port is and can measure the marks. On that moving camera,
+marks stay within about 1.6% of the screen width of their target (the median), and turn with the camera to within
+a fraction of a degree. The tests also cover hands, outlines, hands-free, the checks, recording, sharing and settings.
 
-Latest full run: 23/23 and 124/124. Ink on the surface turned with the camera to within 0.08° (median), 0.17° (p90)
-over turns of 6.8°. Marks on the moving camera: the port's arrow median 1.6%, p90 2.4%; the Input
-button's circle median 1.6%, p90 2.3% of the screen's width; in AR, median 1.0%. "Live, scripted" passed 12 runs out
-of 12 (arrow p90 2.3–2.4% each time); it used to fail its p90 limit (7%) about one run in five, after a re-point from
-a frame seen 1.4 s earlier, until the tracker refitted each frame's motion on all its inliers and dropped the points
-that drift from it.
+**Honest status:** everything above has been verified in headless Chromium, including the real MediaPipe models on
+real photos. It hasn't yet been run with real API keys on a real phone. That's what the
+[real-phone checklist](docs/real-phone-checklist.md) and the paid evals are for (see
+[Testing](docs/TECHNICAL.md#testing)).
 
-**The evals (with real keys; every call is paid):**
+## What's next
 
-```bash
-node test/eval-checks.mjs --code YOUR_CODE --models claude-haiku-5-5,claude-sonnet-5-5
-node test/eval-pointing.mjs --code YOUR_CODE
-node test/bench-latency.mjs --code YOUR_CODE
+- **Real phones, real keys:** run the evals for pointing, checks and speed, and tune each job's model to what they show.
+- **Glasses:** the step card and the voice on display glasses (Meta Ray-Ban Display, Even Realities G2), with the
+  phone in your pocket.
+- **iPhone 3D:** a native ARKit app, for marks pinned in 3D on iPhone too (Safari has no WebXR AR).
+
+## Project layout
+
+```
+public/    the web app: app.js (the state machine), marks.js (the ink), tracker.js, hands.js, outline.js,
+           claude-live.js and live.js (the two engines), recorder.js, sharecard.js, lib/ (pure code, unit tested)
+src/       the Cloudflare Worker: routes, access codes, rate limits, providers, prompts, voice, the spending cap
+test/      unit tests, Playwright end-to-end tests, the fake-camera video maker, the evals
+docs/      the technical deep dive, the real-phone checklist, the original build plan, screenshots
+scripts/   vendor.mjs: copies MediaPipe into public/vendor/ on npm install
 ```
 
-- **The check loop** ([`test/checks/README.md`](test/checks/README.md) says exactly what to record: 3 tasks × 4
-  states, and 3 clips): accuracy, false "done" (must be 0), time to verdict, for each model; sent as the phone sends
-  it (a close-up and a thumbnail) when the target's box is labelled.
-- **Pointing** ([`test/pointing/README.md`](test/pointing/README.md)): hit rate, latency and cost for each model and
-  one or two passes, and which to use.
-- **Latency:** let go → first word, and action → verdict, the old way against the new.
+## Credits
 
-**On a real phone:** [`docs/real-phone-checklist.md`](docs/real-phone-checklist.md): the mistake test, no early
-"nice", pointing on five objects, speed, tracking, voice, safety and the cost of a session, in a browser tab and from
-the home-screen icon.
-
-## What's verified and what isn't
-
-- **Verified here:** everything above, in headless Chromium. MediaPipe's real hand landmarker and segmenter, loaded
-  through the app's own `vision.js` (its local copy) with Google's models, on real photos (MediaPipe's own test
-  pictures) and on the test video: hands found and pointing told apart; the ink going under a real hand; a loop
-  following the remote's button. The Live WebSocket endpoint and its `access_token`
-  parameter were checked against Google's real server: a fake token was refused with "Missing or malformed auth
-  token… pass it in an `access_token` query parameter", so the URL and parameter are right. The Worker bundles with
-  `wrangler deploy --dry-run`.
-- **Not verified:**
-  - **A real Claude, Gemini or ElevenLabs call.** There were no API keys here, so the latency, check-loop and
-    pointing numbers have to come from running the evals with yours. The Claude calls use the Anthropic SDK
-    (streaming, structured output, prompt caching, refusal fallback). The ElevenLabs calls follow its official SDK
-    (`@elevenlabs/elevenlabs-js`): the `xi-api-key` header, `/v1/text-to-speech/{voice}/stream` (PCM for the
-    streamed voice), `/v1/speech-to-text` as a multipart upload with `model_id`, and realtime speech-to-text over a
-    WebSocket with a single-use token. Gemini's coordinates follow its documented 0–1000 `[y, x]` and `box_2d`
-    conventions. The message shapes follow
-    Google's `@google/genai` SDK (3.6.1): `setup`, `realtimeInput.audio` / `video` / `text`, `toolResponse`,
-    `sessionResumption`, `auth_tokens` with `bidiGenerateContentSetup`.
-  - **Hand tracking and outlines on a phone.** Their speed there (GPU: tens of milliseconds a look is expected; in
-    headless Chromium, whose GPU is emulated, a look took about 0.5 s and an outline 1.4 s), and how they do in real
-    light with real hands.
-  - **Hands-free in a real room**, on a speaker: how much of showme's voice comes back through the mic.
-  - **AR mode on a real Android phone.** The geometry, hit tests, anchors and camera-image readback are tested
-    against the stand-in device; the WebXR calls follow the spec. Unchecked on real hardware: whether Chrome's
-    camera image lines up exactly with the view (the spec says it does, and the code assumes it), and how ARCore's
-    hit tests behave on real surfaces.
-  - **Sharing and recording on phones.** The share sheet (Web Share with files) and MP4 recording are untested on an
-    iPhone. The download fallback and recording are tested in Chromium.
-  - **How well the real model picks `done_when` moments and frame numbers.** That needs a phone and real tasks.
-  - **iPhone Safari, the home-screen app, Android, AirPods.** Live mode has its own echo guard: while showme talks,
-    quiet mic input is sent as silence, so its own voice doesn't interrupt it.
-- **To do first with real keys:** confirm the model names, run a session, run the three evals (then set
-  `POINT_PROVIDER`, `POINT_PASSES` and `CLAUDE_POINT_MODEL` to what the pointing eval picks, and `CLAUDE_CHECK_MODEL`
-  to Sonnet 5.5 if Haiku does worse on the check loop), and go through
-  [`docs/real-phone-checklist.md`](docs/real-phone-checklist.md).
-
-## Cost, battery and limits
-
-- **What a session costs** is estimated as it goes ([`public/cost.js`](public/cost.js)): every model call's tokens by
-  model, what ElevenLabs said (characters) and heard (seconds), and Gemini Live's tokens, priced from one file,
-  [`public/lib/prices.js`](public/lib/prices.js). It's shown in the `?debug=1` overlay (with the day's spending for
-  the access code, from the server) and kept with each task in History. Gemini's prices depend on your plan: set them
-  in that file (until then its share is left out and the estimate is marked "+").
-- **A daily spending cap per access code** ([`src/spend.js`](src/spend.js)): the server adds up what each code's
-  requests used (the same prices), per UTC day, and once it reaches `DAILY_SPEND_CAP_USD` (default $5; 0 turns it
-  off) that code's paid requests get "Today's limit … is used up" until midnight UTC. `ACCESS_CODE` can list several
-  codes, comma-separated, each with its own cap. It's counted per Worker instance; bind a KV namespace as `SPEND` for
-  one count across all of them. Codes are kept only as a short hash.
-- **Sessions are capped** at `LIVE_SESSION_MINUTES` (5 by default, 1 to 15), Gemini Live and Claude live alike.
-- **Resting:** frames stop going to the model, and checks stop, when nothing's happened for 20 s (nobody talking,
-  nothing moving at the target, nothing from the model), or when there's no task and nobody's talked for 6 s. Pressing
-  the talk button, or a hand at the target, wakes it at once. The status says "Paused".
-- **In the background,** a live session ends and the camera, tracking and checks stop with it; in snapshot mode the
-  camera is let go and comes back when you return.
-- **The tracker** works on a 480 px copy of the video, at most 30 times a second (every other frame on a slow phone),
-  and rests when there's nothing to follow and nothing on its way.
-- **Rate limits** stay as they were: per client, per route (30 asks and 12 live sessions per 10 minutes, and so on),
-  per Worker instance; uncomment `[[ratelimits]]` in `wrangler.toml` for a hard limit across instances. Also set a
-  budget alert with each provider, and change the code after a demo.
-
-## Later
-
-- A native iPhone app with ARKit, for 3D anchors on iPhone (Safari has no WebXR AR). It wasn't built here because
-  it can't be compiled or run without Xcode.
+- **Inspiration:** [Clicky](https://heyclicky.com), the AI buddy that lives by your cursor and points at things.
+- **Max's pen, hand, pointer and look,** ported from [moosausman/max](https://github.com/moosausman/max).
+- **Open source:** [MediaPipe](https://github.com/google-ai-edge/mediapipe) (Apache 2.0),
+  [jsfeat](https://github.com/inspirit/jsfeat) (MIT),
+  [perfect-freehand](https://github.com/steveruizok/perfect-freehand) (MIT), and the fonts Patrick Hand and
+  Excalifont (SIL Open Font License).

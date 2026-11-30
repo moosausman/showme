@@ -120,15 +120,21 @@ export async function renderCard({ shot, question, steps = [], done = false, say
 
   // the footer: the cursor, the name, and whether it was done
   const fy = H - 92;
-  ctx.fillStyle = "#4f8cff";
+  // (Max's pointer, in the logo's colours)
   ctx.save();
   ctx.translate(PAD + 10, fy - 4);
   ctx.rotate((-35 * Math.PI) / 180);
+  const lg = ctx.createLinearGradient(-15, 0, 15, 10);
+  lg.addColorStop(0, "#FFB07C");
+  lg.addColorStop(0.52, "#F2709C");
+  lg.addColorStop(1, "#B07CFF");
+  ctx.fillStyle = lg;
+  ctx.shadowColor = "rgba(242,112,156,0.5)";
+  ctx.shadowBlur = 10;
   ctx.beginPath();
   ctx.moveTo(0, 0);
-  ctx.lineTo(13, 34);
-  ctx.lineTo(0, 28);
-  ctx.lineTo(-13, 34);
+  ctx.lineTo(15, 33);
+  ctx.lineTo(-15, 33);
   ctx.closePath();
   ctx.fill();
   ctx.restore();
