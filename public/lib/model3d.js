@@ -311,7 +311,18 @@ export function flyIn(u) {
  *  `prev`: what this gave last frame (in the same order): each label keeps its spot, carried along with its part, for
  *  as long as it's still clear, and doesn't change sides for a few pixels' move, so labels don't jump about as the
  *  model sways and the phone moves */
-export function layoutLabels(items, box, screen, { gap = 14, spacing = 6, prev = null } = {}) {
+export function layoutLabels(items, box, screen, opts = {}) {
+  // (kept where they were if that's clean; if it leaves some label without a clean place, laid out afresh too, and
+  // whichever's cleaner kept: labels that stay put mustn't keep a muddle going)
+  const kept = layoutOnce(items, box, screen, opts);
+  if (!opts.prev || !kept.untidy) return kept.out;
+  const fresh = layoutOnce(items, box, screen, { ...opts, prev: null });
+  return fresh.untidy < kept.untidy ? fresh.out : kept.out;
+}
+
+/** One go at laying the labels out → { out, untidy: how many couldn't be put anywhere clean } */
+function layoutOnce(items, box, screen, { gap = 14, spacing = 6, prev = null } = {}) {
+  let untidy = 0;
   const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
   const lo = screen.top + 6, hi = screen.H - screen.bottom - 6;
   const out = items.map(() => null);
@@ -418,6 +429,7 @@ export function layoutLabels(items, box, screen, { gap = 14, spacing = 6, prev =
           const near = it.px > x + it.w / 2;
           for (const rightEnd of [near, !near]) {
             if (pass < 3 && !clear(x, top, rightEnd)) continue;
+            if (pass === 3 && !clear(x, top, rightEnd)) untidy++;
             put(i, x, top, up ? "above" : "below", rightEnd, side, row);
             return true;
           }
@@ -441,8 +453,12 @@ export function layoutLabels(items, box, screen, { gap = 14, spacing = 6, prev =
     column(idx.filter(fits), side, true);
     return [side, idx.filter((i) => !fits(i)).sort((a, b) => (side === "left" ? items[a].px - items[b].px : items[b].px - items[a].px))];
   });
-  for (const [side, rest] of sides) column(rest.filter((i) => !stack(i, side)), side, false);
-  return out;
+  for (const [side, rest] of sides) {
+    const left = rest.filter((i) => !stack(i, side));
+    untidy += left.length;
+    column(left, side, false);
+  }
+  return { out, untidy };
 }
 
 const STOP = new Set(["the", "a", "an", "and", "of", "to", "in", "on", "its", "it", "this", "that", "with", "for", "part", "parts", "at", "by", "or"]);

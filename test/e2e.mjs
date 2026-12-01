@@ -2086,6 +2086,14 @@ await test("3D models: 'how does a jet engine work?' builds one in the scene par
     }
     await page.waitForTimeout(40);
   }
+  // (each part lit, recorded in the page as it happens: a slow look from here could miss one)
+  await page.evaluate(() => {
+    const M = window.__showme.models, lit = (window.__lit = []), hl = M.highlight.bind(M);
+    M.highlight = (md, id, ms) => {
+      if (lit[lit.length - 1] !== id) lit.push(id);
+      return hl(md, id, ms);
+    };
+  });
   await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 15000 });
   await page.waitForTimeout(300);
   const look = () => page.evaluate(() => {
@@ -2121,12 +2129,8 @@ await test("3D models: 'how does a jet engine work?' builds one in the scene par
   check(a.spin.join() !== b.spin.join(), "the fan doesn't spin");
   check(a.dot.join() !== b.dot.join(), "the air doesn't flow");
   // the walk through it: each part lights up as it's named (the [phone] built note's answer)
-  const lit = [];
-  for (let i = 0; i < 60 && lit.length < 4; i++) {
-    const hl = (await model()).hl;
-    if (hl && lit[lit.length - 1] !== hl) lit.push(hl);
-    await page.waitForTimeout(200);
-  }
+  await page.waitForFunction(() => window.__lit.length >= 4, null, { timeout: 14000 }).catch(() => {});
+  const lit = await page.evaluate(() => [...window.__lit]);
   await shot(page, "model3d-2-named");
   console.log(`     lit as named: ${lit.join(" → ")}`);
   check(lit.slice(0, 3).join() === "fan,hpc,combustor", `the parts didn't light up as they were named: ${lit.join(", ")}`);
@@ -2142,13 +2146,22 @@ await test("3D models: 'how does a jet engine work?' builds one in the scene par
   // a tap on a label: what its part does, said at once (once it's settled after the turn; the labels move with the
   // model: whichever was under the finger)
   await page.waitForTimeout(700);
-  const fan = await page.evaluate(() => {
-    const md = [...window.__showme.models.items.values()][0];
-    const l = md.labels.find((x) => x.it.spec.id === "fan");
-    return [l.at.x + l.w / 2, l.at.y + l.h / 2];
-  });
-  await page.mouse.click(fan[0], fan[1]);
-  await page.waitForFunction(() => window.__showme.S.partTaps >= 1, null, { timeout: 3000 });
+  // (when the label's showing: on the panning video the model's sometimes partly off the screen, its labels hidden)
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.waitForFunction(() => {
+      const md = [...window.__showme.models.items.values()][0];
+      const l = md.labels.find((x) => x.it.spec.id === "fan");
+      return l?.at && +l.el.style.opacity > 0.4;
+    }, null, { timeout: 6000 });
+    const fan = await page.evaluate(() => {
+      const md = [...window.__showme.models.items.values()][0];
+      const l = md.labels.find((x) => x.it.spec.id === "fan");
+      return [l.at.x + l.w / 2, l.at.y + l.h / 2];
+    });
+    await page.mouse.click(fan[0], fan[1]);
+    if (await page.waitForFunction(() => window.__showme.S.partTaps >= 1, null, { timeout: 1500 }).then(() => true, () => false)) break;
+  }
+  await page.waitForFunction(() => window.__showme.S.partTaps >= 1, null, { timeout: 500 });
   const tapped = await page.evaluate(() => {
     const md = [...window.__showme.models.items.values()][0];
     const p = md.parts.get(window.__showme.S.partTap.id).spec;
@@ -2244,21 +2257,32 @@ await test("3D models: a tank fills its square without being cut off; its wheels
   check(a.wheelX.every((x, i) => i === 0 || x > a.wheelX[i - 1] + 0.1), `the road wheels aren't in a row along the tank: ${a.wheelX.map((x) => x.toFixed(2))}`);
   check(a.pin.join() !== b.pin.join(), "the track's links don't run round");
   check(a.turret.join() !== b.turret.join(), "the turret doesn't turn");
-  const L = a.labels;
-  check(L.length === 7, `the labels: ${L.map((l) => l.id).join(", ")}`);
-  for (const l of L) {
-    check(l.side !== "in" && (l.y + l.h <= a.box.y0 + 1 || l.y >= a.box.y1 - 1 || l.x + l.w <= a.box.x0 + 1 || l.x >= a.box.x1 - 1), `the ${l.id} label is over the tank: ${JSON.stringify(l)}`);
-    for (const o of L) {
-      if (o === l) continue;
-      check(!(l.x < o.x + o.w && o.x < l.x + l.w && l.y < o.y + o.h && o.y < l.y + l.h), `the ${l.id} and ${o.id} labels overlap`);
-      let under = false;
-      for (let k = 1; k < 30; k++) {
-        const x = l.ax + ((l.px - l.ax) * k) / 30, y = l.ay + ((l.py - l.ay) * k) / 30;
-        if (x > o.x + 1 && x < o.x + o.w - 1 && y > o.y + 1 && y < o.y + o.h - 1) under = true;
-      }
-      check(!under, `the ${l.id} label's line runs under the ${o.id} label`);
-    }
+  check(a.labels.length === 7, `the labels: ${a.labels.map((l) => l.id).join(", ")}`);
+  // the labels, frame after frame as it sways: never on the tank or on each other; a line under a label only now and
+  // then (for a frame, while one moves somewhere clearer)
+  let unders = 0;
+  const frames = [a, b];
+  for (let k = 0; k < 6; k++) {
+    await page.waitForTimeout(150);
+    frames.push(await look());
   }
+  for (const f of frames) {
+    let under = null;
+    for (const l of f.labels) {
+      check(l.side !== "in" && (l.y + l.h <= f.box.y0 + 1 || l.y >= f.box.y1 - 1 || l.x + l.w <= f.box.x0 + 1 || l.x >= f.box.x1 - 1), `the ${l.id} label is over the tank: ${JSON.stringify(l)}`);
+      for (const o of f.labels) {
+        if (o === l) continue;
+        check(!(l.x < o.x + o.w && o.x < l.x + l.w && l.y < o.y + o.h && o.y < l.y + l.h), `the ${l.id} and ${o.id} labels overlap`);
+        for (let k = 1; k < 30; k++) {
+          const x = l.ax + ((l.px - l.ax) * k) / 30, y = l.ay + ((l.py - l.ay) * k) / 30;
+          if (x > o.x + 1 && x < o.x + o.w - 1 && y > o.y + 1 && y < o.y + o.h - 1) under = `the ${l.id} label's line runs under the ${o.id} label`;
+        }
+      }
+    }
+    if (under) unders++;
+  }
+  console.log(`     a line under a label in ${unders} of ${frames.length} frames`);
+  check(unders <= 2, `lines ran under labels in ${unders} of ${frames.length} frames`);
   await context.close();
 });
 
