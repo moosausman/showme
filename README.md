@@ -133,6 +133,26 @@ It's a web app, so it opens from a link with no App Store.
       see how it fits together. It stays where it was built as you move the phone.
     </td>
   </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/builder-heart.png" alt="A heart cut open: the blue right atrium and ventricle, the red left side, the valves and the aorta, labelled">
+      <h3>A heart, cut open</h3>
+      Built by the real builder in 8 seconds, the first part on screen in one: the four chambers, the valves and the
+      great vessels, with blood flowing through.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/builder-air-fryer.png" alt="An air fryer cut open: the motor, fan, glowing heating coil, fries in the basket and hot air going round them">
+      <h3>An air fryer</h3>
+      The motor and fan at the top, the glowing heating coil, the fries in the basket, and the hot air going round
+      them.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/builder-watch.png" alt="A watch movement: the blue mainspring, the gold gear train, the escape wheel, the red pallet fork and the balance wheel">
+      <h3>A watch's movement</h3>
+      Asked for a wristwatch, it builds the movement big enough to see: the mainspring, the gears, the escapement and
+      the balance wheel ticking. About 12 cents a model.
+    </td>
+  </tr>
 </table>
 
 **And also:**
@@ -238,7 +258,10 @@ The full story, with every file and every number, is in **[docs/TECHNICAL.md](do
   that say what each part does. Each part is read the moment its line is whole and flies into place in
   [three.js](https://threejs.org) on the phone, in a canvas laid over the video and anchored to the scene by the
   same tracker as the ink. It's framed tightly by its parts' own corners (and how far its moving parts swing), and its
-  labels go beside it, or above and below it when there's no room, with no line under another label.
+  labels go beside it, or above and below it when there's no room, with no line under another label. A casing
+  cut open is turned so its open side faces you, so you always see in. With a real key, ten builds (a heart, a V8,
+  a toilet cistern, a door lock, a bicycle's gears, the inner planets, an air fryer, a wind turbine twice, a watch): the
+  first part on screen in about a second, the whole model in 7 to 9.5 s, about 12 cents each.
 - **A model for each job:** Claude Sonnet plans and talks, Haiku checks steps and points again, and Opus handles
   snapshot answers and a "deep mode".
 
@@ -299,7 +322,7 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (182 unit tests); Playwright with Chromium's fake camera and mic (36 end-to-end tests) |
+| **Tests** | `node:test` (182 unit tests); Playwright with Chromium's fake camera and mic (37 end-to-end tests) |
 
 ## Testing
 

@@ -521,7 +521,9 @@ being written). With keys, the artist draws whatever you ask.
   is on the screen rather than hidden, and goes on with the scene from there. three.js (a 147 KB bundle of only what's used, loaded the
   first time it's needed) draws it in a WebGL canvas over the video, in the mark's square. Each part flies into place
   as it comes (one after another, overshooting a little); a group is in place at once, so the parts that go in it fly
-  into a settled place. Ink outlines (back faces pushed out a pixel or two), a studio light, a soft shadow under it.
+  into a settled place. A lathe cut open ("arc") is swept so its gap faces the way the model's first seen, whatever
+  way the builder turned it: the builder can't know which side three.js leaves open, and on its first real run it
+  turned an air fryer's casing and a heart's wall so their open sides faced away, hiding everything inside. Ink outlines (back faces pushed out a pixel or two), a studio light, a soft shadow under it.
   Everything that moves in the real thing moves: a row's copies each move on their own (wheels on their own axles,
   pistons in turn), and flows' dots run along their tubes.
 - **Framed tightly:** the camera fits every corner of every part's own box (a row by its first and last copies, a
@@ -770,7 +772,7 @@ Fable 5.2 falling back to Opus) and `/api/build`.
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-36 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+37 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
 side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
 frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
 each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
@@ -791,7 +793,9 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   (no ink), a tap says what a part does, a double tap pulls it apart; the eraser clears it. Through the server: the
   phone streams `/api/build`, counts its cost, and the live model is told the numbered parts. A tank: it fills its
   square without being cut off, its wheels each turn, its tracks run round, its turret turns, and its labels sit above
-  and below it, clear of it and of each other, no line under another label.
+  and below it, clear of it and of each other, no line under another label. An air fryer the real builder wrote,
+  its casing turned the wrong way by it, still shows its inside: none of its parts' labels hidden behind the casing
+  (all six were, before the gap was turned to the viewer).
 - **Labels:** "what are all these ports?": five labels written one after another by the pen, none on another, each
   line on its own port (from the video's truth, which has every port), staying on them; tapped, one is named.
 - **The hello:** the first time (`?hello=1`), the model's told, the buddy says hi and labels three things it sees,
@@ -889,6 +893,14 @@ the home-screen icon.
 
 ## What's verified and what isn't
 
+- **The builder, with a real key** (Opus 5.5, low effort, fast mode): ten models: a heart, a V8, a toilet cistern, a
+  door lock, a bicycle drivetrain, the inner planets, an air fryer, a wind turbine (twice) and a watch. All built
+  whole: 15 to 21 parts and 6 to 8 labels each, the first text in 0.2 to 0.75 s, the first part in 0.65 to 1.13 s,
+  the whole model in 6.8 to 9.5 s, 2,300 to 3,400 tokens written, $0.09 to $0.16 each ($1.24 for all ten). What
+  that first run found, and what was done: casings cut open but turned the wrong way (the renderer now turns the
+  gap to the viewer); a wind turbine true to scale, its gearbox and generator specks (the brief now says to build
+  the part where the work happens, close up: it built the nacelle cut open); labels left behind by planets going
+  round (they follow them now). The heart, lock, cistern, V8, drivetrain, watch and air fryer read clearly.
 - **Verified here:** everything above, in headless Chromium. MediaPipe's real hand landmarker and segmenter, loaded
   through the app's own `vision.js` (its local copy) with Google's models, on real photos (MediaPipe's own test
   pictures) and on the test video: hands found and pointing told apart; the ink going under a real hand; a loop
@@ -900,10 +912,8 @@ the home-screen icon.
   - **The artist with a real model.** Its prompt, the stream reader and the pen are tested with a canned drawing and
     stand-in streams; how good and how quick real drawings are (and whether fast mode's open to your account) needs
     keys. `node test/serve.mjs`, then ask for a drawing; `?debug=1` shows the last one.
-  - **The builder with a real model.** The same for 3D models: the brief, the reader and the renderer are tested with
-    the two hand-written models; how good, how true and how quick a real model's are needs keys. three.js's speed on
-    a phone too (in headless Chromium, drawing the tank took about 8 ms a frame, but on a software GPU, which says
-    little about a phone's).
+  - **three.js on a phone.** In headless Chromium, drawing the tank took about 8 ms a frame, but on a software GPU,
+    which says little about a phone's.
   - **A real Claude, Gemini or ElevenLabs call.** There were no API keys here, so the latency, check-loop and
     pointing numbers have to come from running the evals with yours. The Claude calls use the Anthropic SDK
     (streaming, structured output, prompt caching, refusal fallback). The ElevenLabs calls follow its official SDK

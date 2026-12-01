@@ -209,7 +209,7 @@ export class Models3D {
   // ---------------------------------------------------------------- a part
 
   /** A part's geometry (its own, in its own frame), or null for a group */
-  geometry(p) {
+  geometry(p, { phiStart = 0 } = {}) {
     switch (p.shape) {
       case "box": {
         const [w, h, d] = p.size;
@@ -238,7 +238,7 @@ export class Models3D {
       case "capsule":
         return new T.CapsuleGeometry(p.r, p.h, 8, 24);
       case "lathe":
-        return new T.LatheGeometry(p.profile.map(([r, y]) => new T.Vector2(r, y)), 64, 0, rad(p.arc));
+        return new T.LatheGeometry(p.profile.map(([r, y]) => new T.Vector2(r, y)), 64, phiStart, rad(p.arc));
       case "extrude": {
         const s = new T.Shape(p.outline.map(([x, y]) => new T.Vector2(x, y)));
         for (const h of p.holes || []) s.holes.push(new T.Path(h.map(([x, y]) => new T.Vector2(x, y))));
@@ -257,6 +257,27 @@ export class Models3D {
       default:
         return null;
     }
+  }
+
+  /** Where a cut-open lathe's sweep starts so its gap faces the way the model's first seen (the model can't know which
+   *  side three.js leaves open, so whatever it turned it to, the inside shows): the view's direction in the part's own
+   *  frame (its turn and those of the parts it hangs from, in their places), and the gap centred on it */
+  cutFacing(md, p) {
+    if (p.shape !== "lathe" || !(p.arc < 359) || p.repeat) return 0;
+    const q = new T.Quaternion();
+    const chain = [];
+    for (let id = p.parent; id; id = md.parts.get(id)?.spec.parent) {
+      const c = md.parts.get(id);
+      if (!c) break;
+      chain.unshift(c);
+    }
+    for (const c of chain) q.multiply(c.base.quat);
+    q.multiply(new T.Quaternion().setFromEuler(new T.Euler(rad(p.rot[0]), rad(p.rot[1]), rad(p.rot[2]), "XYZ")));
+    const yaw = rad(md.view?.yaw ?? -32), pitch = rad(md.view?.pitch ?? 18);
+    const toCam = new T.Vector3(Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw)).applyQuaternion(q.invert());
+    // (three.js sweeps a lathe from +z towards +x: x = r sin φ, z = r cos φ; the gap's middle is at start + π + arc/2)
+    if (Math.hypot(toCam.x, toCam.z) < 1e-3) return 0;
+    return Math.atan2(toCam.x, toCam.z) - Math.PI - rad(p.arc) / 2;
   }
 
   /** A toothed wheel: its outline (trapezoid teeth round a circle), with its hole, pushed out to its depth */
@@ -330,7 +351,7 @@ export class Models3D {
     const holder = new T.Group(); // (the part: its transform; inside, its copies)
     holder.name = p.id;
     holder.userData.part = p.id;
-    const geo = this.geometry(p);
+    const geo = this.geometry(p, { phiStart: this.cutFacing(md, p) });
     const meshes = [];
     // (a row's step is in the same frame as the part's place: undo the part's own turn and size to line copies up in it)
     const turn = new T.Quaternion().setFromEuler(new T.Euler(rad(p.rot[0]), rad(p.rot[1]), rad(p.rot[2]), "XYZ"));
@@ -442,26 +463,18 @@ export class Models3D {
     }
   }
 
-  /** Where a part's label points: the middle of its first copy as it is now, but not carried round by a spin (its own
-   *  or what it hangs from: a fan's blade, a wheel's spoke), which would send the label bobbing round with it; a sway,
-   *  a turret's turn, is followed */
+  /** Where a part's label points: its first copy's middle as it is now, following it as it moves (a planet in its
+   *  orbit); for a ring of copies (fan blades, bolts round a flange), a steady spot up the ring, so the label doesn't
+   *  bob round with whichever blade came first */
   labelPoint(md, it) {
-    const mesh = it.meshes[0];
-    if (!mesh) return this.partCenter(it);
-    const chain = [];
-    for (let h = it.holder; h && h !== md.root; h = h.parent) {
-      const c = h.userData.part && md.parts.get(h.userData.part);
-      if (c) chain.unshift(c);
+    if (!it.spec.repeat?.around || it.meshes.length < 2) return this.partCenter(it);
+    const b = new T.Box3();
+    for (const m of it.meshes) {
+      m.updateMatrixWorld(true);
+      b.union(m.geometry.boundingBox.clone().applyMatrix4(m.matrixWorld));
     }
-    const M = md.root.matrixWorld.clone(), m = new T.Matrix4();
-    for (const c of chain) {
-      const h = c.holder, mv = c.spec.move;
-      const spins = mv && (mv.kind === "spin" || mv.kind === "orbit") && !c.spec.repeat?.step;
-      M.multiply(m.compose(spins && mv.kind === "orbit" ? c.base.pos : h.position, spins ? c.base.quat : h.quaternion, h.scale));
-    }
-    mesh.updateMatrixWorld(true);
-    const inHolder = it.holder.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
-    return mesh.geometry.boundingBox.getCenter(new T.Vector3()).applyMatrix4(M.multiply(inHolder));
+    const c = b.getCenter(new T.Vector3()), size = b.getSize(new T.Vector3());
+    return c.add(new T.Vector3(0, size.y * 0.32, 0));
   }
 
   /** The middle of a part as it is now (world: the model's frame): its first copy's */

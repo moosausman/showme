@@ -832,7 +832,8 @@ Shapes (round shapes have their axis along y; turn them with "rot": a shaft alon
   "arc" (degrees, 360 for a whole ring)
 - "capsule": "r", "h" (the straight part's length)
 - "lathe": a shape turned round the y axis from its outline: "profile": [[radius, y], ...] from bottom to top (a
-  vase, a bottle, a nose cone, an engine's casing, a bell); "arc": less than 360 to cut it open and show inside
+  vase, a bottle, a nose cone, an engine's casing, a bell); "arc": less than 360 to cut it open and show inside (the
+  open side is turned to face the viewer for you: no need to turn it yourself)
 - "extrude": a flat outline pushed into a solid: "outline": [[x, y], ...] in the x-y plane, "depth" (along z,
   centred), "holes": [[[x, y], ...]] (optional), "bevel" (optional): brackets, plates, blades, letters' shapes, a
   key's profile, a wing's section
@@ -863,8 +864,12 @@ Shapes (round shapes have their axis along y; turn them with "rot": a shaft alon
 Make it clear and beautiful:
 - True structure: the real parts in their real places and proportions, joined as they really are, so it's
   unmistakably the thing. Not a toy or a blob: a clear, accurate diagram.
-- Show what matters. If the important parts are inside, cut the casing open ("arc": 240 to 300 on a lathe, the open
-  side towards the viewer) or make it glass ("opacity": 0.2 to 0.35). Nothing important hidden behind something else.
+- Show what matters. If the important parts are inside, cut the casing open ("arc": 240 to 300 on a lathe) or make
+  it glass ("opacity": 0.2 to 0.35); a casing that isn't a lathe (a box, a cylinder) is glass. Nothing important
+  hidden behind something else.
+- The parts that do the work big enough to see and tap, a tenth of the model's size at least: if they're small in the
+  real thing (the gearbox up in a wind turbine's nacelle, a watch's gears), build the part they're in, close up and
+  cut open, with just enough of the rest to say where it is, not the whole thing at its real scale.
 - Colour that means something: cold blue, hot orange to red, fuel or fat yellow, blood red (oxygen-poor blue),
   electrical yellow, moving parts lighter than the frame. Real materials: metal "metal": 0.7 to 0.9, "rough": 0.3;
   plastic and paint "metal": 0, "rough": 0.5; glass "opacity": 0.25, "rough": 0.1; living tissue "metal": 0,

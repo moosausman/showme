@@ -2286,6 +2286,25 @@ await test("3D models: a tank fills its square without being cut off; its wheels
   await context.close();
 });
 
+await test("3D models: one cut open shows its inside to the camera whichever way it was turned (an air fryer the real builder wrote, its casing turned 135° by it): its inner parts' labels aren't hidden behind the casing", async () => {
+  const { context, page } = await phone();
+  await page.route("**/__test/fryer.json", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ name: "fryer", events: [{ at: 300, type: "tool", name: "build_model", seenAgo: 200, args: { step: 0, subject: "an air fryer, cut open", focus: "how hot air cooks the food", at: [470, 500] } }], replies: {} }) }));
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/fryer.json&buildrate=40`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 20000 });
+  await page.waitForTimeout(800);
+  const seen = await page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    return md.labels.map((l) => ({ id: l.it.spec.id, hidden: l.line.classList.contains("behind") }));
+  });
+  await shot(page, "model3d-5-cutaway");
+  const hidden = seen.filter((l) => l.hidden).map((l) => l.id);
+  console.log(`     ${seen.length} labels; hidden behind something: ${hidden.join(", ") || "none"}`);
+  check(seen.length === 6 && hidden.length <= 1, `its inside isn't showing: ${hidden.length} of ${seen.length} labels hidden (${hidden.join(", ")})`);
+  await context.close();
+});
+
 await test("clear: the eraser wipes the drawings, the note and the labels (stopping a drawing that's still coming), keeps the step's arrow, and goes away", async () => {
   const { context, page } = await phone();
   await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-clear.json&artrate=400`);
