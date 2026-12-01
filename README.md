@@ -153,6 +153,28 @@ It's a web app, so it opens from a link with no App Store.
       the balance wheel ticking. About 12 cents a model.
     </td>
   </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/guide-stuck.png" alt="Not quite, still the USB-C port: a 3D model of the laptop's side shows the HDMI plug going into the glowing HDMI port, and the real port is pointed at">
+      <h3>Shows you how when you're stuck</h3>
+      Get the same step wrong twice and it stops repeating itself. It builds the thing in front of you with the part
+      you need glowing and the move shown on it, over and over (the plug going in), then points at the same part on
+      your real one.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/guide-pi.png" alt="A Raspberry Pi from below, its microSD slot glowing and the card sliding in: Contacts facing the board, slide it straight in">
+      <h3>"The SD card won't go in"</h3>
+      A Raspberry Pi from underneath, the slot glowing and the card sliding in, contacts facing the board, until it
+      clicks. Built by the real builder in under five seconds.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/model3d-drawn-in.png" alt="An air fryer being built: a heating coil arriving as a white ink drawing before its colour washes in">
+      <h3>Drawn in by the pen</h3>
+      Not a stock 3D render: every part arrives as an ink drawing on paper and its colour washes in. The ink is
+      hand-drawn and lives, cut-open casings show solid walls like a textbook cutaway, and showme's pointer flies to
+      each part as it's explained.
+    </td>
+  </tr>
 </table>
 
 **And also:**
@@ -192,6 +214,8 @@ Then open one of these:
 | <http://127.0.0.1:8787/?mock=live&script=mock/art-script.json> | "Draw a dragon on the wall": the artist's drawing, drawn in stroke by stroke (a canned one: with keys, it draws whatever you ask) |
 | <http://127.0.0.1:8787/?mock=live&script=mock/tank-script.json> | "How does a tank work?": a 3D tank built in the scene, then walked through part by part. Drag it, tap a part, double-tap to take it apart (a canned model: with keys, it builds whatever you ask) |
 | <http://127.0.0.1:8787/?mock=live&script=mock/model-script.json> | The same with a jet engine, cut open: the fan spins and the air flows through it |
+| <http://127.0.0.1:8787/?mock=live&script=mock/pi-script.json> | "The SD card won't go in": a Raspberry Pi built from below, its slot glowing, the card sliding in (the real builder's model) |
+| <http://127.0.0.1:8787/?mock=live&scenario=stuck> | The HDMI plug in the wrong port twice: shown how on a model of the laptop's side, then pointed at on the real one |
 | <http://127.0.0.1:8787/?mock=1> | Snapshot mode with a canned answer |
 
 Phones only allow the camera over HTTPS (or on localhost). To try it on your phone, deploy it (below) or use a
@@ -261,7 +285,10 @@ The full story, with every file and every number, is in **[docs/TECHNICAL.md](do
   labels go beside it, or above and below it when there's no room, with no line under another label. A casing
   cut open is turned so its open side faces you, so you always see in. With a real key, ten builds (a heart, a V8,
   a toilet cistern, a door lock, a bicycle's gears, the inner planets, an air fryer, a wind turbine twice, a watch): the
-  first part on screen in about a second, the whole model in 7 to 9.5 s, about 12 cents each.
+  first part on screen in about a second, the whole model in 7 to 9.5 s, about 12 cents each. Stuck on a step (two
+  wrong tries), it builds the thing to show how: the part to act on glowing, the plug, card, button or key moving as
+  it should, then the same part pointed at on the real one. In showme's own hand: parts drawn in ink on paper, then
+  coloured in; the ink hand-drawn, a little uneven and alive; and the pointer at each part as it's explained.
 - **A model for each job:** Claude Sonnet plans and talks, Haiku checks steps and points again, and Opus handles
   snapshot answers and a "deep mode".
 
@@ -322,7 +349,7 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (182 unit tests); Playwright with Chromium's fake camera and mic (37 end-to-end tests) |
+| **Tests** | `node:test` (185 unit tests); Playwright with Chromium's fake camera and mic (38 end-to-end tests) |
 
 ## Testing
 

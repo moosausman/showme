@@ -462,6 +462,8 @@ function runTool(name, args) {
       S.judge = newJudge(performance.now());
       S.wrong = null;
       S.fixes = 0;
+      S.misses = {};
+      S.shownFor = null;
       S.recap = "";
       marks.clear();
       renderCard();
@@ -568,7 +570,8 @@ function runTool(name, args) {
       if (!subject) return { ok: false, error: "a model needs a subject: what to build" };
       const frame = grabber.pick(Number(args.frame), LAG_MS);
       const step = Number.isFinite(Number(args.step)) ? Math.round(Number(args.step)) : S.steps.length ? S.current + 1 : 0;
-      startModel({ subject, focus: String(args.focus || "").slice(0, 200), at: args.at }, frame, step);
+      const said = (v, n) => String(v || "").replace(/\s+/g, " ").trim().slice(0, n);
+      startModel({ subject, focus: said(args.focus, 200), at: args.at, show: said(args.show, 200), target: said(args.target, 100) }, frame, step);
       marks.setDim(false);
       return { ok: true, building: subject, note: "it's being built on their screen now, part by part; you'll get a [phone] built note with its parts when it's done" };
     }
@@ -602,14 +605,15 @@ const builders = () => MOCK === "live" || !!S.server?.builder;
  *  in view; the middle of the clear part of the screen if it didn't say), the buddy flies there, and the builder's
  *  parts are built into it one at a time as they're written (builder.js, model3d.js). With the frame they're looking
  *  at, so a model of the thing in front of them can look like it. One at a time: a new one replaces the last. */
-async function startModel({ subject, focus = "", at = null }, frame, step) {
+async function startModel({ subject, focus = "", at = null, show = "", target = "" }, frame, step) {
   marks.clear((m) => !!m.model3d);
   const map = marks.map(), safe = insets();
   let [u, v] = Array.isArray(at) && at.length >= 2 && at.every(Number.isFinite) ? [at[1] / 1000, at[0] / 1000] : toImage(map, map.W / 2, (safe.top + map.H - safe.bottom) / 2);
   u = Math.min(0.95, Math.max(0.05, u));
   v = Math.min(0.95, Math.max(0.05, v));
   const m = marks.add({ kind: "sketch", x: u, y: v, shapes: [], model: { subject } }, { ref: frame?.ref ?? null, step });
-  const md = models.start(m, { subject });
+  const md = models.start(m, { subject, show, target });
+  if (show) S.shownFor = step;
   const ctl = new AbortController();
   m.model3d.cancel = () => ctl.abort();
   S.building = (S.building || 0) + 1;
@@ -619,7 +623,7 @@ async function startModel({ subject, focus = "", at = null }, frame, step) {
   try {
     const image = MOCK ? null : await spotShot(video, { x0: 0, y0: 0, x1: 1, y1: 1 }, 640).catch(() => null);
     const info = await buildModel({
-      body: { subject, focus, image: image || undefined, ...claudeChoice(S.settings, "build") },
+      body: { subject, focus, ...(show ? { show, target } : {}), image: image || undefined, ...claudeChoice(S.settings, "build") },
       stream: apiStream,
       mock: MOCK === "live",
       rate: Number(params.get("buildrate")) || 0,
@@ -661,6 +665,12 @@ function modelBuilt(md) {
   const parts = models.labelsOf(md);
   if (!parts.length || S.mode !== "live" || !client?.ready) return;
   const list = parts.map((p) => `${p.n}. ${p.text}`).join(", ");
+  // (showing them how to do a step: say how, on the model, then point at the same part on theirs)
+  if (md.how) {
+    const target = (md.actOn || md.parts.get(md.targetId)?.spec.label?.text || "that part").replace(/^the /i, "");
+    client.sendText(`[phone] built: your 3D model of ${md.title} is on their screen now, showing how to ${md.how}: the ${target} glowing yellow and the move shown on it, over and over (its parts: ${list}). Say how in one or two short sentences, naming the ${target}, then call point_at for the ${target} on their real one, so they can do it. Then stop and let them try.`);
+    return;
+  }
   client.sendText(`[phone] built: your 3D model of ${md.title} is on their screen now, its key parts numbered: ${list}. Walk them through it now: name each part in that order, one short sentence each on what it does (each lights up as you say its name). No more than 30 seconds in all.`);
 }
 
@@ -854,8 +864,20 @@ function onCheck(v) {
       S.task.fixes = S.fixes;
       keepTask();
     }
-    if (S.engine === "gemini") client?.sendText(`[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Tell them exactly that in one short sentence and call point_at for the right target again.`);
-    else {
+    S.misses ||= {};
+    S.misses[n] = (S.misses[n] || 0) + 1;
+    const stuck = S.misses[n] >= 2 && S.shownFor !== n && builders();
+    if (stuck) S.stuckAt = n;
+    if (S.engine === "gemini") client?.sendText(stuck ? stuckNote(n, d.text) : `[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Tell them exactly that in one short sentence and call point_at for the right target again.`);
+    else if (stuck) {
+      // (the second time on this step: not the same words again, but shown how, on a model of the thing)
+      const text = d.text;
+      aboutTheStep(() => {
+        playClip("wrong");
+        tell(text);
+        client?.sendText(stuckNote(n, text));
+      });
+    } else {
       const text = d.text;
       aboutTheStep(() => {
         if (S.engine === "claude") playClip("wrong");
@@ -875,6 +897,11 @@ function onCheck(v) {
     aboutTheStep(() => tell(text, "show"));
   }
   return d;
+}
+
+/** The note when someone's got the same step wrong twice: show them how, on a 3D model of the thing, then on theirs */
+function stuckNote(n, text) {
+  return `[phone] stuck: That's the second time step ${n} has gone wrong ("${text}"). Saying it again won't help: show them how. Call build_model with subject (the thing they're working on, as it is in front of them), show (what to do on it, in a few words) and target (the part they act on), and say one short line while it builds, like "Here, let me show you." A [phone] built note comes when it's ready.`;
 }
 
 /** Something to say about the step the moment a look finds it (done, or something's off), with showme maybe still
@@ -2859,7 +2886,11 @@ function drawOnce(now) {
   marks.frame(now);
   models.frame(now, insets());
   // (while a model's being built, the buddy's at the part that's landing)
-  buddy.frame(S.phase === "idle" ? null : marks.lead(), now, models.pen || marks.pen);
+  // (once one's built: beside the part being talked about; showing how, beside the part to act on, while that's the
+  // step they're on)
+  const ml = models.lead;
+  const byModel = ml && (ml.talk || !S.steps.length || ml.mark.step === S.current + 1);
+  buddy.frame(S.phase === "idle" ? null : byModel ? ml : marks.lead(), now, models.pen || marks.pen);
   penSound(now);
   placeReticle(now);
   updateStatus();

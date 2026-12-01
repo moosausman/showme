@@ -1,0 +1,20 @@
+{
+  "name": "Stuck on a step: shown how on a 3D model (a Raspberry Pi's microSD card, the real builder's model)",
+  "events": [
+    { "at": 400, "type": "user-text", "text": "I've tried three times and the SD card just won't go in." },
+    { "at": 900, "type": "model-text", "text": "Here, let me show you on a model." },
+    {
+      "at": 1000,
+      "type": "tool",
+      "name": "build_model",
+      "seenAgo": 500,
+      "args": { "step": 0, "subject": "a Raspberry Pi 5 board, seen from below at the end with the microSD card slot, and a microSD card", "show": "slide the microSD card into the slot under the board, contacts facing the board, until it clicks", "target": "the microSD card slot", "at": [470, 500] }
+    }
+  ],
+  "replies": {
+    "built": [
+      { "at": 300, "type": "model-text", "text": "The slot's underneath, right at the end: the one glowing yellow." },
+      { "at": 2800, "type": "model-text", "text": "Contacts facing the board, slide it straight in, and push until it clicks." }
+    ]
+  }
+}

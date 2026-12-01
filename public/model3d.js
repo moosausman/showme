@@ -9,7 +9,7 @@
 //   pull it apart and see inside; left alone, it turns gently to and fro
 // - an ink outline round each part, so it looks drawn, in the app's hand, rather than rendered
 // One WebGL canvas for every model: each is drawn into its own square of it, from its own camera.
-import { flyIn, labelWords, lastNamed, layoutLabels, moveAt } from "./lib/model3d.js";
+import { DEMO_MOVES, flyIn, labelWords, lastNamed, layoutLabels, moveAt } from "./lib/model3d.js";
 import { turnOf } from "./lib/surface.js";
 
 let T = null; // three.js: loaded when the first model's asked for (public/vendor/three.min.js)
@@ -22,6 +22,9 @@ const INK = [0.106, 0.094, 0.157]; // the outline's colour (linear RGB)
 const OUTLINE_PX = 1.7;
 const HILITE = 0xf2709c; // a part being talked about (the app's pink)
 const GHOST = { opacity: 0.24, tint: 0xe4ebf5, mix: 0.6 }; // ...and the rest then: faint, and paler (a dark model still shows)
+const TARGET = 0xffd23f; // the part to act on, when it's showing someone how: a highlighter's yellow, glowing on and off
+const PAPER = 0xfbf7ef; // a part as it's first drawn in: the paper, ink round it, before its colour washes in
+const BOIL_FPS = 8; // the ink's wobble, redrawn this often, as a hand-drawn line is (not while motion's reduced)
 const HILITE_MS = 2400;
 const TAP = { ms: 350, px: 9, doubleMs: 300 };
 const FOV = 28;
@@ -58,8 +61,9 @@ export class Models3D {
 
   /** A model's begun (its mark is up): three.js loads if it hasn't, its scene's set up; parts can come before that
    *  (they wait) */
-  start(mark, { subject = "" } = {}) {
-    const md = { mark, subject, title: subject, view: { yaw: -32, pitch: 18 }, parts: new Map(), order: [], queue: [], ready: false, done: false, last: 0, yaw: -32, pitch: 18, zoom: 1, touchedAt: 0, explode: 0, explodeTo: 0, hilite: null, labels: [], center: null, radius: 0, born: performance.now(), builtAt: 0 };
+  start(mark, { subject = "", show = "", target = "" } = {}) {
+    // (how: what it's showing them how to do, if anything; actOn: the part they act on, as asked for)
+    const md = { mark, subject, how: show, actOn: target, targetId: null, title: subject, view: { yaw: -32, pitch: 18 }, parts: new Map(), order: [], queue: [], ready: false, done: false, last: 0, yaw: -32, pitch: 18, zoom: 1, touchedAt: 0, explode: 0, explodeTo: 0, hilite: null, labels: [], center: null, radius: 0, born: performance.now(), builtAt: 0 };
     this.items.set(mark, md);
     this.stats.models++;
     loadThree().then(() => {
@@ -280,6 +284,37 @@ export class Models3D {
     return Math.atan2(toCam.x, toCam.z) - Math.PI - rad(p.arc) / 2;
   }
 
+  /** A cut-open lathe's wall: its inside (the outline a wall's thickness in) and the two faces where it's cut */
+  cutaway(p, phiStart) {
+    const maxR = Math.max(...p.profile.map(([r]) => r));
+    const w = Math.min(0.05, Math.max(0.012, maxR * 0.06));
+    const inside = p.profile.map(([r, y]) => [Math.max(0, r - w), y]);
+    const inner = new T.LatheGeometry(inside.map(([r, y]) => new T.Vector2(r, y)), 64, phiStart, rad(p.arc));
+    const pos = [];
+    for (const phi of [phiStart, phiStart + rad(p.arc)]) {
+      const sx = Math.sin(phi), cz = Math.cos(phi);
+      for (let j = 0; j + 1 < p.profile.length; j++) {
+        const [r0, y0] = p.profile[j], [r1, y1] = p.profile[j + 1], q0 = inside[j][0], q1 = inside[j + 1][0];
+        const A = [r0 * sx, y0, r0 * cz], B = [r1 * sx, y1, r1 * cz], C = [q1 * sx, y1, q1 * cz], D = [q0 * sx, y0, q0 * cz];
+        pos.push(...A, ...B, ...C, ...A, ...C, ...D);
+      }
+    }
+    const caps = new T.BufferGeometry();
+    caps.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+    caps.computeVertexNormals();
+    for (const g of [inner, caps]) g.computeBoundingBox();
+    return { inner, caps };
+  }
+
+  /** The faces where a part's cut open: its colour, lighter and matt, as a cutaway drawing shades a section */
+  sectionMaterial(p) {
+    const m = new T.MeshStandardMaterial({ color: new T.Color(p.color).lerp(new T.Color(0xffffff), 0.42), roughness: 0.85, metalness: 0, side: T.DoubleSide, transparent: p.opacity < 0.999, opacity: p.opacity, depthWrite: p.opacity > 0.6 });
+    m.userData.opacity = p.opacity;
+    m.userData.glow = 0;
+    m.userData.color = m.color.clone();
+    return m;
+  }
+
   /** A toothed wheel: its outline (trapezoid teeth round a circle), with its hole, pushed out to its depth */
   gearGeometry(p) {
     const s = new T.Shape();
@@ -322,6 +357,7 @@ export class Models3D {
     });
     m.userData.opacity = p.opacity;
     m.userData.glow = p.glow;
+    m.userData.color = m.color.clone();
     return m;
   }
 
@@ -329,14 +365,18 @@ export class Models3D {
   outlineMaterial() {
     if (this.inkMat) return this.inkMat;
     this.inkMat = new T.ShaderMaterial({
-      uniforms: { px: { value: OUTLINE_PX }, res: { value: new T.Vector2(512, 512) }, ink: { value: new T.Color(...INK) }, alpha: { value: 1 } },
-      vertexShader: `uniform float px; uniform vec2 res;
+      uniforms: { px: { value: OUTLINE_PX }, res: { value: new T.Vector2(512, 512) }, ink: { value: new T.Color(...INK) }, alpha: { value: 1 }, boil: { value: 0 } },
+      // (the ink as a pen draws it: a little thicker here and thinner there, and, like a hand-drawn line in an
+      // animation, drawn afresh a few times a second, so it lives)
+      vertexShader: `uniform float px; uniform vec2 res; uniform float boil;
+        float hash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 45.164))) * 43758.5453); }
         void main() {
           vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
           vec3 n = normalize(normalMatrix * normal);
           vec2 dir = (projectionMatrix * vec4(n, 0.0)).xy;
           float l = length(dir);
-          if (l > 1e-5) clip.xy += dir / l * px * 2.0 / res * clip.w;
+          float w = 0.72 + 0.62 * hash(floor(position * 37.0) + boil);
+          if (l > 1e-5) clip.xy += dir / l * px * w * 2.0 / res * clip.w;
           gl_Position = clip;
         }`,
       fragmentShader: `uniform vec3 ink; uniform float alpha; void main() { gl_FragColor = vec4(ink, alpha); }`,
@@ -351,7 +391,8 @@ export class Models3D {
     const holder = new T.Group(); // (the part: its transform; inside, its copies)
     holder.name = p.id;
     holder.userData.part = p.id;
-    const geo = this.geometry(p, { phiStart: this.cutFacing(md, p) });
+    const phiStart = this.cutFacing(md, p);
+    const geo = this.geometry(p, { phiStart });
     const meshes = [];
     // (a row's step is in the same frame as the part's place: undo the part's own turn and size to line copies up in it)
     const turn = new T.Quaternion().setFromEuler(new T.Euler(rad(p.rot[0]), rad(p.rot[1]), rad(p.rot[2]), "XYZ"));
@@ -382,6 +423,17 @@ export class Models3D {
         }
         holder.add(copy);
         meshes.push(mesh);
+        // (cut open: a wall with a thickness, its inside and the faces where it's cut, as a cutaway drawing shows them)
+        if (p.shape === "lathe" && p.arc < 359 && !p.repeat) {
+          const { inner, caps } = this.cutaway(p, phiStart);
+          const wall = new T.Mesh(inner, mat);
+          const face = new T.Mesh(caps, this.sectionMaterial(p));
+          for (const x of [wall, face]) {
+            x.userData.part = p.id;
+            copy.add(x);
+            meshes.push(x);
+          }
+        }
         // (the ink round it, if it's solid enough to have an edge)
         if (p.opacity >= 0.6 && p.shape !== "tube") {
           const ink = new T.Mesh(geo, this.outlineMaterial());
@@ -423,6 +475,7 @@ export class Models3D {
       }
     }
     const it = { spec: p, holder, meshes, base, step, flow, t0: Math.max(now, md.last + STAGGER_MS), landed: 0, from: null };
+    if (p.target && !md.targetId) md.targetId = p.id;
     // (a group has no shape to fly in: it's in its place at once, so the parts that go in it fly into a settled place)
     if (!geo) it.t0 = now - BUILD_MS;
     else md.last = it.t0;
@@ -456,10 +509,12 @@ export class Models3D {
     const k = 0.35 + 0.65 * Math.min(1.04, e);
     h.scale.copy(it.base.scale).multiplyScalar(k);
     const a = Math.min(1, u * 2.2);
-    for (const m of it.meshes) {
-      const mat = m.material;
+    // (drawn in first, paper inside its ink, then its colour washes in, as the pen colours in a drawing)
+    const wash = Math.min(1, Math.max(0, (u - 0.3) / 0.55));
+    for (const mat of new Set(it.meshes.map((m) => m.material))) {
       mat.transparent = a < 1 || mat.userData.opacity < 0.999;
       mat.opacity = mat.userData.opacity * a;
+      if (mat.userData.color) mat.color.set(PAPER).lerp(mat.userData.color, wash * wash * (3 - 2 * wash));
     }
   }
 
@@ -607,6 +662,7 @@ export class Models3D {
   /** Every animation frame: each model animated and drawn into its square, its labels placed */
   frame(now = performance.now(), screen = null /* {top, bottom}: the clear part of the screen */) {
     this.pen = null;
+    this.lead = null;
     if (!this.items.size || !this.renderer) return;
     const t0 = performance.now();
     const r = this.renderer;
@@ -679,6 +735,7 @@ export class Models3D {
       r.clearDepth();
       r.render(md.scene, cam);
       this.pen = this.penFor(md) || this.pen;
+      this.lead = this.leadFor(md, now) || this.lead;
       this.placeLabels(md, at, scr, now);
       this.placeHint(md, at, now, scr);
     }
@@ -757,10 +814,16 @@ export class Models3D {
     for (const it of md.parts.values()) {
       const on = it.spec.id === hl || (hl && this.inside(md, it, hl));
       if (!it.meshes.length) continue;
-      const mat = it.meshes[0].material;
+      const mats = [...new Set(it.meshes.map((m) => m.material))];
+      const mat = mats[0];
+      const target = it.spec.target && it.landed;
       if (on) {
         mat.emissive.setHex(HILITE);
         mat.emissiveIntensity = 0.38 + 0.22 * Math.sin(now / 140);
+        it.lit = true;
+      } else if (target) {
+        mat.emissive.setHex(TARGET);
+        mat.emissiveIntensity = 0.22 + 0.3 * (0.5 + 0.5 * Math.sin(now / 230));
         it.lit = true;
       } else if (it.lit) {
         mat.emissive.set(it.spec.color);
@@ -768,20 +831,26 @@ export class Models3D {
         it.lit = false;
       }
       if (!it.landed) continue;
-      const want = hl && !on ? GHOST.opacity : 1;
+      const shows = target || this.showsHow(md, it);
+      const want = hl && !on && !shows ? GHOST.opacity : 1;
       const was = it.fade ?? 1;
       it.fade = Math.abs(want - was) < 0.002 ? want : was + (want - was) * fk;
       if (it.fade === was && was === 1) continue;
-      const o = mat.userData.opacity * it.fade;
-      mat.opacity = o;
-      mat.transparent = o < 0.999;
-      mat.depthWrite = o > 0.6;
-      // (an x-ray: the fainter it is, the paler)
-      (mat.userData.color ||= mat.color.clone());
-      mat.color.copy(mat.userData.color).lerp(this.ghostTint ||= new T.Color(GHOST.tint), ((1 - it.fade) / (1 - GHOST.opacity)) * GHOST.mix);
+      for (const m of mats) {
+        const o = m.userData.opacity * it.fade;
+        m.opacity = o;
+        m.transparent = o < 0.999;
+        m.depthWrite = o > 0.6;
+        // (an x-ray: the fainter it is, the paler)
+        (m.userData.color ||= m.color.clone());
+        m.color.copy(m.userData.color).lerp(this.ghostTint ||= new T.Color(GHOST.tint), ((1 - it.fade) / (1 - GHOST.opacity)) * GHOST.mix);
+      }
     }
-    if (this.inkMat) this.inkMat.uniforms.alpha.value = hl ? 0.35 : 1;
-    if (this.inkMat) this.inkMat.transparent = !!hl;
+    if (this.inkMat) {
+      this.inkMat.uniforms.alpha.value = hl ? 0.35 : 1;
+      this.inkMat.transparent = !!hl;
+      if (!this.reduced) this.inkMat.uniforms.boil.value = Math.floor((now / 1000) * BOIL_FPS) % 97;
+    }
     // (the part that's landing, for the buddy: placed once the camera has); built: onBuilt
     md.flying = flying;
     if (!flying && !md.done && (md.ended || md.mark.model3d?.ended) && md.parts.size) {
@@ -796,6 +865,25 @@ export class Models3D {
     if (md.done || !md.parts.size || !md.at) return null;
     const at = md.flying ? this.toScreen(md, this.partCenter(md.flying)) : [md.at.x1 - 8, md.at.y0 + 8];
     return at.every(Number.isFinite) ? { at, waiting: true, mark: md.mark } : null;
+  }
+
+  /** Whether a part's part of showing how (the thing being moved, pressed or turned, or in it): never ghosted */
+  showsHow(md, it) {
+    for (let c = it; c; c = c.spec.parent ? md.parts.get(c.spec.parent) : null) if (DEMO_MOVES.includes(c.spec.move?.kind)) return true;
+    return false;
+  }
+
+  /** Where the buddy is once a model's built: beside the part being talked about (or tapped), pointing at it; showing
+   *  someone how, beside the part they act on; else nowhere in particular (null) */
+  leadFor(md, now) {
+    if (!md.done || !md.at) return null;
+    const talk = md.hilite && now < md.hilite.until;
+    const id = talk ? md.hilite.id : md.targetId;
+    const it = id && md.parts.get(id);
+    if (!it?.landed) return null;
+    const at = this.toScreen(md, this.labelPoint(md, it));
+    if (!at.every(Number.isFinite)) return null;
+    return { at: [at[0] + 18, at[1] - 22], target: at, mark: md.mark, talk: !!talk };
   }
 
   /** Which way a part moves when the model's pulled apart, when it doesn't say: out from the middle */

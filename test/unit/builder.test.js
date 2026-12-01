@@ -39,6 +39,11 @@ test("the builder's brief: JSON lines, the shapes, moving parts, numbered labels
   assert.match(BUILD_SYSTEM, /don't deliberate/i);
   assert.match(BUILD_SYSTEM, /"closed": true for a loop/);
   assert.match(BUILD_SYSTEM, /looks still when it spins/);
+  // (showing how to do something: the part they act on marked, the thing they move moving as it should)
+  for (const k of ["insert", "press", "turn"]) assert.match(BUILD_SYSTEM, new RegExp(`"${k}"`));
+  assert.match(BUILD_SYSTEM, /"target": true/);
+  assert.equal(buildUserText({ subject: "a Raspberry Pi 5", show: "slide the microSD card in, contacts up", target: "the microSD slot" }), "Build: a Raspberry Pi 5\nShow how to: slide the microSD card in, contacts up\nThe part they act on: the microSD slot");
+  assert.doesNotMatch(buildUserText({ subject: "x", target: "y" }), /act on/, "a target only with something to show");
   assert.equal(buildUserText({ subject: "a heart", focus: "how blood flows" }), "Build: a heart\nIt should make clear: how blood flows");
   assert.match(buildUserText({ subject: "x", photo: true }), /The photo/);
 });
@@ -110,6 +115,22 @@ test("/api/build: checked, then the model streamed as events; the session says t
   assert.equal(p.output_config.effort, "high", "deep thinks harder");
   const session = await (await w.fetch(new Request("https://showme.example/api/session", { headers: { "x-access-code": "secret-code" } }), ENV)).json();
   assert.equal(session.builder, "claude");
+});
+
+test("/api/build: showing how to do something: what to show and the part they act on go to the builder", async () => {
+  const stub = streamingClaude(ENGINE);
+  const w = makeWorker({ claude: stub });
+  await readEvents(await w.fetch(post({ subject: "a Raspberry Pi 5", show: "  slide the   microSD card in ", target: "the microSD slot" }), ENV));
+  assert.match(stub.calls[0].messages[0].content.at(-1).text, /Show how to: slide the microSD card in\nThe part they act on: the microSD slot/);
+});
+
+test("Claude's turn asking to show how: build_model with what to show and the part they act on (a target only with a show)", async () => {
+  const { turnActions } = await import("../../src/providers.js");
+  const req = { width: 320, height: 640, current: 0 };
+  const a = turnActions({ model: { subject: "a Raspberry Pi 5", focus: "", at: [], show: " slide the card  in ", target: "the microSD slot" } }, req).find((x) => x.name === "build_model");
+  assert.deepEqual([a.args.subject, a.args.show, a.args.target], ["a Raspberry Pi 5", "slide the card in", "the microSD slot"]);
+  const b = turnActions({ model: { subject: "a heart", focus: "how blood flows", at: [], show: "", target: "the valve" } }, req).find((x) => x.name === "build_model");
+  assert.deepEqual([b.args.show, b.args.target], [undefined, undefined]);
 });
 
 test("/api/build: a builder that fails before building anything is an error event", async () => {

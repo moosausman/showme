@@ -227,8 +227,9 @@ export function turnActions(raw, req) {
     const at = Array.isArray(raw.model.at) && raw.model.at.length >= 2 && raw.model.at.slice(0, 2).every((n) => Number.isFinite(Number(n))) && req.width > 0 && req.height > 0
       ? g2(Math.min(1, Math.max(0, Number(raw.model.at[0]) / req.width)), Math.min(1, Math.max(0, Number(raw.model.at[1]) / req.height)))
       : null;
-    const focus = typeof raw.model.focus === "string" ? raw.model.focus.replace(/\s+/g, " ").trim().slice(0, 200) : "";
-    actions.push({ name: "build_model", args: { step: Math.max(0, Math.round(Number(raw.point?.step)) || 0), subject, ...(focus ? { focus } : {}), ...(at ? { at } : {}) } });
+    const said = (v, n) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
+    const focus = said(raw.model.focus, 200), show = said(raw.model.show, 200), target = said(raw.model.target, 100);
+    actions.push({ name: "build_model", args: { step: Math.max(0, Math.round(Number(raw.point?.step)) || 0), subject, ...(focus ? { focus } : {}), ...(at ? { at } : {}), ...(show ? { show, target } : {}) } });
   }
   return actions;
 }

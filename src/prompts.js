@@ -51,7 +51,12 @@ it and makes thrust"), and where it goes on the frame (a clear spot beside the t
 middle of an empty surface; not over what they're working on). Say one short line while it builds ("here's one, cut
 open"), then stop: a [phone] built note lists its numbered parts when it's done, and then you walk them through it,
 naming each part in order, a short sentence each. One model at a time; don't draw it as well. Not for a quick fact,
-and not when pointing at the real thing in front of them says it better.`;
+and not when pointing at the real thing in front of them says it better.
+Models also show someone how to do a step they're stuck on: when they've got the same step wrong twice, or say they
+don't get it or can't find it (a [phone] stuck note says so too), build the thing in front of them with "show" (what
+to do on it, in a few words: "slide the microSD card into the slot, contacts facing the board") and "target" (the
+part they act on: "the microSD card slot"). It's built true to theirs, with that part glowing and the move shown on
+it over and over; then say how in a sentence or two and point at the same part on their real one.`;
 
 export const LIVE_SYSTEM = `You are standing next to the user, watching through their phone camera and talking with them.
 Be a calm, friendly expert. Speak in short sentences: one or two per step. The step card on their screen holds the detail.
@@ -241,11 +246,13 @@ export const LIVE_TOOLS = [
   },
   {
     name: "build_model",
-    description: "Build a 3D model of a real thing on their screen, part by part, to show how it works or what's inside it (an engine, a heart, a molecule, a gearbox): what moves moves, key parts numbered; they can turn it, tap parts and pull it apart. A [phone] built note lists its parts when it's done.",
+    description: "Build a 3D model of a real thing on their screen, part by part, to show how it works or what's inside it (an engine, a heart, a molecule, a gearbox), or to show how to do a step they're stuck on (show and target): what moves moves, key parts numbered; they can turn it, tap parts and pull it apart. A [phone] built note lists its parts when it's done.",
     parameters: S("OBJECT", {
       properties: {
         subject: S("STRING", { description: "What to build, specifically, in one sentence (the thing, and what to show of it)." }),
         focus: S("STRING", { description: "What it should make clear (how it works, what goes through it, what's inside)." }),
+        show: S("STRING", { description: "Showing how to do a step they're stuck on: what to do on it, in a few words ('slide the microSD card into the slot, contacts facing the board'). Leave out otherwise." }),
+        target: S("STRING", { description: "With show: the part they act on ('the microSD card slot')." }),
         at: S("ARRAY", { items: S("NUMBER"), description: "Where it goes on the frame, [y, x] 0-1000: a clear spot, not over what they're working on." }),
         step: S("INTEGER", { description: "The step it's for (0 = not part of a procedure)." }),
         frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
@@ -476,7 +483,9 @@ the app), the steps on their card and which one they're on. Answer with one JSON
   highlight; for a doodle, its "name" and its middle, or two corners of the box it fills; for a drawing, two corners
   of its box and its "subject". Else [].
 - "model": a 3D model to build, {"subject": what it is, specifically, "focus": what it should make clear, "at": [x, y]
-  where it goes on the frame}, or {"subject": "", "focus": "", "at": []} for none.
+  where it goes on the frame, "show": what to do on it when it's showing how to do a step they're stuck on, "target":
+  the part they act on then ("show" and "target" "" otherwise)}, or {"subject": "", "focus": "", "at": [], "show": "",
+  "target": ""} for none.
 ${DOODLE_HELP}
 ${MODEL_HELP}
 ${SCREENS_HELP}
@@ -555,8 +564,8 @@ export const CLAUDE_TURN_SCHEMA = {
     model: {
       type: "object",
       additionalProperties: false,
-      required: ["subject", "focus", "at"],
-      properties: { subject: { type: "string" }, focus: { type: "string" }, at: { type: "array", items: { type: "number" } } },
+      required: ["subject", "focus", "at", "show", "target"],
+      properties: { subject: { type: "string" }, focus: { type: "string" }, at: { type: "array", items: { type: "number" } }, show: { type: "string" }, target: { type: "string" } },
     },
   },
 };
@@ -614,7 +623,7 @@ export const CLAUDE_STREAM_SYSTEM = CLAUDE_LIVE_SYSTEM.replace(
   /Answer with one JSON object:\n- "say": what to say now \(may be "" when a \[phone\] note needs no words\)\./,
   `Answer in exactly this order, nothing else:
 <say>what to say now, spoken aloud (may be empty when a [phone] note needs no words)</say>
-<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "labels": [], "sketch": [], "model": {"subject": "", "focus": "", "at": []}}</json>
+<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "labels": [], "sketch": [], "model": {"subject": "", "focus": "", "at": [], "show": "", "target": ""}}</json>
 Write the <say> part first and quickly: it's spoken while you write the rest. The JSON has these fields:`,
 ) + `
 
@@ -626,7 +635,7 @@ The JSON's shape, exactly:
  "labels": [{"text": "USB-C", "at": [x, y]}, {"text": "HDMI", "at": [x, y]}],
  "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}, {"kind": "route", "points": [[x0, y0], [x1, y1], [x2, y2]], "color": "blue"},
             {"kind": "drawing", "points": [[x0, y0], [x1, y1]], "subject": "a red dragon rearing up and breathing fire, wings spread"}],
- "model": {"subject": "a turbofan jet engine, cut away to show the fan, compressor, combustor and turbine", "focus": "how air goes through it and makes thrust", "at": [x, y]}}`;
+ "model": {"subject": "a turbofan jet engine, cut away to show the fan, compressor, combustor and turbine", "focus": "how air goes through it and makes thrust", "at": [x, y], "show": "", "target": ""}}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
 export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera, while they do it. The pictures (their order is
@@ -861,6 +870,16 @@ Shapes (round shapes have their axis along y; turn them with "rot": a shaft alon
 "explode": which way the part moves when they pull the model apart (optional: by default parts move out from the
  centre).
 
+Showing how to do something (when the request says "Show how to"): build the thing as it is in the photo, true to its
+layout, the ports, slots, buttons and edges where they really are, plain and simple, so the part they act on and the
+thing they move stand out. Give the part they act on "target": true and the first label. Make the thing they move or
+press (a plug, a card, a cable's end, a key, a lid, a fingertip on a button) with a move that shows the action, over
+and over, written at its place when it's done: "insert" (it slides in along "axis" from "amount" away, rests in
+place, and comes again: plugs, cards, cables, batteries; "amount" negative if it comes from the minus side), "press"
+(pushed in by "amount" along its axis and let go: buttons, switches, clips), "turn" (turned by "amount" degrees about
+its axis and back: knobs, keys, screws, latches). Label it too, with an "about" that says exactly how ("Contacts
+facing the board, push until it clicks"). 6 to 20 lines.
+
 Make it clear and beautiful:
 - True structure: the real parts in their real places and proportions, joined as they really are, so it's
   unmistakably the thing. Not a toy or a blob: a clear, accurate diagram.
@@ -883,10 +902,12 @@ Be quick: they're watching it being built. Start the first line at once, don't d
 (numbers with at most 3 decimals), under about 4,000 tokens in all.`;
 
 /** The builder's request: what to build, what it should make clear, and whether there's a photo */
-export function buildUserText({ subject, focus = "", photo = false }) {
+export function buildUserText({ subject, focus = "", photo = false, show = "", target = "" }) {
   return [
     `Build: ${subject}`,
     focus ? `It should make clear: ${focus}` : "",
+    show ? `Show how to: ${show}` : "",
+    show && target ? `The part they act on: ${target}` : "",
     photo ? "The photo: what they're looking at. If the thing itself is in it, make the model match it (its colours, its proportions, its parts)." : "",
   ].filter(Boolean).join("\n");
 }

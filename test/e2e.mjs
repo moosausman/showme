@@ -2305,6 +2305,57 @@ await test("3D models: one cut open shows its inside to the camera whichever way
   await context.close();
 });
 
+await test("3D models guide: a step got wrong twice is shown on a model of the thing (the part to act on glowing, the plug going in, the buddy pointing at it), then pointed at on the real one; not shown again", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&scenario=stuck&buildrate=30`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  // the first time it's said what's off; the second, it's a stuck note: show them how
+  await page.waitForFunction(() => window.__showme.client.texts?.some((t) => /^\[phone\] stuck/.test(t)), null, { timeout: 20000 });
+  const notes = await page.evaluate(() => window.__showme.client.texts.filter((t) => /^\[phone\] (wrong|stuck)/.test(t)).map((t) => t.slice(0, 20)));
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 20000 });
+  // (from here, each mark put up or moved on the real thing: the step's arrow glides to its place again)
+  await page.evaluate(() => {
+    const M = window.__showme.marks, pointed = (window.__pointed = []);
+    for (const k of ["add", "move"]) {
+      const f = M[k].bind(M);
+      M[k] = (...a) => {
+        const spec = k === "add" ? a[0] : a[1];
+        pointed.push(spec?.label || "");
+        return f(...a);
+      };
+    }
+  });
+  await page.waitForTimeout(300);
+  const look = () => page.evaluate(() => {
+    const M = window.__showme.models, md = [...M.items.values()][0];
+    const plug = [...md.parts.values()].find((it) => ["insert", "press", "turn"].includes(it.spec.move?.kind));
+    const target = md.parts.get(md.targetId);
+    const at = target && M.toScreen(md, M.labelPoint(md, target));
+    return { show: md.how, target: md.targetId, glow: target?.meshes[0].material.emissive.getHexString(), plug: plug && plug.holder.position.toArray().concat(plug.holder.scale.x), lead: M.lead && { at: M.lead.target, d: at ? Math.hypot(M.lead.target[0] - at[0], M.lead.target[1] - at[1]) : 99 } };
+  });
+  const a = await look();
+  // (the plug over a whole go: coming in, in its place, and going to come again)
+  const plugs = new Set([a.plug?.join()]);
+  for (let k = 0; k < 9; k++) {
+    await page.waitForTimeout(300);
+    plugs.add((await look()).plug?.join());
+  }
+  await shot(page, "model3d-6-shown-how");
+  // the built note: say how, then point at the same part on the real one; and it does
+  await page.waitForFunction(() => window.__pointed.includes("HDMI port"), null, { timeout: 8000 });
+  const built = await page.evaluate(() => window.__showme.client.texts.find((t) => /^\[phone\] built/.test(t)) || "");
+  console.log(`     notes: ${notes.join(" | ")}; built: shows "${a.show}", the ${a.target} glowing #${a.glow}; the buddy ${a.lead ? Math.round(a.lead.d) + " px from it" : "elsewhere"}`);
+  check(notes.length === 2 && /wrong/.test(notes[0]) && /stuck/.test(notes[1]), `not "wrong" then "stuck": ${notes.join(", ")}`);
+  check(a.show && a.target === "hdmi", `not a model showing how: ${JSON.stringify(a)}`);
+  check(a.glow && a.glow !== "000000" && a.glow !== "111111", `the part to act on isn't lit: #${a.glow}`);
+  check(a.plug && plugs.size >= 3, `the plug isn't shown going in: ${[...plugs].join(" / ")}`);
+  check(a.lead && a.lead.d < 6, `the buddy isn't at the part to act on: ${JSON.stringify(a.lead)}`);
+  check(/showing how to push the HDMI plug/.test(built) && /point_at for the HDMI port on their real one/.test(built), `the built note: ${built.slice(0, 200)}`);
+  check(await page.evaluate(() => window.__showme.S.shownFor === 1), "it'd show the same step again");
+  await context.close();
+});
+
 await test("clear: the eraser wipes the drawings, the note and the labels (stopping a drawing that's still coming), keeps the step's arrow, and goes away", async () => {
   const { context, page } = await phone();
   await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/live-clear.json&artrate=400`);

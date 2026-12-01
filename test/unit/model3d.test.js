@@ -115,6 +115,26 @@ test("how parts move: spin turns steadily, sway rocks, pump goes to and fro, pul
   assert.deepEqual(moveAt(null, 1), { angle: 0, offset: 0, scale: 1 });
 });
 
+test("showing how: a plug slides in from away and comes again, a button's pressed and let go, a key's turned and back; the part to act on is marked", () => {
+  const ins = { kind: "insert", speed: 0.5, amount: 0.4, phase: 0 };
+  assert.ok(Math.abs(moveAt(ins, 0).offset - 0.4) < 1e-9, "it starts away");
+  assert.ok(moveAt(ins, 0.3).offset < 0.4 && moveAt(ins, 0.3).offset > 0, "on its way in");
+  assert.equal(moveAt(ins, 1.2).offset, 0, "in its place");
+  assert.ok(moveAt(ins, 1.75).scale < 1, "then it goes, to come again");
+  assert.ok(Math.abs(moveAt(ins, 2).offset - 0.4) < 1e-9 && moveAt(ins, 2).scale === 1, "and comes again");
+  const press = { kind: "press", speed: 1, amount: 0.03, phase: 0 };
+  assert.equal(moveAt(press, 0).offset, 0);
+  assert.ok(Math.abs(moveAt(press, 0.4).offset + 0.03) < 1e-9, "held in");
+  assert.equal(moveAt(press, 0.9).offset, 0, "let go");
+  assert.ok(Math.abs(moveAt({ kind: "turn", speed: 1, amount: 90, phase: 0 }, 0.4).angle - Math.PI / 2) < 1e-9);
+  const seen = new Set(), state = { labels: 0 };
+  const card = cleanPart({ id: "card", shape: "box", size: [0.1, 0.01, 0.15], move: { kind: "insert", axis: "z", amount: -0.5 } }, seen, state);
+  assert.deepEqual([card.move.kind, card.move.amount], ["insert", -0.5], "an insert can come from the minus side");
+  assert.equal(cleanPart({ id: "slot", shape: "box", target: true, label: "SD slot" }, seen, state).target, true);
+  assert.equal(cleanPart({ id: "x", shape: "box", target: "yes" }, seen, state).target, undefined);
+  assert.equal(cleanPart({ id: "y", shape: "box", move: { kind: "pump", amount: -1 } }, seen, state).move.amount, 0, "only an insert or a turn goes the other way");
+});
+
 test("a part's flight in: from 0 to 1, overshooting a little before it settles", () => {
   assert.ok(Math.abs(flyIn(0)) < 1e-12);
   assert.ok(Math.abs(flyIn(1) - 1) < 1e-12);

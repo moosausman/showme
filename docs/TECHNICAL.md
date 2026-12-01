@@ -544,14 +544,32 @@ being written). With keys, the artist draws whatever you ask.
   the labels' own words: "Bypass air" is listened for as "bypass", not "air"), that part lights up and everything
   else goes faint and pale, an X-ray, so a part inside still shows. A part you tap stays lit while what it does is
   said, even when that names other parts.
+- **Shows you how when you're stuck.** When the same step's been got wrong twice (two "wrong" verdicts the judge
+  said out loud), the live model gets a `[phone] stuck` note instead of a second "wrong": show them how. It asks for
+  a model with `show` (what to do on it: "push the HDMI plug straight into the HDMI port, the wide edge up") and
+  `target` (the part they act on), and the user can ask for the same ("I don't get it"). The builder builds the thing
+  as it is in the photo, plain, with the part to act on marked `"target": true` (it glows highlighter-yellow all the
+  while, and the buddy sits by it, pointing) and the thing they move given a move that shows the action over and
+  over: `insert` (it slides in from `amount` away along its axis, rests in place, shrinks away and comes again:
+  plugs, cards, cables), `press` (pushed in and let go: buttons, clips), `turn` (turned and back: knobs, keys,
+  latches). Built, the live model's told to say how in a sentence or two and point at the same part on their real
+  one. Once a step: a third miss isn't shown again. With the real builder, a Raspberry Pi's microSD slot and a
+  laptop's HDMI port took 4.4 and 5.2 s, $0.09 and $0.10.
+- **In showme's own hand,** not a stock 3D render: each part arrives as an ink drawing on paper (white, inked) and its
+  colour washes in as it lands, as the pen colours in a drawing; the ink is a little thicker here and thinner there,
+  and redrawn eight times a second, as a hand-drawn line in an animation is; a lathe cut open has a wall with a
+  thickness and lighter faces where it's cut, as a cutaway drawing shades a section; and once it's built, the buddy
+  flies to each part as it's named and points at it, as it points at things in the real world.
 - **Hands on:** drag to turn it (no ink is drawn), pinch to zoom, tap a part or its label to hear what it does at once
   (a second tap asks the live model about it), double-tap to pull it apart. The eraser clears it with the drawings.
 - **The demos:** `?mock=live&script=mock/tank-script.json`: a tank whose wheels turn, whose track's links run round,
   whose turret swings and gun rocks, with its engine seen through a glass deck, air going in and exhaust coming out.
   `?mock=live&script=mock/model-script.json`: a jet engine cut open. The canned models in `public/mock/model3d/` are
   read a line at a time, as if they were being written, by the same reader the server uses; the test server's
-  stand-in builder streams the same files. Both were written by hand to the builder's brief (there were no API keys
-  here to have the builder write them).
+  stand-in builder streams the same files. The tank and the jet engine were written by hand to the builder's brief;
+  the air fryer, the Raspberry Pi and the laptop's side are the real builder's. `?mock=live&script=mock/pi-script.json`:
+  "the SD card won't go in", shown on the Pi. `?mock=live&scenario=stuck`: the HDMI plug in the wrong port twice,
+  then shown how on the laptop's side and pointed at on the real one.
 
 ### Labels: "what are all these ports?" ([`public/lib/labels.js`](../public/lib/labels.js))
 
@@ -748,7 +766,7 @@ checklist need the real things.
 npm test
 ```
 
-182 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
+185 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
 your hands as shapes and pointing, outlines from a mask (regions, boundaries round necks, believable or not), the
 hands-free voice detector (a sentence, a click, a cough, a fan, showme's own echo), cleaning model output (marks with a box and a point, notes,
 sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
@@ -766,13 +784,15 @@ a crowd with no overlap, from both engines); and what the models are told about 
 skipped; stopped at its limit), each part cleaned and bounded, how parts move and fly in, the labels (beside the
 model, or above and below a wide one: none on another or on the model, no line crossing another or running under a
 label), which part's being talked about, the canned jet engine and tank read whole, the call (Opus 5.5 in fast mode,
-Fable 5.2 falling back to Opus) and `/api/build`.
+Fable 5.2 falling back to Opus) and `/api/build`; and showing how: a plug sliding in and coming again, a button
+pressed and let go, a key turned and back, the part to act on marked, what to show and the part going to the builder
+from Claude's turn and from `/api/build`.
 
 ```bash
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-37 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+38 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
 side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
 frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
 each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
@@ -795,7 +815,9 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   square without being cut off, its wheels each turn, its tracks run round, its turret turns, and its labels sit above
   and below it, clear of it and of each other, no line under another label. An air fryer the real builder wrote,
   its casing turned the wrong way by it, still shows its inside: none of its parts' labels hidden behind the casing
-  (all six were, before the gap was turned to the viewer).
+  (all six were, before the gap was turned to the viewer). Stuck: the HDMI plug in the wrong port twice gets "wrong",
+  then a stuck note; the laptop's side is built showing how, the HDMI port glowing, the plug going in over and over,
+  the buddy by the port; the built note says to point at the same port on the real one, and it is; not shown again.
 - **Labels:** "what are all these ports?": five labels written one after another by the pen, none on another, each
   line on its own port (from the video's truth, which has every port), staying on them; tapped, one is named.
 - **The hello:** the first time (`?hello=1`), the model's told, the buddy says hi and labels three things it sees,

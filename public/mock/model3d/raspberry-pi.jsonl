@@ -1,0 +1,13 @@
+{"model": "Raspberry Pi 5 with microSD card", "view": {"yaw": -60, "pitch": -35}}
+{"id": "pcb", "name": "Circuit board", "shape": "box", "size": [1.7, 0.03, 1.12], "round": 0.06, "pos": [0, 0, 0], "color": "#1f7a3a", "metal": 0, "rough": 0.5}
+{"id": "slot", "name": "microSD card slot", "shape": "box", "size": [0.24, 0.04, 0.22], "round": 0.01, "pos": [-0.73, -0.035, 0], "color": "#c8c8cc", "metal": 0.85, "rough": 0.3, "target": true, "label": "microSD slot", "about": "The metal socket on the underside, at the end opposite the USB ports, where the card slides in."}
+{"id": "slotmouth", "name": "Slot opening", "shape": "box", "size": [0.01, 0.022, 0.18], "round": 0, "pos": [-0.855, -0.035, 0], "color": "#202020", "metal": 0, "rough": 0.6}
+{"id": "card", "name": "microSD card", "shape": "box", "size": [0.3, 0.02, 0.22], "round": 0.01, "pos": [-0.76, -0.035, 0], "color": "#2a3550", "metal": 0, "rough": 0.5, "move": {"kind": "insert", "axis": "x", "amount": -0.45}, "label": "microSD card", "about": "Contacts facing up toward the board, push it into the slot until it clicks."}
+{"id": "contacts", "name": "Gold contacts", "shape": "box", "size": [0.08, 0.004, 0.18], "round": 0, "pos": [0.09, 0.011, 0], "parent": "card", "color": "#e8c050", "metal": 0.9, "rough": 0.3}
+{"id": "cpu", "name": "Processor (top side)", "shape": "box", "size": [0.25, 0.03, 0.25], "round": 0.01, "pos": [-0.1, 0.03, 0.05], "color": "#9a9aa0", "metal": 0.7, "rough": 0.3}
+{"id": "gpio", "name": "GPIO header", "shape": "box", "size": [1.0, 0.17, 0.1], "round": 0.01, "pos": [-0.15, 0.1, -0.48], "color": "#222222", "metal": 0, "rough": 0.5}
+{"id": "usb", "name": "USB ports", "shape": "box", "size": [0.35, 0.32, 0.27], "round": 0.02, "pos": [0.73, 0.17, 0.2], "repeat": {"count": 2, "step": [0, 0, -0.3]}, "color": "#b8b8bc", "metal": 0.8, "rough": 0.3}
+{"id": "eth", "name": "Ethernet port", "shape": "box", "size": [0.4, 0.27, 0.3], "round": 0.02, "pos": [0.71, 0.15, -0.36], "color": "#c0c0c4", "metal": 0.8, "rough": 0.3}
+{"id": "usbc", "name": "USB-C power", "shape": "box", "size": [0.18, 0.06, 0.15], "round": 0.03, "pos": [-0.5, 0.045, 0.5], "color": "#b0b0b4", "metal": 0.8, "rough": 0.3}
+{"id": "hdmi", "name": "Micro HDMI ports", "shape": "box", "size": [0.13, 0.06, 0.15], "round": 0.02, "pos": [-0.15, 0.045, 0.5], "repeat": {"count": 2, "step": [0.27, 0, 0]}, "color": "#b0b0b4", "metal": 0.8, "rough": 0.3}
+{"id": "hole", "name": "Mounting hole", "shape": "cylinder", "r": 0.05, "h": 0.04, "pos": [-0.73, 0, -0.43], "color": "#d4b060", "metal": 0.8, "rough": 0.3, "repeat": {"count": 2, "step": [1.16, 0, 0]}}

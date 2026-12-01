@@ -426,6 +426,8 @@ async function buildModel(request, env, deps, meter = { calls: [] }) {
   const req = {
     subject,
     focus: str(body.focus, 200),
+    show: str(body.show, 200),
+    target: str(body.target, 100),
     image,
     provider,
     model: choice.model,

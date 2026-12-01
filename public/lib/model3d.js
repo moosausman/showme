@@ -13,7 +13,10 @@
 import { parseColor } from "./svgart.js";
 
 export const SHAPES = ["box", "sphere", "cylinder", "cone", "torus", "capsule", "lathe", "extrude", "tube", "gear", "group"];
-export const MOVES = ["spin", "sway", "pump", "pulse", "beat", "orbit"];
+export const MOVES = ["spin", "sway", "pump", "pulse", "beat", "orbit", "insert", "press", "turn"];
+// (the moves that show someone how to do something, over and over: a plug or a card going in, a button pressed, a
+// knob or a key turned; see moveAt)
+export const DEMO_MOVES = ["insert", "press", "turn"];
 export const PART_LIMITS = { parts: 120, points: 64, outline: 128, holes: 8, repeat: 48, labels: 8, chars: 400000 };
 // (the colours a part gets when it says none: muted, so the labelled colour-coding stands out)
 const PALETTE = ["#9aa3b5", "#c9ccd6", "#7d8799", "#b5a28a", "#8fa7b8", "#a9b59a"];
@@ -156,11 +159,17 @@ export function cleanPart(o, seen = new Set(), state = { labels: 0 }, limits = P
     if (MOVES.includes(kind)) {
       const axis = ["x", "y", "z"].includes(String(o.move.axis).toLowerCase()) ? String(o.move.axis).toLowerCase() : "y";
       const d = MOVE_DEFAULTS[kind];
-      p.move = { kind, axis, speed: r3(num(o.move.speed, d.speed, 0.02, 6)), amount: r3(num(o.move.amount, d.amount, 0, kind === "pump" ? 2 : kind === "pulse" || kind === "beat" ? 0.6 : 180)), phase: r3(num(o.move.phase, 0, -10, 10)) };
+      // (how far: units for pump, press and insert, a share of its size for pulse and beat, degrees for the rest; an
+      // insert or a turn can go the other way, from the minus side or the other way round)
+      const range = kind === "pump" || kind === "insert" || kind === "press" ? 2 : kind === "pulse" || kind === "beat" ? 0.6 : 180;
+      const lo = kind === "insert" || kind === "turn" ? -range : 0;
+      p.move = { kind, axis, speed: r3(num(o.move.speed, d.speed, 0.02, 6)), amount: r3(num(o.move.amount, d.amount, lo, range)), phase: r3(num(o.move.phase, 0, -10, 10)) };
     }
   }
   const label = str(o.label, 28);
   if (label && state.labels < limits.labels) p.label = { text: label, n: ++state.labels };
+  // (the part they act on, when it's showing someone how: lit up all the while)
+  if (o.target === true) p.target = true;
   const about = str(o.about, 160);
   if (about) p.about = about;
   const ex = vec3(o.explode, null, -3, 3);
@@ -171,7 +180,7 @@ export function cleanPart(o, seen = new Set(), state = { labels: 0 }, limits = P
 
 // how much each kind of movement moves when it doesn't say (speed: turns or cycles a second; amount: degrees for sway,
 // units for pump, a share of its size for pulse and beat)
-export const MOVE_DEFAULTS = { spin: { speed: 0.6, amount: 0 }, sway: { speed: 0.4, amount: 12 }, pump: { speed: 1, amount: 0.08 }, pulse: { speed: 0.8, amount: 0.08 }, beat: { speed: 1.1, amount: 0.07 }, orbit: { speed: 0.25, amount: 0 } };
+export const MOVE_DEFAULTS = { spin: { speed: 0.6, amount: 0 }, sway: { speed: 0.4, amount: 12 }, pump: { speed: 1, amount: 0.08 }, pulse: { speed: 0.8, amount: 0.08 }, beat: { speed: 1.1, amount: 0.07 }, orbit: { speed: 0.25, amount: 0 }, insert: { speed: 0.4, amount: 0.4 }, press: { speed: 0.6, amount: 0.03 }, turn: { speed: 0.4, amount: 90 } };
 
 /** Reads a model as it's written: objects found by their braces (strings and escapes minded), the first with "model"
  *  is its meta (onMeta), each with a shape a part (onPart, cleaned); `full` once it's at its limit of parts or
@@ -289,10 +298,38 @@ export function moveAt(move, t) {
     case "beat":
       out.scale = 1 + move.amount * beatCurve(move.speed * t + move.phase / TAU);
       break;
+    case "insert": {
+      // (comes from `amount` away along its axis, slides in, rests in its place, then shrinks away and starts again)
+      const c = demoCycle(move, t);
+      if (c < 0.45) out.offset = move.amount * (1 - ease(c / 0.45));
+      else if (c > 0.85) out.scale = c < 0.93 ? 1 - (c - 0.85) / 0.08 : 0.001;
+      if (c >= 0.93) out.offset = move.amount;
+      break;
+    }
+    case "press": {
+      // (pressed in by `amount` along its axis (towards minus), held, let go, then a rest)
+      const k = pressCurve(demoCycle(move, t));
+      out.offset = k ? -move.amount * k : 0;
+      break;
+    }
+    case "turn":
+      out.angle = ((move.amount * Math.PI) / 180) * pressCurve(demoCycle(move, t));
+      break;
     default:
       break;
   }
   return out;
+}
+
+const ease = (x) => (x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2);
+/** Where a showing move is in its cycle, 0 to 1 */
+const demoCycle = (move, t) => (((move.speed * t + move.phase / TAU) % 1) + 1) % 1;
+/** In, held, out, rest: 0 → 1 → 1 → 0 → 0 over a cycle */
+function pressCurve(c) {
+  if (c < 0.25) return ease(c / 0.25);
+  if (c < 0.55) return 1;
+  if (c < 0.8) return 1 - ease((c - 0.55) / 0.25);
+  return 0;
 }
 
 /** A part flying into its place as it's built: 0 → 1 over its time, overshooting a little (ease out back) */
