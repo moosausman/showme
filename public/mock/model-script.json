@@ -1,0 +1,24 @@
+{
+  "name": "3D model demo",
+  "events": [
+    { "at": 400, "type": "user-text", "text": "How does a jet engine actually work?" },
+    { "at": 900, "type": "model-text", "text": "Here's one, cut open. Watch it come together." },
+    {
+      "at": 1000,
+      "type": "tool",
+      "name": "build_model",
+      "seenAgo": 500,
+      "args": { "step": 0, "subject": "a turbofan jet engine, cut away to show the fan, compressor, combustor and turbine", "focus": "how air goes through it and makes thrust", "at": [470, 500] }
+    }
+  ],
+  "replies": {
+    "built": [
+      { "at": 300, "type": "model-text", "text": "Up front, the fan pulls in a huge gulp of air." },
+      { "at": 2600, "type": "model-text", "text": "In the middle, the compressor squeezes some of it really hard." },
+      { "at": 4900, "type": "model-text", "text": "In the combustor, fuel burns in that air, super hot." },
+      { "at": 7200, "type": "model-text", "text": "That hot gas spins the shafts as it rushes through the turbine." },
+      { "at": 9500, "type": "model-text", "text": "And the exhaust blasts out the back, pushing the plane forward." },
+      { "at": 11800, "type": "model-text", "text": "Most of the push actually comes from the bypass air that goes around the core." }
+    ]
+  }
+}

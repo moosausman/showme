@@ -8,6 +8,9 @@ import { SayParser } from "./saystream.js";
 import { elevenSay } from "./voice.js";
 import { CHECK_SYSTEM, checkUserText, CLAUDE_CHECK_SCHEMA, CLAUDE_LIVE_SYSTEM, CLAUDE_SCHEMA, CLAUDE_STREAM_SYSTEM, CLAUDE_TURN_SCHEMA, GEMINI_POINT_SCHEMA, GEMINI_SCHEMA, POINT_SCHEMA, POINT_SYSTEM, pointUserText, snapshotPrompt, turnPrompt } from "./prompts.js";
 
+// (how a model on their screen can be shown differently, asked out loud: public/model3d.js view)
+const VIEWS = ["apart", "together", "turn", "spin", "zoom"];
+
 export class ProviderError extends Error {
   constructor(provider, message, status = 502) {
     super(message);
@@ -125,6 +128,32 @@ const content = (images, text) => [...images.filter(Boolean).map((data) => ({ ty
 // (for the artist, src/artist.js)
 export { anthropic as claudeClient, send as claudeSend, claudeError, content as claudeContent };
 
+/** The models with a fast mode (about 2.5 times the tokens a second) */
+export const FAST_MODELS = /^claude-(opus-5-5|fable-5-2|mythos-5-2)/;
+
+/** A streamed request (params with its model), tried in turn: in fast mode where the model has it and `fast` is on
+ *  (it isn't open to every account, and has limits of its own), then at the usual speed; and for the biggest models
+ *  (which an account can't always use: Fable needs its data kept 30 days), with Opus 5.5 after them →
+ *  { stream, speed, model (the one that answered) } */
+export async function claudeStreamTries(env, client, params, fast = true) {
+  const tries = [];
+  for (const m of /^claude-(fable|mythos)-/.test(params.model) ? [params.model, "claude-opus-5-5"] : [params.model]) {
+    if (fast && FAST_MODELS.test(m)) tries.push({ model: m, speed: "fast" });
+    tries.push({ model: m, speed: "standard" });
+  }
+  let last = null;
+  for (const t of tries) {
+    try {
+      const stream = await send(env, client, { ...params, model: t.model, ...(t.speed === "fast" ? { speed: "fast" } : {}) });
+      return { stream, speed: t.speed, model: t.model };
+    } catch (err) {
+      last = err;
+      if (err?.status === 401) break;
+    }
+  }
+  throw claudeError(last);
+}
+
 /** One structured Claude call: the parsed JSON, retried once if it isn't JSON. The fixed system prompt is cached. */
 async function claudeJson(env, clientImpl, { model, system, images, text, schema, effort = "low", thinking = null, maxTokens = 4000 }) {
   const client = anthropic(env, clientImpl);
@@ -195,6 +224,27 @@ export function turnActions(raw, req) {
   if (labels.length) actions.push({ name: "label", args: { step: Math.max(0, Math.round(Number(raw.point?.step)) || 0), labels: labels.map((l) => ({ text: l.text, at: g2(l.x, l.y) })) } });
   const sketch = normSketch(raw.sketch, "pixels", { width: req.width, height: req.height });
   if (sketch) actions.push({ name: "draw", args: { step, shapes: sketch.shapes.map((sh) => ({ ...sh, points: sh.points.map(([u, v]) => g2(u, v)) })) } });
+  // a 3D model to build (where it goes: its spot on the frame, in 0–1000 [y, x], when it gave one)
+  const subject = typeof raw.model?.subject === "string" ? raw.model.subject.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+  if (subject) {
+    const at = Array.isArray(raw.model.at) && raw.model.at.length >= 2 && raw.model.at.slice(0, 2).every((n) => Number.isFinite(Number(n))) && req.width > 0 && req.height > 0
+      ? g2(Math.min(1, Math.max(0, Number(raw.model.at[0]) / req.width)), Math.min(1, Math.max(0, Number(raw.model.at[1]) / req.height)))
+      : null;
+    const said = (v, n) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
+    const focus = said(raw.model.focus, 200), show = said(raw.model.show, 200), target = said(raw.model.target, 100);
+    actions.push({ name: "build_model", args: { step: Math.max(0, Math.round(Number(raw.point?.step)) || 0), subject, ...(focus ? { focus } : {}), ...(at ? { at } : {}), ...(show ? { show, target } : {}) } });
+  }
+  // an X-ray of a thing in front of them: its box, from the picture's pixels [x0, y0, x1, y1] to 0–1000 [y0, x0, y1, x1]
+  const xs = typeof raw.xray?.subject === "string" ? raw.xray.subject.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+  const xb = Array.isArray(raw.xray?.box) && raw.xray.box.length >= 4 ? raw.xray.box.slice(0, 4).map(Number) : null;
+  if (xs && xb?.every(Number.isFinite) && req.width > 0 && req.height > 0) {
+    const [x0, y0, x1, y1] = xb;
+    const k = (n, d) => Math.round(Math.min(1000, Math.max(0, (n / d) * 1000)));
+    const box = [k(Math.min(y0, y1), req.height), k(Math.min(x0, x1), req.width), k(Math.max(y0, y1), req.height), k(Math.max(x0, x1), req.width)];
+    if (box[2] - box[0] > 10 && box[3] - box[1] > 10) actions.push({ name: "xray", args: { subject: xs, box } });
+  }
+  // (the model on their screen shown differently: apart, together, turned, spun, closer)
+  if (VIEWS.includes(raw.view?.do)) actions.push({ name: "model_view", args: { do: raw.view.do } });
   return actions;
 }
 

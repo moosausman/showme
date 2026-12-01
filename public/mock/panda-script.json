@@ -1,0 +1,40 @@
+{
+  "name": "artist demo: a red panda (the real artist's drawing), a sticker once it's done",
+  "events": [
+    {
+      "at": 400,
+      "type": "user-text",
+      "text": "Draw a red panda with a mug of cocoa on the TV"
+    },
+    {
+      "at": 900,
+      "type": "model-text",
+      "text": "Aww, a red panda. Coming right up."
+    },
+    {
+      "at": 1000,
+      "type": "tool",
+      "name": "draw",
+      "seenAgo": 500,
+      "args": {
+        "step": 0,
+        "shapes": [
+          {
+            "kind": "drawing",
+            "subject": "a cute red panda holding a steaming mug of hot cocoa",
+            "points": [
+              [
+                200,
+                60
+              ],
+              [
+                620,
+                940
+              ]
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -303,7 +303,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   report.protocol = conns.map((c) => ({ url: c.url.replace(/access_token=[^&]+/, "access_token=…"), frames: c.frames, audio: c.audio, responses: c.responses, texts: c.texts, handle: c.setup?.sessionResumption?.handle ?? null }));
   const [a, b] = conns;
   check(a && a.url.includes("BidiGenerateContentConstrained?access_token=auth_tokens%2Ffake"), `first connection URL: ${a?.url}`);
-  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 10, "setup missing model or tools");
+  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 13, "setup missing model or tools");
   check(a.frames >= 3 && a.frames <= 6, `expected ~1 frame a second, got ${a.frames} in ~4 s`);
   check(before === 0, `audio was sent before the button was held (${before} chunks)`);
   check(afterTap.length === 0, `a 90 ms tap sent something: ${afterTap}`);
@@ -1390,6 +1390,8 @@ const trackScene = async (opts) => {
       tms += performance.now() - t0;
       if (Math.abs(t - placeAt) < 1e-6) {
         for (const [u, v] of pts) anchors.push({ id: tr.anchor(null, u, v), w: toWorld(cam, [u * W, v * H]) });
+        // (one more that floats, as a 3D model's does: held on the screen through a break, never hidden)
+        if (opts.float) anchors.float = tr.anchor(null, 0.5, 0.5, { float: true });
       }
       if (anchors.length) {
         const rows = anchors.map((a) => {
@@ -1401,7 +1403,8 @@ const trackScene = async (opts) => {
           const shown = s.sure && s.visible;
           return { tin, shown, sure: s.sure, err: Math.hypot(at[0] - truth[0], at[1] - truth[1]) };
         });
-        log.push({ t: +t.toFixed(3), phase: cam.phase, move: +move.toFixed(1), q: +tr.stats.quality.toFixed(2), broken: tr.broken, seg: tr.seg, kfs: tr.kfs.length, rows });
+        const fl = anchors.float != null ? tr.get(anchors.float) : null;
+        log.push({ t: +t.toFixed(3), phase: cam.phase, move: +move.toFixed(1), q: +tr.stats.quality.toFixed(2), broken: tr.broken, seg: tr.seg, kfs: tr.kfs.length, rows, float: fl && { sure: fl.sure, u: fl.u, v: fl.v } });
       }
       prevCam = cam;
     }
@@ -1427,7 +1430,7 @@ await test("tracker: marks stay on their spot through a wobble; a whip away hide
     { kind: "move", d: 2.0, to: "A", name: "slow back to A" },
     { kind: "still", d: 1.0, name: "A at last" },
   ];
-  const res = await page.evaluate(trackScene, { plan, placeAt: 0.5, blur: true });
+  const res = await page.evaluate(trackScene, { plan, placeAt: 0.5, blur: true, float: true });
   const phases = {};
   for (const row of res.log) {
     const p = (phases[row.phase] ||= { frames: 0, errs: [], wrong: 0, hiddenIn: 0, inView: 0, firstShown: null, n: 0 });
@@ -1455,6 +1458,11 @@ await test("tracker: marks stay on their spot through a wobble; a whip away hide
     check(med(P(n).errs) < 2 && max(P(n).errs) < 8, `${n}: back, but not where they were: ${med(P(n).errs).toFixed(1)} px (max ${max(P(n).errs).toFixed(1)})`);
   }
   check(res.stats.breaks >= 2 && res.stats.found >= 2, `the whips didn't break tracking and get found again: ${JSON.stringify(res.stats)}`);
+  // one that floats (a 3D model's) is never hidden, through every break; held on the screen, not thrown off it
+  const fl = res.log.filter((r) => r.float);
+  const hiddenFloat = fl.filter((r) => !r.float.sure).length, brokenFrames = res.log.filter((r) => r.broken).length;
+  console.log(`     floating: hidden ${hiddenFloat} of ${fl.length} frames (tracking broken in ${brokenFrames})`);
+  check(brokenFrames > 0 && hiddenFloat === 0 && fl.every((r) => Number.isFinite(r.float.u) && Number.isFinite(r.float.v)), `a floating anchor was hidden in a break (${hiddenFloat} frames)`);
   await context.close();
 });
 
@@ -2054,6 +2062,461 @@ await test("artist: a drawing asked for is drawn by the artist, stroke by stroke
   });
   check(cut.marks === 0 && cut.busy === 0 && cut.penFree, `a cleared drawing kept coming: ${JSON.stringify(cut)}`);
   await c.context.close();
+});
+
+await test("3D models: 'how does a jet engine work?' builds one in the scene part by part, numbered labels with lines to their parts; the fan spins and the air flows; each part lights up as it's named; a drag turns it (no ink), a tap says what a part does, a double tap pulls it apart; the eraser clears it", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=mock/model-script.json&buildrate=16`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  const model = () => page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    return md ? { parts: md.parts.size, done: md.done, pen: !!window.__showme.models.pen, labels: md.labels.length, hl: md.hilite && performance.now() < md.hilite.until ? md.hilite.id : null, yaw: md.yaw, explode: md.explode, at: md.at && { cx: md.at.cx, cy: md.at.cy, S: md.at.S } } : null;
+  });
+  // being built: a part at a time, the buddy at each as it lands (watched all the way through the build: the model's
+  // hidden for a moment whenever a quick move of the camera breaks the tracking)
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.parts.size >= 3, null, { timeout: 10000 });
+  let early = await model();
+  for (let i = 0; i < 300; i++) {
+    const now = await model();
+    if (now.done) break;
+    if (now.pen) {
+      early = now;
+      break;
+    }
+    await page.waitForTimeout(40);
+  }
+  // (each part lit, recorded in the page as it happens: a slow look from here could miss one)
+  await page.evaluate(() => {
+    const M = window.__showme.models, lit = (window.__lit = []), hl = M.highlight.bind(M);
+    M.highlight = (md, id, ms) => {
+      if (lit[lit.length - 1] !== id) lit.push(id);
+      return hl(md, id, ms);
+    };
+  });
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 15000 });
+  await page.waitForTimeout(300);
+  // made of real stuff: its brushed metal has its grain (in its colour and its shine), and a flame has none
+  const stuff = await page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0], mat = (id) => md.parts.get(id)?.meshes[0]?.material;
+    return { nacelle: !!mat("nacelle")?.map, shine: !!mat("nacelle")?.roughnessMap, spinner: mat("spinner")?.metalness, flame: !!mat("flame")?.map };
+  });
+  check(stuff.nacelle && stuff.shine && stuff.spinner >= 0.85 && !stuff.flame, `its parts aren't made of what they say: ${JSON.stringify(stuff)}`);
+  const look = () => page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    // (it's really drawn in its square: some of the canvas there isn't see-through)
+    const c = document.getElementById("models"), k = c.width / c.clientWidth;
+    const t = document.createElement("canvas");
+    t.width = t.height = Math.max(1, Math.round(md.at.S * k));
+    const g = t.getContext("2d");
+    g.drawImage(c, md.at.x0 * k, md.at.y0 * k, t.width, t.height, 0, 0, t.width, t.height);
+    const px = g.getImageData(0, 0, t.width, t.height).data;
+    let drawn = 0;
+    for (let i = 3; i < px.length; i += 4) if (px[i] > 40) drawn++;
+    return {
+      drawn: drawn / (px.length / 4),
+      labels: [...document.querySelectorAll("#model-labels .m3-label")].map((el) => el.textContent),
+      lines: [...document.querySelectorAll("#model-labels .m3-line")].filter((l) => Number.isFinite(+l.getAttribute("x2"))).length,
+      spin: md.parts.get("lp").holder.quaternion.toArray(),
+      dot: md.parts.get("bypass_flow").flow.dots[0].dot.position.toArray(),
+      title: md.title,
+      last: window.__showme.S.modelLast,
+    };
+  });
+  const a = await look();
+  await page.waitForTimeout(400);
+  const b = await look();
+  await shot(page, "model3d-1-built");
+  console.log(`     ${a.last?.n} parts, the first after ${Math.round(a.last?.first)} ms; drawn over ${(a.drawn * 100).toFixed(0)}% of its square; labels ${a.labels.join(", ")}`);
+  check(!early.done && early.pen, `it wasn't built a part at a time with the buddy at it: ${JSON.stringify(early)}`);
+  check(a.title === "turbofan jet engine" && a.last?.n === 18, `not the whole model: ${JSON.stringify(a.last)}`);
+  check(a.drawn > 0.06, `the model isn't drawn in its square (${a.drawn})`);
+  check(a.labels.length === 6 && /1\s*Fan/.test(a.labels[0]) && a.lines === 6, `the labels: ${JSON.stringify(a.labels)} (${a.lines} lines)`);
+  check(a.spin.join() !== b.spin.join(), "the fan doesn't spin");
+  check(a.dot.join() !== b.dot.join(), "the air doesn't flow");
+  // the walk through it: each part lights up as it's named (the [phone] built note's answer)
+  await page.waitForFunction(() => window.__lit.length >= 4, null, { timeout: 14000 }).catch(() => {});
+  const lit = await page.evaluate(() => [...window.__lit]);
+  await shot(page, "model3d-2-named");
+  console.log(`     lit as named: ${lit.join(" → ")}`);
+  check(lit.slice(0, 3).join() === "fan,hpc,combustor", `the parts didn't light up as they were named: ${lit.join(", ")}`);
+  // a drag turns it, and draws no ink
+  const m0 = await model();
+  await page.mouse.move(m0.at.cx, m0.at.cy);
+  await page.mouse.down();
+  await page.mouse.move(m0.at.cx + 90, m0.at.cy + 10, { steps: 8 });
+  await page.mouse.up();
+  const m1 = await model();
+  const ink = await page.evaluate(() => window.__showme.marks.marks.filter((m) => m.spec.finger).length);
+  check(Math.abs(m1.yaw - m0.yaw) > 25 && ink === 0, `a drag didn't turn it (yaw ${m0.yaw} → ${m1.yaw}), or drew (${ink})`);
+  // a tap on a label: what its part does, said at once (once it's settled after the turn; the labels move with the
+  // model: whichever was under the finger)
+  await page.waitForTimeout(700);
+  // (when the label's showing: on the panning video the model's sometimes partly off the screen, its labels hidden)
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.waitForFunction(() => {
+      const md = [...window.__showme.models.items.values()][0];
+      const l = md.labels.find((x) => x.it.spec.id === "fan");
+      return l?.at && +l.el.style.opacity > 0.4;
+    }, null, { timeout: 6000 });
+    const fan = await page.evaluate(() => {
+      const md = [...window.__showme.models.items.values()][0];
+      const l = md.labels.find((x) => x.it.spec.id === "fan");
+      return [l.at.x + l.w / 2, l.at.y + l.h / 2];
+    });
+    await page.mouse.click(fan[0], fan[1]);
+    if (await page.waitForFunction(() => window.__showme.S.partTaps >= 1, null, { timeout: 1500 }).then(() => true, () => false)) break;
+  }
+  // (polled each frame: with software rendering a frame can take longer than half a second)
+  await page.waitForFunction(() => window.__showme.S.partTaps >= 1, null, { timeout: 3000 });
+  const tapped = await page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    const p = md.parts.get(window.__showme.S.partTap.id).spec;
+    return { id: p.id, said: `${p.label?.text || p.name}: ${p.about}`, cap: document.getElementById("cap-model").textContent, lit: md.hilite?.id };
+  });
+  console.log(`     tapped: ${tapped.id}; said "${tapped.cap.slice(0, 50)}…"`);
+  check(tapped.cap.startsWith(tapped.said.slice(0, 40)) && tapped.lit === tapped.id, `a tapped part didn't say what it does: ${JSON.stringify(tapped)}`);
+  // asked out loud to turn it round, spin it, take it apart and put it back (the model_view tool): it does each
+  const asked = await page.evaluate(async () => {
+    const M = window.__showme.models, md = [...M.items.values()][0];
+    const wait = (f, ms = 20000) => new Promise((res) => { const t0 = performance.now(); const go = () => (f() || performance.now() - t0 > ms ? res(f()) : setTimeout(go, 50)); go(); });
+    const y0 = md.yaw;
+    M.view("turn");
+    const turned = await wait(() => md.yawTo == null && Math.abs(md.yaw - (y0 + 150)) < 0.01);
+    M.view("apart");
+    const apart = await wait(() => md.explode > 0.9);
+    M.view("together");
+    const together = await wait(() => md.explode < 0.05);
+    return { turned, apart, together, yaw: [y0, md.yaw], none: M.view("fly") };
+  });
+  check(asked.turned && asked.apart && asked.together && asked.none === null, `asked out loud, it wasn't turned, taken apart and put back: ${JSON.stringify(asked)}`);
+  // a double tap: pulled apart, to see inside (where the model is now: it's moved with the panning video since)
+  await page.waitForTimeout(400);
+  const mNow = await model();
+  await page.mouse.dblclick(mNow.at.cx, mNow.at.cy);
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0].explode > 0.8, null, { timeout: 3000 });
+  await shot(page, "model3d-3-apart");
+  // the eraser clears it, labels and all
+  await page.click("#btn-clear");
+  await page.waitForFunction(() => window.__showme.models.items.size === 0 && !document.querySelector("#model-labels .m3-label"), null, { timeout: 3000 });
+  await context.close();
+
+  // through the server: Claude's turn asks for a model; the phone streams /api/build (the Worker's route, the stand-in
+  // builder writing the jet engine part by part) and builds it as it comes, the cost counted; built, Claude's told
+  // its numbered parts
+  const v = await phone();
+  await v.page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: false, builder: "claude", providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [], jobs: { plan: { model: "claude-sonnet-5-5", effort: "low" } } } }));
+  const said = [];
+  await v.page.route("**/api/turn", (r) => {
+    const body = JSON.parse(r.request().postData());
+    said.push(body.said);
+    const reply = said.length === 1 ? { say: "Here's one, cut open.", actions: [{ name: "build_model", args: { step: 0, subject: "a turbofan jet engine", focus: "how air flows through it", at: [480, 500] } }] } : { say: "", actions: [] };
+    r.fulfill({ body: ndjsonTurn(reply), headers: { "content-type": "application/x-ndjson" } });
+  });
+  const buildBodies = [];
+  v.page.on("request", (q) => q.url().endsWith("/api/build") && buildBodies.push(JSON.parse(q.postData())));
+  await v.page.goto(`${BASE}/?code=test&debug=1&speak=0`);
+  await v.page.click("#btn-start");
+  await v.page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await v.page.waitForTimeout(1200);
+  await v.page.evaluate(() => window.__showme.client.sendText("How does a jet engine work?"));
+  await v.page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 30000 });
+  await v.page.waitForFunction(() => window.__showme.client.history?.some((h) => /\[phone\] built/.test(h.text)) || false, null, { timeout: 8000 }).catch(() => {});
+  const served = await v.page.evaluate(() => ({ last: window.__showme.S.modelLast, cost: window.__showme.meter.calls["claude-opus-5-5"] || null }));
+  const bb = buildBodies[0];
+  const built = said.find((t) => /^\[phone\] built/.test(t || ""));
+  check(bb && bb.subject === "a turbofan jet engine" && bb.focus === "how air flows through it" && typeof bb.image === "string" && bb.image.length > 1000, `what the phone asked the builder: ${JSON.stringify(bb && { ...bb, image: bb.image?.length })}`);
+  check(served.last?.n === 18 && served.last.model === "claude-opus-5-5" && served.last.speed === "fast", `the served model: ${JSON.stringify(served.last)}`);
+  check(served.cost?.calls === 1 && served.cost.output === 2400, `its cost wasn't counted: ${JSON.stringify(served.cost)}`);
+  check(built && /1\. Fan, 2\. Compressor, 3\. Combustor, 4\. Turbine, 5\. Exhaust, 6\. Bypass air/.test(built), `Claude wasn't told the parts to walk them through: ${built}`);
+  await v.context.close();
+});
+
+await test("3D models: a tank fills its square without being cut off; its wheels each turn on their own axle, its tracks run round, its turret turns; the labels go above and below it, clear of it and each other, no line under another label", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=mock/tank-script.json&buildrate=40`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 20000 });
+  await page.waitForTimeout(600);
+  const look = () => page.evaluate(() => {
+    const M = window.__showme.models, md = [...M.items.values()][0];
+    const wheels = md.parts.get("wheels_left").holder.children;
+    const v = md.camera.position.clone();
+    // (how much of its square it fills, and whether any of it's outside: every vertex as the camera sees it)
+    let x0 = 1, x1 = -1, y0 = 1, y1 = -1;
+    md.scene.updateMatrixWorld(true);
+    md.scene.traverse((o) => {
+      if (!o.isMesh || o.userData.skip) return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i += 2) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld).project(md.camera);
+        x0 = Math.min(x0, v.x), x1 = Math.max(x1, v.x), y0 = Math.min(y0, v.y), y1 = Math.max(y1, v.y);
+      }
+    });
+    const box = M.outlineOf(md);
+    const labels = md.labels.filter((l) => l.at).map((l) => ({ id: l.it.spec.id, x: l.at.x, y: l.at.y, w: l.w, h: l.h, side: l.at.side, ax: l.at.ax, ay: l.at.ay, px: l.px, py: l.py }));
+    return {
+      parts: md.parts.size, ndc: [x0, x1, y0, y1], box, labels,
+      wheels: wheels.map((c) => c.quaternion.toArray().map((n) => +n.toFixed(4)).join()),
+      wheelX: wheels.map((c) => c.getWorldPosition(v.clone()).x),
+      pin: md.parts.get("track_pins_left").flow.dots[0].dot.position.toArray(),
+      turret: md.parts.get("turret_ring").holder.quaternion.toArray(),
+    };
+  });
+  const a = await look();
+  await page.waitForTimeout(500);
+  const b = await look();
+  await shot(page, "model3d-4-tank");
+  const [x0, x1, y0, y1] = a.ndc;
+  console.log(`     ${a.parts} parts; fills ${((x1 - x0) * 50).toFixed(0)}% of its square across; labels ${a.labels.map((l) => `${l.id}:${l.side}`).join(", ")}`);
+  check(a.parts === 36, `not the whole tank: ${a.parts}`);
+  check(x0 > -1.01 && x1 < 1.01 && y0 > -1.01 && y1 < 1.01, `the tank's cut off at its square's edge: ${a.ndc.map((n) => n.toFixed(2))}`);
+  // (room is kept for its gun's whole swing, so it fills less while the gun's turned away: but never as little as
+  // when parts were measured mid-flight, a third to a half)
+  check(x1 - x0 > 1.2, `the tank's small in its square: ${((x1 - x0) * 50).toFixed(0)}% across`);
+  check(new Set(a.wheels).size === 1 && a.wheels[0] !== b.wheels[0] && a.wheels[0] !== "0,0,0,1", `the road wheels don't each turn: ${a.wheels[0]} → ${b.wheels[0]}`);
+  check(a.wheelX.every((x, i) => i === 0 || x > a.wheelX[i - 1] + 0.1), `the road wheels aren't in a row along the tank: ${a.wheelX.map((x) => x.toFixed(2))}`);
+  check(a.pin.join() !== b.pin.join(), "the track's links don't run round");
+  check(a.turret.join() !== b.turret.join(), "the turret doesn't turn");
+  check(a.labels.length === 7, `the labels: ${a.labels.map((l) => l.id).join(", ")}`);
+  // the labels, frame after frame as it sways: never on the tank or on each other; a line under a label only now and
+  // then (for a frame, while one moves somewhere clearer)
+  let unders = 0;
+  const frames = [a, b];
+  for (let k = 0; k < 6; k++) {
+    await page.waitForTimeout(150);
+    frames.push(await look());
+  }
+  for (const f of frames) {
+    let under = null;
+    for (const l of f.labels) {
+      check(l.side !== "in" && (l.y + l.h <= f.box.y0 + 1 || l.y >= f.box.y1 - 1 || l.x + l.w <= f.box.x0 + 1 || l.x >= f.box.x1 - 1), `the ${l.id} label is over the tank: ${JSON.stringify(l)}`);
+      for (const o of f.labels) {
+        if (o === l) continue;
+        check(!(l.x < o.x + o.w && o.x < l.x + l.w && l.y < o.y + o.h && o.y < l.y + l.h), `the ${l.id} and ${o.id} labels overlap`);
+        for (let k = 1; k < 30; k++) {
+          const x = l.ax + ((l.px - l.ax) * k) / 30, y = l.ay + ((l.py - l.ay) * k) / 30;
+          if (x > o.x + 1 && x < o.x + o.w - 1 && y > o.y + 1 && y < o.y + o.h - 1) under = `the ${l.id} label's line runs under the ${o.id} label`;
+        }
+      }
+    }
+    if (under) unders++;
+  }
+  console.log(`     a line under a label in ${unders} of ${frames.length} frames`);
+  check(unders <= 2, `lines ran under labels in ${unders} of ${frames.length} frames`);
+  await context.close();
+});
+
+await test("3D models: one cut open shows its inside to the camera whichever way it was turned (an air fryer the real builder wrote, its casing turned 135° by it): its inner parts' labels aren't hidden behind the casing", async () => {
+  const { context, page } = await phone();
+  await page.route("**/__test/fryer.json", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ name: "fryer", events: [{ at: 300, type: "tool", name: "build_model", seenAgo: 200, args: { step: 0, subject: "an air fryer, cut open", focus: "how hot air cooks the food", at: [470, 500] } }], replies: {} }) }));
+  await page.goto(`${BASE}/?mock=live&speak=0&script=/__test/fryer.json&buildrate=40`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 20000 });
+  await page.waitForTimeout(800);
+  const seen = await page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    return md.labels.map((l) => ({ id: l.it.spec.id, hidden: l.line.classList.contains("behind") }));
+  });
+  await shot(page, "model3d-5-cutaway");
+  const hidden = seen.filter((l) => l.hidden).map((l) => l.id);
+  console.log(`     ${seen.length} labels; hidden behind something: ${hidden.join(", ") || "none"}`);
+  check(seen.length === 6 && hidden.length <= 1, `its inside isn't showing: ${hidden.length} of ${seen.length} labels hidden (${hidden.join(", ")})`);
+  await context.close();
+});
+
+await test("3D models guide: a step got wrong twice is shown on a model of the thing (the part to act on glowing, the plug going in, the buddy pointing at it), then pointed at on the real one; not shown again", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&scenario=stuck&buildrate=30`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  // the first time it's said what's off; the second, it's a stuck note: show them how
+  await page.waitForFunction(() => window.__showme.client.texts?.some((t) => /^\[phone\] stuck/.test(t)), null, { timeout: 20000 });
+  const notes = await page.evaluate(() => window.__showme.client.texts.filter((t) => /^\[phone\] (wrong|stuck)/.test(t)).map((t) => t.slice(0, 20)));
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 20000 });
+  // (from here, each mark put up or moved on the real thing: the step's arrow glides to its place again)
+  await page.evaluate(() => {
+    const M = window.__showme.marks, pointed = (window.__pointed = []);
+    for (const k of ["add", "move"]) {
+      const f = M[k].bind(M);
+      M[k] = (...a) => {
+        const spec = k === "add" ? a[0] : a[1];
+        pointed.push(spec?.label || "");
+        return f(...a);
+      };
+    }
+  });
+  await page.waitForTimeout(300);
+  const look = () => page.evaluate(() => {
+    const M = window.__showme.models, md = [...M.items.values()][0];
+    const plug = [...md.parts.values()].find((it) => ["insert", "press", "turn"].includes(it.spec.move?.kind));
+    const target = md.parts.get(md.targetId);
+    const at = target && M.toScreen(md, M.labelPoint(md, target));
+    return { show: md.how, target: md.targetId, glow: target?.meshes[0].material.emissive.getHexString(), plug: plug && plug.holder.position.toArray().concat(plug.holder.scale.x), lead: M.lead && { at: M.lead.target, d: at ? Math.hypot(M.lead.target[0] - at[0], M.lead.target[1] - at[1]) : 99 } };
+  });
+  const a = await look();
+  // (the port's printed marking beside it: its letters on a see-through plane)
+  const mark = await page.evaluate(() => {
+    const it = [...window.__showme.models.items.values()][0].parts.get("hdmi_mark"), m = it?.meshes[0]?.material;
+    return m ? { letters: !!m.map, blend: !!m.userData.blend, w: +it.meshes[0].geometry.parameters.width.toFixed(3) } : null;
+  });
+  check(mark?.letters && mark.blend && mark.w > 0.04, `the HDMI marking isn't drawn: ${JSON.stringify(mark)}`);
+  // (the plug over a whole go: coming in, in its place, and going to come again)
+  const plugs = new Set([a.plug?.join()]);
+  for (let k = 0; k < 9; k++) {
+    await page.waitForTimeout(300);
+    plugs.add((await look()).plug?.join());
+  }
+  await shot(page, "model3d-6-shown-how");
+  // the built note: say how, then point at the same part on the real one; and it does
+  await page.waitForFunction(() => window.__pointed.includes("HDMI port"), null, { timeout: 8000 });
+  const built = await page.evaluate(() => window.__showme.client.texts.find((t) => /^\[phone\] built/.test(t)) || "");
+  console.log(`     notes: ${notes.join(" | ")}; built: shows "${a.show}", the ${a.target} glowing #${a.glow}; the buddy ${a.lead ? Math.round(a.lead.d) + " px from it" : "elsewhere"}`);
+  check(notes.length === 2 && /wrong/.test(notes[0]) && /stuck/.test(notes[1]), `not "wrong" then "stuck": ${notes.join(", ")}`);
+  check(a.show && a.target === "hdmi", `not a model showing how: ${JSON.stringify(a)}`);
+  check(a.glow && a.glow !== "000000" && a.glow !== "111111", `the part to act on isn't lit: #${a.glow}`);
+  check(a.plug && plugs.size >= 3, `the plug isn't shown going in: ${[...plugs].join(" / ")}`);
+  check(a.lead && a.lead.d < 6, `the buddy isn't at the part to act on: ${JSON.stringify(a.lead)}`);
+  check(/showing how to push the HDMI plug/.test(built) && /point_at for the HDMI port on their real one/.test(built), `the built note: ${built.slice(0, 200)}`);
+  check(await page.evaluate(() => window.__showme.S.shownFor === 1), "it'd show the same step again");
+  await context.close();
+});
+
+await test("X-ray: 'x-ray this remote' darkens the real remote within its outline, a beam scans across it and its insides show as it passes, glowing, lined up on it; labelled, walked through; the eraser takes it all away", async () => {
+  // (its own browser, on a still camera: frame 40 of the video, the remote whole in view, so where it is is known)
+  const still = `${root}test/videos/still40.y4m`;
+  if (!existsSync(still)) {
+    const src = await readFile(videoFile);
+    const head = src.indexOf(10) + 1, size = 360 * 640 * 1.5, frame = src.subarray(head + 40 * (6 + size) + 6, head + 40 * (6 + size) + 6 + size);
+    const parts = [src.subarray(0, head)];
+    for (let k = 0; k < 20; k++) parts.push(Buffer.from("FRAME\n"), frame);
+    await writeFile(still, Buffer.concat(parts));
+  }
+  const b = await chromium.launch({ headless: !process.argv.includes("--headed"), args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${still}`] });
+  const context = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, permissions: ["camera", "microphone"] });
+  await context.addInitScript(() => localStorage.setItem("showme:intro", "seen"));
+  // (a stand-in hand tracker: a hand with its index finger out, its fingertip at window.__tip, normalised in the frame)
+  await context.addInitScript(() => {
+    window.__tip = null;
+    window.__showmeFakeHands = () => {
+      const tip = window.__tip;
+      if (!tip) return [];
+      const P = [[0, 0]], L = [0.15, 0.14, 0.15, 0.14, 0.12];
+      [[-0.2, -0.2], [-0.13, -0.52], [0, -0.55], [0.13, -0.52], [0.24, -0.46]].forEach(([kx, ky], f) => {
+        P.push([kx, ky]);
+        if (f === 1) for (let j = 1; j <= 3; j++) P.push([kx, ky - L[f] * j]);
+        else P.push([kx, ky - L[f] * 0.6], [kx, ky + L[f] * 0.1], [kx, ky + L[f] * 0.7]);
+      });
+      const lm = P.map(([x, y]) => [x * 0.17, y * 0.3]);
+      return [{ lm: lm.map(([x, y]) => [x + tip[0] - lm[8][0], y + tip[1] - lm[8][1]]), handed: "Right", score: 0.95 }];
+    };
+  });
+  const page = await context.newPage();
+  await page.goto(`${BASE}/?mock=live&speak=0&hands=fake&script=mock/xray-script.json&buildrate=12`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  // mid-scan: the remote darkened within its outline, some of its insides shown, not all
+  await page.waitForFunction(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    return md && [...md.parts.values()].some((it) => it.revealed && it.meshes.length);
+  }, null, { timeout: 15000 });
+  const mid = await page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    const c = document.getElementById("xray"), r = md.at.xray.rect, k = c.width / c.clientWidth;
+    const px = c.getContext("2d").getImageData(Math.round(((r.x0 + r.x1) / 2) * k), Math.round(((r.y0 + r.y1) / 2) * k), 1, 1).data;
+    return { revealed: [...md.parts.values()].filter((it) => it.revealed && it.meshes.length).length, parts: md.parts.size, beam: !!md.beam, tint: px[3], clip: !!document.getElementById("models").style.clipPath };
+  });
+  await shot(page, "xray-1-scan");
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 25000 });
+  await page.waitForTimeout(500);
+  const done = await page.evaluate(() => {
+    const M = window.__showme.models, md = [...M.items.values()][0];
+    const v = md.camera.position.clone();
+    let x0 = 1, x1 = -1, y0 = 1, y1 = -1;
+    for (const p of md.casingHull) {
+      v.copy(p).project(md.camera);
+      x0 = Math.min(x0, v.x), x1 = Math.max(x1, v.x), y0 = Math.min(y0, v.y), y1 = Math.max(y1, v.y);
+    }
+    const at = md.at, r = at.xray.rect;
+    return { parts: md.parts.size, revealed: [...md.parts.values()].filter((it) => it.revealed).length, labels: md.labels.filter((l) => +l.el.style.opacity > 0.4).length, rect: [r.x0, r.x1, r.y0, r.y1], casing: [at.x0 + ((x0 + 1) / 2) * at.S, at.x0 + ((x1 + 1) / 2) * at.S, at.y0 + ((1 - y1) / 2) * at.S, at.y0 + ((1 - y0) / 2) * at.S], sway: md.yaw === md.view.yaw };
+  });
+  // the walk through: each part lit as it's named
+  await page.waitForFunction(() => window.__showme.client.texts?.some((t) => /^\[phone\] built: your X-ray/.test(t)), null, { timeout: 8000 });
+  const lit = [];
+  for (let i = 0; i < 40 && lit.length < 3; i++) {
+    const hl = await page.evaluate(() => { const md = [...window.__showme.models.items.values()][0]; return md.hilite && performance.now() < md.hilite.until ? md.hilite.id : null; });
+    if (hl && lit[lit.length - 1] !== hl) lit.push(hl);
+    await page.waitForTimeout(200);
+  }
+  await shot(page, "xray-2-insides");
+  // your fingertip on the real remote's power button: it lights up in the X-ray, the signal surges through to the LED,
+  // and held there, it's said what it is; your finger's painted back in front of the insides
+  await page.waitForFunction(() => !window.__showme.client.texts?.length || performance.now() > 0, null, { timeout: 1000 });
+  const tip = await page.evaluate(async () => {
+    const { toImage } = await import("/lib/cover.js");
+    const M = window.__showme.models, md = [...M.items.values()][0], mesh = md.parts.get("pwr").meshes[0];
+    const v = mesh.geometry.boundingBox.getCenter(mesh.position.clone()).applyMatrix4(mesh.matrixWorld);
+    const [x, y] = M.toScreen(md, v);
+    return { x, y, uv: toImage(window.__showme.marks.map(), x, y) };
+  });
+  await page.evaluate((uv) => (window.__tip = uv), tip.uv);
+  await page.waitForFunction(() => (window.__showme.S.feels || 0) >= 1, null, { timeout: 8000, polling: 100 });
+  const felt = await page.evaluate(({ x, y }) => {
+    const S = window.__showme.S, M = window.__showme.models, md = [...M.items.values()][0];
+    const c = document.getElementById("xray-hand"), k = c ? c.width / c.clientWidth : 1;
+    const px = c ? c.getContext("2d").getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data[3] : 0;
+    return { felt: S.felt, lit: md.hilite && performance.now() < md.hilite.until ? md.hilite.id : null, surge: M.surgeOf(md, performance.now()), hand: px, lock: window.__showme.sound.stats.lock };
+  }, tip);
+  await page.evaluate(() => (window.__tip = null));
+  console.log(`     touched the real power button: ${JSON.stringify(felt)}`);
+  check(felt.felt === "pwr" && felt.lit === "pwr" && felt.surge > 0 && felt.hand > 200, `a fingertip on the real thing didn't light up its part, surge and show the finger: ${JSON.stringify(felt)}`);
+  await page.waitForFunction(() => { const md = [...window.__showme.models.items.values()][0]; return !md.feel?.id; }, null, { timeout: 4000, polling: 100 });
+  // a drag doesn't turn it out of line with the real one
+  const yaw0 = await page.evaluate(() => [...window.__showme.models.items.values()][0].yaw);
+  await page.mouse.move((done.rect[0] + done.rect[1]) / 2, (done.rect[2] + done.rect[3]) / 2);
+  await page.mouse.down();
+  await page.mouse.move((done.rect[0] + done.rect[1]) / 2 + 80, (done.rect[2] + done.rect[3]) / 2, { steps: 6 });
+  await page.mouse.up();
+  const yaw1 = await page.evaluate(() => [...window.__showme.models.items.values()][0].yaw);
+  const w = done.rect[1] - done.rect[0], cw = done.casing[1] - done.casing[0];
+  console.log(`     mid-scan ${mid.revealed} of ${mid.parts} shown; done: ${done.revealed}/${done.parts}, ${done.labels} labels; the casing ${Math.round(cw)} px wide on the remote's ${Math.round(w)}; lit ${lit.join(" → ")}`);
+  check(mid.beam && mid.clip && mid.tint > 150, `the remote isn't darkened within its outline while it scans: ${JSON.stringify(mid)}`);
+  check(mid.revealed < mid.parts, `its insides weren't shown as the beam passed (all at once): ${mid.revealed}/${mid.parts}`);
+  check(done.revealed === done.parts && done.labels >= 5, `not all of it shown and labelled: ${JSON.stringify(done)}`);
+  check(Math.abs(cw - w) < w * 0.06 && Math.abs((done.casing[0] + done.casing[1]) / 2 - (done.rect[0] + done.rect[1]) / 2) < w * 0.05, `its casing isn't lined up on the remote: ${done.casing.map(Math.round)} vs ${done.rect.map(Math.round)}`);
+  check(lit.length >= 2, `its parts weren't lit as they were named: ${lit.join(", ")}`);
+  check(yaw1 === yaw0, `a drag turned it out of line: ${yaw0} → ${yaw1}`);
+  // a double tap pulls its insides out of the real remote: up, bigger, turned to a three-quarter view, apart in layers
+  // (the casing lifted off like a lid), no longer clipped to the remote; turnable; a double tap puts them back, lined up
+  const pose = () => page.evaluate(() => {
+    const M = window.__showme.models, md = [...M.items.values()][0];
+    const off = (id) => md.parts.get(id).holder.position.clone().sub(md.parts.get(id).base.pos).length();
+    return { lift: md.lift || 0, explode: md.explode, yaw: md.yaw, view: md.view.yaw, at: [md.at.cx, md.at.cy, md.at.S], clip: !!document.getElementById("models").style.clipPath, hint: md.hint?.textContent || "", lid: off("case"), board: off("pcb") };
+  });
+  const p0 = await pose();
+  await page.mouse.dblclick(p0.at[0], p0.at[1]);
+  await page.waitForFunction(() => { const md = [...window.__showme.models.items.values()][0]; return md.lift > 0.95 && md.explode > 0.95; }, null, { timeout: 12000, polling: 100 });
+  const p1 = await pose();
+  await shot(page, "xray-3-pulled-out");
+  await page.mouse.move(p1.at[0], p1.at[1]);
+  await page.mouse.down();
+  await page.mouse.move(p1.at[0] + 60, p1.at[1], { steps: 5 });
+  await page.mouse.up();
+  const p2 = await pose();
+  await page.mouse.dblclick(p2.at[0], p2.at[1]);
+  await page.waitForFunction(() => { const md = [...window.__showme.models.items.values()][0]; return md.lift < 0.01 && md.explode < 0.01 && md.yaw === md.view.yaw; }, null, { timeout: 15000, polling: 100 });
+  const p3 = await pose();
+  console.log(`     pulled out: up ${Math.round(p0.at[1] - p1.at[1])} px, ${Math.round(p0.at[2])} → ${Math.round(p1.at[2])} px across, turned ${Math.round(p1.yaw - p1.view)}°, the lid off ${p1.lid.toFixed(2)} (the board ${p1.board.toFixed(2)}); turned by a drag to ${Math.round(p2.yaw)}°; back: ${Math.round(p3.at[2])} px, ${p3.yaw}°`);
+  check(p1.at[1] < p0.at[1] - 20 && p1.at[2] > p0.at[2] * 1.1 && Math.abs(p1.yaw - p1.view) > 20 && !p1.clip && /put it back/.test(p1.hint), `its insides didn't come out of the remote: ${JSON.stringify({ p0, p1 })}`);
+  check(p1.lid > p1.board + 0.2, `it didn't come apart in layers, the casing off like a lid: ${JSON.stringify(p1)}`);
+  check(Math.abs(p2.yaw - p1.yaw) > 15, `pulled out, a drag didn't turn it: ${p1.yaw} → ${p2.yaw}`);
+  check(Math.abs(p3.at[2] - p0.at[2]) < 2 && p3.clip && p3.yaw === p3.view && /pull its insides out/.test(p3.hint), `put back, it isn't lined up on the remote again: ${JSON.stringify({ p0, p3 })}`);
+  // the eraser: gone, the remote as it was
+  await page.click("#btn-clear");
+  await page.waitForFunction(() => window.__showme.models.items.size === 0 && !document.getElementById("models").style.clipPath, null, { timeout: 3000 });
+  await b.close();
 });
 
 await test("clear: the eraser wipes the drawings, the note and the labels (stopping a drawing that's still coming), keeps the step's arrow, and goes away", async () => {

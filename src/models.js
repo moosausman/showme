@@ -7,6 +7,7 @@
 //   snapshot   one photo, one careful answer                                       claude-opus-5-5, high effort
 //   deep       planning, when "deep" is on in Settings                             claude-opus-5-5, high effort
 //   draw       the artist: a drawing asked for, as a finished illustration          claude-opus-5-5, low effort, fast
+//   build      the builder: a 3D model of a real thing, a part at a time            claude-opus-5-5, low effort, fast
 
 export const JOB_DEFAULTS = {
   plan: { model: "claude-sonnet-5-5", effort: "low" },
@@ -15,6 +16,7 @@ export const JOB_DEFAULTS = {
   snapshot: { model: "claude-opus-5-5", effort: "high" },
   deep: { model: "claude-opus-5-5", effort: "high" },
   draw: { model: "claude-opus-5-5", effort: "low" },
+  build: { model: "claude-opus-5-5", effort: "low" },
 };
 
 const ENV = {
@@ -24,6 +26,7 @@ const ENV = {
   snapshot: ["CLAUDE_SNAPSHOT_MODEL", "CLAUDE_SNAPSHOT_EFFORT"],
   deep: ["CLAUDE_DEEP_MODEL", null],
   draw: ["CLAUDE_DRAW_MODEL", "CLAUDE_DRAW_EFFORT"],
+  build: ["CLAUDE_BUILD_MODEL", "CLAUDE_BUILD_EFFORT"],
 };
 
 /** The model and effort for a job: what the request asked for, else the server's setting for the job, else the

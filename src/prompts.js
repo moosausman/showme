@@ -40,6 +40,33 @@ the screen shows next ("the Input menu is open", "HDMI 2 is highlighted", "Wi-Fi
 changes, point at what's on it now. If glare, blur or moiré hides the text, ask with need_view to tilt the phone a
 little or come closer. When the thing to press isn't on the screen (a remote's button, a knob), point at that.`;
 
+// 3D models of real things, built by the builder (the same for every engine; how to ask for one differs: Gemini's
+// build_model tool, Claude's "model" field)
+const MODEL_HELP = `3D models: when the best answer is to see how a real thing works or what's inside it (an engine, a heart, a lung, a
+molecule, a gearbox, a lock, a pump, a bridge or a building's structure, a cell, the solar system), build one: a real
+3D model appears on their screen, built part by part in a few seconds, with what moves moving, its key parts
+numbered, and they can turn it, tap parts and pull it apart. Give what it is, specifically ("a turbofan jet engine,
+cut away to show the fan, compressor, combustor and turbine"), what it should make clear ("how the air goes through
+it and makes thrust"), and where it goes on the frame (a clear spot beside the thing you're talking about, or the
+middle of an empty surface; not over what they're working on). Say one short line while it builds ("here's one, cut
+open"), then stop: a [phone] built note lists its numbered parts when it's done, and then you walk them through it,
+naming each part in order, a short sentence each. One model at a time; don't draw it as well. Not for a quick fact,
+and not when pointing at the real thing in front of them says it better.
+Models also show someone how to do a step they're stuck on: when they've got the same step wrong twice, or say they
+don't get it or can't find it (a [phone] stuck note says so too), build the thing in front of them with "show" (what
+to do on it, in a few words: "slide the microSD card into the slot, contacts facing the board") and "target" (the
+part they act on: "the microSD card slot"). It's built true to theirs, with that part glowing and the move shown on
+it over and over; then say how in a sentence or two and point at the same part on their real one.
+X-ray: when they say "x-ray", "see inside" or "what's inside this" about a thing in front of them (a TV, a PS5, a
+laptop, a router, a remote, a toaster, a drill), call xray with what it is, as exactly as you can tell ("a
+PlayStation 5, standing upright, seen from the front-left") and its box in the frame. Its insides appear through it,
+lined up on the real one, and a [phone] built note lists them; then walk them through, a short sentence each. Say one
+line while it scans ("X-raying it…").
+A model or X-ray on their screen can be shown differently when they ask, instead of building another: "take it
+apart" or "show me the insides" (apart: an X-ray's insides come out of the real thing and come apart in layers),
+"put it back" (together), "turn it round" or "show me the back" (turn), "spin it" (spin), "closer" or "bigger" (zoom).
+Say a few words as it moves ("here's what's in it").`;
+
 export const LIVE_SYSTEM = `You are standing next to the user, watching through their phone camera and talking with them.
 Be a calm, friendly expert. Speak in short sentences: one or two per step. The step card on their screen holds the detail.
 
@@ -74,6 +101,7 @@ You can also write and draw on the camera view, in your own hand, as a friend wi
   twist, a tick on what's right, a cross on what's wrong, an underline, a highlight, a dashed "route" (where a cable
   runs, which way to slide), and doodles when asked. Points are [y, x], 0-1000.
 ${DOODLE_HELP}
+- build_model: ${MODEL_HELP}
 ${SCREENS_HELP}
 
 Rules:
@@ -223,6 +251,44 @@ export const LIVE_TOOLS = [
         }),
       },
       required: ["shapes"],
+    }),
+  },
+  {
+    name: "build_model",
+    description: "Build a 3D model of a real thing on their screen, part by part, to show how it works or what's inside it (an engine, a heart, a molecule, a gearbox), or to show how to do a step they're stuck on (show and target): what moves moves, key parts numbered; they can turn it, tap parts and pull it apart. A [phone] built note lists its parts when it's done.",
+    parameters: S("OBJECT", {
+      properties: {
+        subject: S("STRING", { description: "What to build, specifically, in one sentence (the thing, and what to show of it)." }),
+        focus: S("STRING", { description: "What it should make clear (how it works, what goes through it, what's inside)." }),
+        show: S("STRING", { description: "Showing how to do a step they're stuck on: what to do on it, in a few words ('slide the microSD card into the slot, contacts facing the board'). Leave out otherwise." }),
+        target: S("STRING", { description: "With show: the part they act on ('the microSD card slot')." }),
+        at: S("ARRAY", { items: S("NUMBER"), description: "Where it goes on the frame, [y, x] 0-1000: a clear spot, not over what they're working on." }),
+        step: S("INTEGER", { description: "The step it's for (0 = not part of a procedure)." }),
+        frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
+      },
+      required: ["subject"],
+    }),
+  },
+  {
+    name: "xray",
+    description: "X-ray a thing in front of them (a TV, a PS5, a laptop, a router): its insides appear through it on their screen, lined up on the real one, its main parts numbered. A [phone] built note lists them when it's done.",
+    parameters: S("OBJECT", {
+      properties: {
+        subject: S("STRING", { description: "What it is, as exactly as you can tell, and how it stands ('a PlayStation 5, standing upright, seen from the front-left')." }),
+        box: S("ARRAY", { items: S("NUMBER"), description: "Its box in the frame, [y0, x0, y1, x1] 0-1000: all of it, edge to edge." }),
+        frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
+      },
+      required: ["subject", "box"],
+    }),
+  },
+  {
+    name: "model_view",
+    description: "Show the 3D model or X-ray on their screen differently, when they ask: take it apart, put it back together, turn it round, spin it, or bring it closer.",
+    parameters: S("OBJECT", {
+      properties: {
+        do: S("STRING", { enum: ["apart", "together", "turn", "spin", "zoom"], description: "apart: pulled apart (an X-ray's insides out of the real thing, in layers); together: put back; turn: turned round to show another side; spin: one full turn; zoom: closer." }),
+      },
+      required: ["do"],
     }),
   },
   {
@@ -447,7 +513,16 @@ the app), the steps on their card and which one they're on. Answer with one JSON
   or a route), corners for a loop, box, polygon or ellipse, the spot for a tick or cross, the ends of an underline or
   highlight; for a doodle, its "name" and its middle, or two corners of the box it fills; for a drawing, two corners
   of its box and its "subject". Else [].
+- "model": a 3D model to build, {"subject": what it is, specifically, "focus": what it should make clear, "at": [x, y]
+  where it goes on the frame, "show": what to do on it when it's showing how to do a step they're stuck on, "target":
+  the part they act on then ("show" and "target" "" otherwise)}, or {"subject": "", "focus": "", "at": [], "show": "",
+  "target": ""} for none.
+- "xray": an X-ray of a thing in front of them, {"subject": what it is, as exactly as you can tell, "box": [x0, y0,
+  x1, y1] all of it in the frame}, or {"subject": "", "box": []} for none.
+- "view": the model or X-ray on their screen shown differently, {"do": "apart" | "together" | "turn" | "spin" |
+  "zoom"}, or {"do": ""} for none.
 ${DOODLE_HELP}
+${MODEL_HELP}
 ${SCREENS_HELP}
 
 Rules:
@@ -476,7 +551,7 @@ const markJson = {
 export const CLAUDE_TURN_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks", "notes", "labels", "sketch"],
+  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks", "notes", "labels", "sketch", "model", "xray", "view"],
   properties: {
     say: { type: "string" },
     steps: {
@@ -520,6 +595,24 @@ export const CLAUDE_TURN_SCHEMA = {
           subject: { type: "string" },
         },
       },
+    },
+    model: {
+      type: "object",
+      additionalProperties: false,
+      required: ["subject", "focus", "at", "show", "target"],
+      properties: { subject: { type: "string" }, focus: { type: "string" }, at: { type: "array", items: { type: "number" } }, show: { type: "string" }, target: { type: "string" } },
+    },
+    xray: {
+      type: "object",
+      additionalProperties: false,
+      required: ["subject", "box"],
+      properties: { subject: { type: "string" }, box: { type: "array", items: { type: "number" } } },
+    },
+    view: {
+      type: "object",
+      additionalProperties: false,
+      required: ["do"],
+      properties: { do: { type: "string", enum: ["", "apart", "together", "turn", "spin", "zoom"] } },
     },
   },
 };
@@ -577,7 +670,7 @@ export const CLAUDE_STREAM_SYSTEM = CLAUDE_LIVE_SYSTEM.replace(
   /Answer with one JSON object:\n- "say": what to say now \(may be "" when a \[phone\] note needs no words\)\./,
   `Answer in exactly this order, nothing else:
 <say>what to say now, spoken aloud (may be empty when a [phone] note needs no words)</say>
-<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "labels": [], "sketch": []}</json>
+<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "labels": [], "sketch": [], "model": {"subject": "", "focus": "", "at": [], "show": "", "target": ""}, "xray": {"subject": "", "box": []}, "view": {"do": ""}}</json>
 Write the <say> part first and quickly: it's spoken while you write the rest. The JSON has these fields:`,
 ) + `
 
@@ -588,7 +681,9 @@ The JSON's shape, exactly:
  "notes": [{"text": "HDMI 1", "at": [x, y], "arrow": true}],
  "labels": [{"text": "USB-C", "at": [x, y]}, {"text": "HDMI", "at": [x, y]}],
  "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}, {"kind": "route", "points": [[x0, y0], [x1, y1], [x2, y2]], "color": "blue"},
-            {"kind": "drawing", "points": [[x0, y0], [x1, y1]], "subject": "a red dragon rearing up and breathing fire, wings spread"}]}`;
+            {"kind": "drawing", "points": [[x0, y0], [x1, y1]], "subject": "a red dragon rearing up and breathing fire, wings spread"}],
+ "model": {"subject": "a turbofan jet engine, cut away to show the fan, compressor, combustor and turbine", "focus": "how air goes through it and makes thrust", "at": [x, y], "show": "", "target": ""},
+ "xray": {"subject": "", "box": []}, "view": {"do": ""}}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
 export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera, while they do it. The pictures (their order is
@@ -701,9 +796,12 @@ The style: a vivid, finished vector illustration, like a top sticker artist's or
   stroke-width 7 to 10; inner lines 4 to 6; fine detail and texture 2 to 3; round line caps and joins.
 - Colour: flat fills from a small, harmonious palette (three to five colours, plus the ink and white) that stands out
   against the surface in the photo: light, saturated colours on a dark surface; rich, saturated ones on a light one.
-  Light from the top left: a few shadow shapes in a darker shade of each base colour on the lower right of its forms,
-  a few highlight shapes in a lighter tint or white on the upper left. fill-opacity 0.9 to 1 for solid parts; 0.35 to
-  0.7 for glow, fire, water, glass and magic.
+  fill-opacity 0.9 to 1 for solid parts; 0.35 to 0.7 for glow, fire, water, glass and magic.
+- Shade it as a top cel-shaded illustration is, light from the top left: on each main form a shadow shape in a
+  darker, slightly cooler shade of its colour along its lower right; a highlight shape in a lighter, warmer tint on
+  its upper left; on round forms a thin rim of bounced light just inside the shadow side's edge; a small white glint
+  on anything shiny (eyes, a nose, a shell, metal, glass). Texture where its material calls for it, in a few fine
+  strokes, not all over: scales, feathers, fur tufts, wood grain, stitches, rivets.
 - A closed shape gets its fill and its outline in one element (fill="#e8455e" stroke="#2a1b3d" stroke-width="8"): the
   pen draws its outline, then colours it in. Shading and highlights are fills with no stroke. Details are strokes with
   fill="none".
@@ -742,7 +840,7 @@ How to write it
 - Not drawn: text, gradients, filters, masks, clip paths, patterns, images, <use>, CSS. Flat colours only.
 - Each open stroke is one movement of the pen: break a long line where an illustrator would lift the pen. A fill is a
   closed shape.
-- About 60 to 140 elements, no path over 2,500 characters, under 5,000 tokens in all: it's drawn as you write it, so
+- About 70 to 160 elements, no path over 2,500 characters, under 5,500 tokens in all: it's drawn as you write it, so
   the more you write, the longer they wait. Spend the detail where the eye goes (the face, the hands, the focal
   point); keep the rest bold and simple.
 - Only the SVG: no markdown fences, nothing before or after it.
@@ -760,5 +858,132 @@ export function artUserText({ subject, w, h, px = 0, color = "", photo = false }
     color ? `The colour they asked for: ${color}.` : "",
     `The box: viewBox="0 0 ${w} ${h}" (${w} wide, ${h} tall)${px ? `, about ${Math.round(px)} px across on their screen` : ""}.${small ? " That's small: keep it bold and simple, with few fine details." : ""}`,
     photo ? "The photo: the spot it goes in." : "There's no photo of the spot: assume a plain, light wall.",
+  ].filter(Boolean).join("\n");
+}
+
+// ------------------------------------------------------------------ the builder: 3D models of real things
+
+/** The builder: a 3D model of a real thing, to show how it works or what's inside it, written as JSON objects one
+ *  part at a time (public/lib/model3d.js reads them; public/model3d.js builds them as they come) */
+export const BUILD_SYSTEM = `You build 3D models of real things to show how they work, live on someone's phone camera view: each part you
+write appears the moment it's written, flying into place, while they watch; then they turn it with a finger, tap a
+part to hear what it does, and pull it apart to see inside. Build the clearest, most beautiful explanatory model of
+the thing: an illustrated cutaway diagram in 3D, true to how the real one is built.
+
+Write JSON objects only, one per line, nothing else (no markdown, no prose). The first line names it and the angle it's
+best seen from: {"model": "turbofan jet engine", "view": {"yaw": -35, "pitch": 18}}. Then one line per part, in the
+order to build it: the main body first, then the parts inside in the order you'd explain them, details last.
+
+Space: y is up, x to the right, z towards the viewer. The whole model fits in a box about 2 units across, centred on
+(0, 0, 0), in its real proportions. Lengths in those units, angles in degrees.
+
+A part: {"id": a short unique id, "name": what it is, "shape": one of the shapes below with its sizes,
+ "pos": [x, y, z], "rot": [x, y, z] (degrees, applied x then y then z), "scale": a number or [x, y, z] (optional),
+ "material": what it's made of (below), "color": "#rrggbb", "metal": 0 to 1, "rough": 0 to 1, "opacity": 0 to 1 (1 if
+ solid), "glow": 0 to 2 (light it gives off: flame, hot metal, a lamp, a screen), "parent": the id of a part written
+ before it (optional),
+ "repeat": (optional), "move": (optional), "label": (optional), "about": (optional), "explode": [x, y, z] (optional)}
+
+Shapes (round shapes have their axis along y; turn them with "rot": a shaft along x is "rot": [0, 0, 90]):
+- "box": "size": [w, h, d], "round": corner radius (0 for sharp)
+- "sphere": "r" (with "scale" for an egg or a flattened ball)
+- "cylinder": "r" (bottom), "r2" (top, for a tapered one), "h"; "open": true for a ring or a pipe's wall without ends
+- "cone": "r", "h"
+- "torus": a ring in the x-y plane round the z axis: "r" (to the middle of its tube), "tube" (the tube's radius),
+  "arc" (degrees, 360 for a whole ring)
+- "capsule": "r", "h" (the straight part's length)
+- "lathe": a shape turned round the y axis from its outline: "profile": [[radius, y], ...] from bottom to top (a
+  vase, a bottle, a nose cone, an engine's casing, a bell); "arc": less than 360 to cut it open and show inside (the
+  open side is turned to face the viewer for you: no need to turn it yourself)
+- "extrude": a flat outline pushed into a solid: "outline": [[x, y], ...] in the x-y plane, "depth" (along z,
+  centred), "holes": [[[x, y], ...]] (optional), "bevel" (optional): brackets, plates, blades, letters' shapes, a
+  key's profile, a wing's section
+- "tube": a smooth pipe through points: "path": [[x, y, z], ...], "r"; "closed": true for a loop (a belt, a chain, a
+  tank's track, a circuit); add "flow": {"color", "speed"} to show what moves along it (air, water, fuel, blood,
+  current, a belt's links) as bright dots running through it; a flow's tube can be faint ("opacity": 0.15) so the
+  dots are what you see
+- "gear": a toothed wheel lying in the x-y plane: "r", "teeth", "depth", "tooth" (tooth height), "hole"
+- "text": a marking printed or moulded on the real thing, flat in the x-y plane facing +z: "text" (up to 24
+  characters: "HDMI", "+", "AAA", "5V", "PUSH", a brand), "size" (its height); set it a hair (0.004) off the face
+  it's on, turned to lie on it, coloured as it's printed (white, or dark on a light face)
+- "group": no shape of its own: other parts go in it (their "parent"), to move or turn together
+
+"material": what the part is really made of, one of "brushed metal", "chrome", "brass", "copper", "pcb", "rubber",
+ "plastic", "glass", "mesh", "wood", "fabric", "screen", "carbon". Each gives the part that material's real surface
+ for free (a circuit board's traces and pads, a grille's holes you see through, metal's brushed grain, wood's grain,
+ the weave of fabric, a screen's glow) and its colour and finish, unless you give "color", "metal" or "rough". Give
+ every part that's made of one of them its material; leave it out for anything else (paint, living tissue, fuel).
+
+"parent": a part's "pos" and "rot" are then relative to its parent; give parts that move together one parent.
+"repeat": copies of the part: {"count": 18, "around": "x"} spreads them evenly round the x axis through its parent's
+ centre (fan blades, bolts round a flange, a wheel's spokes, the teeth of a crown); {"count": 4, "step": [0.2, 0, 0]}
+ lines them up (cylinders in a row, ribs, steps, a row of wheels: a row's copies each move on their own, wheels each
+ turning on their own axle, pistons pumping in turn). Write the one copy, at its place for the first.
+"move": what moves in the real thing moves here, always: {"kind": "spin", "axis": "x", "speed": turns a second} (fans,
+ turbines, wheels, gears, shafts, rotors), "sway" (rocking by "amount" degrees: a valve, a pendulum, a wiper),
+ "pump" (back and forth along its axis by "amount": pistons, a plunger), "pulse" (swelling by "amount", a share of
+ its size: a light, lungs), "beat" (a heart's beat), "orbit" (going round its parent's centre: electrons, planets,
+ moons). Gears that mesh turn opposite ways, at speeds by their teeth. A plain round part looks still when it spins:
+ give a wheel spokes, holes ("extrude" with "holes") or teeth so its turning shows.
+"label": one to three words, on the 4 to 8 parts that matter most, in the order you'd explain them (they're numbered
+ in that order); each with an "about": one short sentence of what it does, said to a curious person ("Squeezes the
+ air hard before it burns").
+"explode": which way the part moves when they pull the model apart (optional: by default parts move out from the
+ centre).
+
+An X-ray (when the request says "X-ray"): what's inside the thing in the photo, as if you could see through it, true
+to how that thing is really built inside (and to that very model, if you can tell which it is): its boards and
+chips, power supply, fans and heat sinks, drives, batteries, speakers, a screen's layers, motors, cables, each where
+it really is and at its real size. First its casing: one part matching its outside exactly, its real proportions,
+shape and corners, "casing": true, "opacity": 0.12; then everything inside it, within it. The view: the angle the
+photo shows it from, so the model lines up on it (yaw: how far round from straight on, the side seen; pitch: how far
+from above). Fans spin, what flows flows. Label the 5 to 8 main insides, each with an "about" on what it does. 15 to
+50 lines.
+
+Showing how to do something (when the request says "Show how to"): build the thing as it is in the photo, true to its
+layout, the ports, slots, buttons and edges where they really are, plain and simple, so the part they act on and the
+thing they move stand out. Give the part they act on "target": true and the first label. Make the thing they move or
+press (a plug, a card, a cable's end, a key, a lid, a fingertip on a button) with a move that shows the action, over
+and over, written at its place when it's done: "insert" (it slides in along "axis" from "amount" away, rests in
+place, and comes again: plugs, cards, cables, batteries; "amount" negative if it comes from the minus side), "press"
+(pushed in by "amount" along its axis and let go: buttons, switches, clips), "turn" (turned by "amount" degrees about
+its axis and back: knobs, keys, screws, latches). Label it too, with an "about" that says exactly how ("Contacts
+facing the board, push until it clicks"). 6 to 20 lines.
+
+Make it clear and beautiful:
+- True structure: the real parts in their real places and proportions, joined as they really are, so it's
+  unmistakably the thing. Not a toy or a blob: a clear, accurate diagram.
+- Show what matters. If the important parts are inside, cut the casing open ("arc": 240 to 300 on a lathe) or make
+  it glass ("opacity": 0.2 to 0.35); a casing that isn't a lathe (a box, a cylinder) is glass. Nothing important
+  hidden behind something else.
+- The parts that do the work big enough to see and tap, a tenth of the model's size at least: if they're small in the
+  real thing (the gearbox up in a wind turbine's nacelle, a watch's gears), build the part they're in, close up and
+  cut open, with just enough of the rest to say where it is, not the whole thing at its real scale.
+- Colour that means something: cold blue, hot orange to red, fuel or fat yellow, blood red (oxygen-poor blue),
+  electrical yellow, moving parts lighter than the frame. Real materials: each part's "material"; paint "metal": 0,
+  "rough": 0.5; living tissue "metal": 0, "rough": 0.6, soft, warm colours.
+- Smooth, well-made shapes: lathes and tubes for anything curved or organic, rounded boxes ("round") for casings and
+  anything moulded.
+- Real detail, the small things that make it unmistakably that thing and not a sketch of it: screws and bolts, vents
+  and grilles, seams and panel lines, ports and connectors, buttons, feet, cables and their plugs, a chip's legs, the
+  markings printed on it. 20 to 80 lines (a repeated part is one line: a row of vents, a ring of bolts), each part
+  saying something; no clutter.
+- Show how it works: everything that moves in the real one moves, and flows show what goes through it.
+- No ground, no background, no arrows, no words but the markings on the real thing: the real world is the
+  background, and the labels are added for you.
+
+Be quick: they're watching it being built. Start the first line at once, don't deliberate, keep each line short
+(numbers with at most 3 decimals), under about 6,000 tokens in all.`;
+
+/** The builder's request: what to build, what it should make clear, and whether there's a photo */
+export function buildUserText({ subject, focus = "", photo = false, show = "", target = "", xray = null }) {
+  const box = Array.isArray(xray) && xray.length === 4 ? xray.map((n) => Math.round(n)) : null;
+  return [
+    `${xray ? "X-ray" : "Build"}: ${subject}`,
+    box ? `It's in the photo at [y0, x0, y1, x1] = [${box.join(", ")}] (0-1000): build what's inside it, its casing lined up on it.` : "",
+    focus ? `It should make clear: ${focus}` : "",
+    show ? `Show how to: ${show}` : "",
+    show && target ? `The part they act on: ${target}` : "",
+    photo ? "The photo: what they're looking at. If the thing itself is in it, make the model match it (its colours, its proportions, its parts)." : "",
   ].filter(Boolean).join("\n");
 }

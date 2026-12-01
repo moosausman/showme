@@ -58,6 +58,19 @@ button { cursor: pointer; }
 #video, #frozen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
 #overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 #labels { position: absolute; inset: 0; pointer-events: none; }
+/* 3D models (model3d.js): their canvas over the video, under the ink; their labels and lines over everything drawn */
+#models { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#xray { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#xray-hand { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#model-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.m3-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.m3-line { stroke: rgb(255 255 255 / .92); stroke-width: 1.6; stroke-linecap: round; filter: drop-shadow(0 0 1.5px rgb(0 0 0 / .7)); transition: opacity 200ms ease; }
+.m3-line.behind { stroke-dasharray: 3 4; }
+.m3-dot { fill: #fff; stroke: #1d1b2a; stroke-width: 1.4; transition: opacity 200ms ease; }
+.pill.hand.m3-label { --c: #fff; position: absolute; left: 0; top: 0; font-size: 21px; white-space: nowrap; will-change: transform; transition: opacity 220ms ease, color 220ms ease; }
+.pill.hand.m3-label.on { --c: var(--accent); }
+.pill.hand.m3-label.on .num { background: var(--accent); color: #1d1026; }
+.m3-hint { position: absolute; left: 0; top: 0; padding: 6px 12px; border-radius: 999px; background: rgb(12 10 20 / .62); color: #fff; font-size: 13px; font-weight: 550; white-space: nowrap; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); transition: opacity 400ms ease; }
 /* (where you draw with your finger, and tap what's drawn) */
 #pad { position: absolute; inset: 0; touch-action: none; -webkit-user-select: none; user-select: none; }
 .finger-live { --c: #4df0ff; }

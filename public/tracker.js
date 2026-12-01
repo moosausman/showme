@@ -316,8 +316,10 @@ export class Tracker {
     return p ? [p[0] / this.tw, p[1] / this.th] : null;
   }
 
-  /** Start following a point seen in the frame `ref` was taken at (or in the current frame, with no ref) */
-  anchor(ref, u, v) {
+  /** Start following a point seen in the frame `ref` was taken at (or in the current frame, with no ref). `float`: for
+   *  something that only needs to stay put in the scene, not on a particular thing (a 3D model in a clear space): when
+   *  tracking breaks it's held where it is on the screen, not hidden, and goes on from there with the scene */
+  anchor(ref, u, v, { float = false } = {}) {
     if (!this.tw) return null;
     let at = { u, v, scale: 1, reliable: true };
     if (ref) {
@@ -342,10 +344,12 @@ export class Tracker {
       // (the frame it was made in, and where it was in it: how the surface there has turned since is read from these)
       Cb: this.C.slice(),
       pb: [at.u * this.tw, at.v * this.th],
-      // (where it is in the segment's world, frame 0's pixels: put back from this when it's found again)
-      seg: this.seg,
+      // (where it is in the segment's world, frame 0's pixels: put back from this when it's found again; one made while
+      // tracking's broken belongs to the segment that starts when it's tracking again, being placed in a frame of it)
+      seg: this.broken ? this.seg + 1 : this.seg,
       w: apply(this.Ci, at.u * this.tw, at.v * this.th) || [at.u * this.tw, at.v * this.th],
-      unsure: this.broken,
+      unsure: false,
+      float,
       seen: [], // keyframes it's in, newest last
       at: {}, // where it is in each of them (their pixels): put back from this, exactly, when one's matched
       offSince: -1,
@@ -377,7 +381,7 @@ export class Tracker {
     const a = this.anchors.get(id);
     if (!a || a.lost) return null;
     const visible = a.x >= 0 && a.y >= 0 && a.x <= this.tw && a.y <= this.th;
-    return { u: a.x / this.tw, v: a.y / this.th, scale: a.scale, conf: a.conf, visible, suspect: a.suspect > 2, local: a.local, sure: !a.unsure && !this.broken };
+    return { u: a.x / this.tw, v: a.y / this.th, scale: a.scale, conf: a.conf, visible, suspect: a.suspect > 2, local: a.local, sure: !a.unsure && (!this.broken || a.float) };
   }
 
   /** An anchor's confidence when the frame `ref` was taken (was the target in plain view then?) */
@@ -559,7 +563,7 @@ export class Tracker {
     this.relocs.breaks++;
     for (const a of this.anchors.values()) {
       if (a.lost) continue;
-      a.unsure = true;
+      if (!a.float) a.unsure = true;
       this._dropLocal(a);
     }
   }
@@ -574,6 +578,14 @@ export class Tracker {
     this.seg++;
     const findable = new Set(this.kfs.map((k) => k.seg));
     for (const a of this.anchors.values()) {
+      // (one that floats goes on in the new segment from where it was held, its old views of the scene forgotten)
+      if (a.float && !a.lost && a.seg === old) {
+        a.seg = this.seg;
+        a.seen = [];
+        a.at = {};
+        a.verify = 0;
+        continue;
+      }
       if (a.lost || !a.unsure) continue;
       if (short && a.seg === old && !findable.has(old)) {
         a.seg = this.seg;

@@ -14,12 +14,14 @@
     "icons": "node test/make-icons.mjs",
     "eval": "node test/eval-pointing.mjs",
     "postinstall": "node scripts/vendor.mjs",
-    "vendor": "node scripts/vendor.mjs"
+    "vendor": "node scripts/vendor.mjs",
+    "three": "node scripts/three-bundle.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
     "@mediapipe/tasks-vision": "1.2.3",
-    "perfect-freehand": "1.2.3"
+    "perfect-freehand": "1.2.3",
+    "three": "0.187.0"
   },
   "devDependencies": {
     "wrangler": "^4.169.0"

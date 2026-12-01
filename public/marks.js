@@ -180,7 +180,7 @@ export class MarkLayer {
       m.pin = this.ar.pin(ref, spec.x, spec.y);
       this.updatePin(m, this.map());
     } else if (follow && this.tracker?.ready && this.tracker.tw) {
-      m.anchor = this.tracker.anchor(ref, spec.x, spec.y);
+      m.anchor = this.tracker.anchor(ref, spec.x, spec.y, { float: !!spec.model });
       const a = m.anchor ? this.tracker.get(m.anchor) : null;
       if (a) {
         m.u = a.u;
@@ -189,9 +189,11 @@ export class MarkLayer {
       }
     }
     if (spec.art) m.art = this.artStart(spec, m);
+    if (spec.model) m.model3d = this.modelStart(spec, m);
     this.marks.push(m);
     this.build(m);
     if (m.art) m.g.classList.add("art");
+    if (m.model3d) m.g.classList.add("model3d");
     // when the pen gets to it: after what it's drawing now, and after the buddy's flown there
     const now = performance.now();
     if ((this.reduced || drawn) && !m.art) {
@@ -266,7 +268,7 @@ export class MarkLayer {
       m.xf = IDENTITY;
     }
     if (this.tracker?.ready && this.tracker.tw && ref) {
-      m.anchor = this.tracker.anchor(ref, spec.x, spec.y);
+      m.anchor = this.tracker.anchor(ref, spec.x, spec.y, { float: !!spec.model });
       const a = m.anchor ? this.tracker.get(m.anchor) : null;
       if (a) {
         m.u = a.u;
@@ -303,6 +305,31 @@ export class MarkLayer {
     this.shape(m, map);
     this.penFree = Math.max(this.penFree, m.t0 + m.total);
     return true;
+  }
+
+  // ---------------------------------------------------------------- 3D models (model3d.js draws them)
+
+  /** A 3D model about to be built ({kind: "sketch", x, y, model: {size, subject}}): its square, in px round its anchor
+   *  as it is on the screen now, kept all in view (off the screen's edges, the top bar and the card). The model itself
+   *  is drawn by model3d.js, into that square, wherever the mark's got to. */
+  modelStart(spec, m) {
+    const map = this.map(), safe = this.safe();
+    // an X-ray: on the thing itself (its box in the frame the model saw, round where its middle's got to now), a square
+    // round it to draw in, and room for its outline (outline.js, set when it's traced)
+    if (spec.model.xray) {
+      const [u0, v0, u1, v1] = spec.model.xray.box;
+      const cu = (u0 + u1) / 2, cv = (v0 + v1) / 2;
+      const a = toScreen(map, m.u - (cu - u0), m.v - (cv - v0)), b = toScreen(map, m.u + (u1 - cu), m.v + (v1 - cv));
+      const [nx, ny] = toScreen(map, m.u, m.v);
+      const w = Math.max(40, b[0] - a[0]), h = Math.max(40, b[1] - a[1]);
+      const S = Math.max(w, h) * 1.15, mx = (a[0] + b[0]) / 2 - nx, my = (a[1] + b[1]) / 2 - ny;
+      return { live: true, subject: spec.model.subject || "", xray: { box: { x: a[0] - nx, y: a[1] - ny, w, h }, outline: null }, box: { x: mx - S / 2, y: my - S / 2, w: S, h: S } };
+    }
+    const room = Math.min(map.W - 20, map.H - safe.top - safe.bottom - 20);
+    const S = clamp(spec.model.size || room * 0.7, Math.min(170, room), Math.max(170, room));
+    const [nx, ny] = toScreen(map, m.u, m.v);
+    const x0 = clamp(nx - S / 2, 10, map.W - 10 - S), y0 = clamp(ny - S / 2, safe.top + 10, map.H - safe.bottom - 10 - S);
+    return { live: true, subject: spec.model.subject || "", box: { x: x0 - nx, y: y0 - ny, w: S, h: S } };
   }
 
   // ---------------------------------------------------------------- the artist's drawings (lib/art.js)
@@ -512,7 +539,7 @@ export class MarkLayer {
     if (!this.tracker?.ready) return;
     for (const m of this.marks) {
       if (m.anchor) continue;
-      m.anchor = this.tracker.anchor(ref, m.spec.x, m.spec.y);
+      m.anchor = this.tracker.anchor(ref, m.spec.x, m.spec.y, { float: !!m.spec.model });
     }
   }
 
@@ -541,6 +568,12 @@ export class MarkLayer {
       if (m.art?.live) {
         m.art.live = false;
         m.art.cancel?.();
+      }
+      // (a 3D model: no more of it coming, and model3d.js lets it go)
+      if (m.model3d) {
+        m.model3d.live = false;
+        m.model3d.cancel?.();
+        this.onClear?.(m);
       }
       if (m.pin) this.ar?.drop(m.pin);
       if (as) {
@@ -674,6 +707,11 @@ export class MarkLayer {
         : markShape("arrow", { seed: m.seed, angle: m.angle, length: Math.max(30, d - reachOut), gap: 10, w: 0, h: 0 });
       m.tail = m.shape.tail;
       m.built = { w: 0, h: 0 };
+    } else if (m.kind === "sketch" && m.model3d) {
+      // (a 3D model: no ink of its own, model3d.js draws it in its square)
+      m.shape = { kind: "sketch", strokes: [], pens: [], times: [], colors: [], ms: 0, dot: false, parts: [] };
+      m.sketchScale ||= m.scale || 1;
+      m.built = { w: 1, h: 1 };
     } else if (m.kind === "sketch" && m.art) {
       // the artist's drawing: what's come of it so far (artPush adds the rest as it comes)
       m.shape = m.art.shape;
@@ -765,7 +803,7 @@ export class MarkLayer {
     }
     // how far the drawing reaches round its target (its label goes outside it; the artist's: the box it goes in)
     const pts = [...m.shape.strokes, ...(act?.strokes || [])].flat();
-    const ab = m.art?.box;
+    const ab = m.art?.box || m.model3d?.box;
     m.extent = ab ? { x0: ab.x, y0: ab.y, x1: ab.x + ab.w, y1: ab.y + ab.h } : pts.length
       ? { x0: Math.min(...pts.map((p) => p[0])), y0: Math.min(...pts.map((p) => p[1])), x1: Math.max(...pts.map((p) => p[0])), y1: Math.max(...pts.map((p) => p[1])) }
       : { x0: -20, y0: -20, x1: 20, y1: 20 };

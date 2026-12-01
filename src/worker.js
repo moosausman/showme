@@ -6,6 +6,7 @@
 //   POST /api/turn, /api/check, /api/say, /api/listen, /api/stt-token, /api/ping   Claude live (see each below)
 //   POST /api/point        find one target precisely (Gemini when there's a key for it, else Claude)
 //   POST /api/draw         the artist: a drawing asked for, as a finished illustration, streamed (src/artist.js)
+//   POST /api/build        the builder: a 3D model of a real thing, a part at a time, streamed (src/builder.js)
 //
 // The API keys never leave the Worker. Every /api route needs the access code (X-Access-Code; ACCESS_CODE can list
 // several, comma-separated) and is rate limited; each code's paid requests are added up per day, up to
@@ -13,6 +14,7 @@
 import { LIVE_VOICES, liveSetup } from "./prompts.js";
 import { claudeCheck, claudeTurn, claudeTurnStream, pointAt, pointProvider, PROVIDERS, ProviderError } from "./providers.js";
 import { draw as artistDraw, drawProvider } from "./artist.js";
+import { build as builderBuild, buildProvider } from "./builder.js";
 import { ELEVEN_VOICES, elevenListen, elevenSay, elevenSttToken, VoiceError } from "./voice.js";
 import { JOB_DEFAULTS, modelFor } from "./models.js";
 import { addSpend, codeKey, costOf, overCap } from "./spend.js";
@@ -34,6 +36,8 @@ const LIMITS = {
   point: { max: 300, windowMs: 10 * 60 * 1000 },
   // the artist: a drawing asked for (each a few thousand tokens of a strong model)
   draw: { max: 40, windowMs: 10 * 60 * 1000 },
+  // the builder: a 3D model asked for (the same)
+  build: { max: 40, windowMs: 10 * 60 * 1000 },
 };
 
 const SECURITY_HEADERS = {
@@ -407,6 +411,38 @@ async function drawArt(request, env, deps, meter = { calls: [] }) {
   }, deps));
 }
 
+/** POST /api/build: {subject, focus?, image? (what they're looking at, a JPEG), provider?, model?, effort?, deep?} → a
+ *  3D model as it's written: {t:"meta"}, {t:"part"} each, {t:"end"} (src/builder.js) */
+async function buildModel(request, env, deps, meter = { calls: [] }) {
+  const { body, error } = await readJson(request, 700 * 1024);
+  if (error) return fail(error === "too_large" ? 413 : 400, error);
+  const str = (v, n) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
+  const subject = str(body.subject, 300);
+  if (!subject) return fail(400, "no_subject");
+  const provider = body.provider === "claude" || body.provider === "gemini" ? body.provider : "";
+  if (!buildProvider(env, provider) && !deps.claudeBuild && !deps.geminiBuild) return fail(503, "no_builder", { message: "No model API key is set on the server." });
+  const image = typeof body.image === "string" && /^[A-Za-z0-9+/=]+$/.test(body.image.slice(0, 2000)) && body.image.length < 600 * 1024 ? body.image : undefined;
+  const choice = claudeChoice(body);
+  const req = {
+    subject,
+    focus: str(body.focus, 200),
+    show: str(body.show, 200),
+    target: str(body.target, 100),
+    xray: Array.isArray(body.xray) && body.xray.length === 4 && body.xray.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000) ? body.xray : null,
+    image,
+    provider,
+    model: choice.model,
+    effort: choice.effort || (body.deep === true ? "high" : undefined),
+  };
+  return ndjson(meter, (write) => builderBuild(env, req, {
+    write: (obj) => {
+      if (obj.t === "end" && obj.usage) meter.calls.push({ provider: obj.provider, model: obj.model, usage: obj.usage });
+      return write(obj);
+    },
+    fetchImpl: deps.fetch,
+  }, deps));
+}
+
 /** POST /api/say: {text, voice} → spoken MP3 (ElevenLabs) */
 async function say(request, env, deps, meter = {}) {
   const { body, error } = await readJson(request, 8 * 1024);
@@ -470,7 +506,7 @@ export function makeWorker(deps = {}) {
         if (env.ASSETS) return env.ASSETS.fetch(request);
         return new Response("Not found", { status: 404 });
       }
-      const route = { "/api/session": "session", "/api/live-token": "token", "/api/ask": "ask", "/api/turn": "turn", "/api/check": "check", "/api/say": "say", "/api/listen": "listen", "/api/stt-token": "stt", "/api/ping": "ping", "/api/point": "point", "/api/draw": "draw" }[url.pathname];
+      const route = { "/api/session": "session", "/api/live-token": "token", "/api/ask": "ask", "/api/turn": "turn", "/api/check": "check", "/api/say": "say", "/api/listen": "listen", "/api/stt-token": "stt", "/api/ping": "ping", "/api/point": "point", "/api/draw": "draw", "/api/build": "build" }[url.pathname];
       if (!route) return fail(404, "not_found");
       const method = route === "session" ? "GET" : "POST";
       if (request.method !== method) return fail(405, "method_not_allowed", {}, { allow: method });
@@ -516,6 +552,7 @@ export function makeWorker(deps = {}) {
             pointing: { provider: pointProvider(env), passes: env.POINT_PASSES === "one" ? "one" : "two" },
             // who draws what's asked for (the artist), if anyone
             artist: drawProvider(env) || (d.claudeDraw ? "claude" : null),
+            builder: buildProvider(env) || (d.claudeBuild ? "claude" : null),
             spend: await overCap(env, codeKey(given)).then((c) => ({ today: +c.spent.toFixed(4), cap: c.cap })),
           });
         }
@@ -530,6 +567,7 @@ export function makeWorker(deps = {}) {
           stt: () => sttToken(env, d, meter),
           point: () => point(request, env, d, meter),
           draw: () => drawArt(request, env, d, meter),
+          build: () => buildModel(request, env, d, meter),
           ask: () => ask(request, env, d, meter),
         };
         const res = await handlers[route]();

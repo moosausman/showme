@@ -5,6 +5,8 @@
 import { Buddy } from "./buddy.js";
 import { checkShot, FrameGrabber, onEveryFrame, openCamera, openMic, spotShot } from "./camera.js";
 import { drawArt } from "./artist.js";
+import { buildModel } from "./builder.js";
+import { Models3D } from "./model3d.js";
 import { Sound } from "./audio.js";
 import { normAnswer, normLabels, normLiveSteps, normMarks, normNote, normSketch } from "./lib/norm.js";
 import { LiveClient } from "./live.js";
@@ -134,13 +136,25 @@ marks.onArtDone = () => {
   buddy.react("hop");
   sound.chime();
 };
+// 3D models (model3d.js), each in its mark's square; a model's mark cleared (the eraser, a new task) lets it go
+const models = new Models3D({
+  canvas: $("models"),
+  labels: $("model-labels"),
+  root: app,
+  pad: $("pad"),
+  sound,
+  reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
+  onTapPart: (md, part) => tapPart(md, part),
+  onBuilt: (md) => modelBuilt(md),
+});
+marks.onClear = (m) => models.remove(m);
 
 // (Settings → "Hands and outlines" off, or ?hands=off / ?outline=off, and they're not loaded, or not used once they are)
 const hands = new Hands({ mode: params.get("hands") ?? (S.settings.vision === false ? "off" : null) });
 const outliner = new Outliner({ mode: params.get("outline") ?? (S.settings.vision === false ? "off" : null) });
 const visionOn = (which) => !!params.get(which) || S.settings.vision !== false;
 marks.occlude(buddy.wrap);
-window.__showme = { S, marks, buddy, tracker, grabber, sound, meter, hands, outliner, get client() { return client; }, get talk() { return talk; } };
+window.__showme = { S, marks, buddy, tracker, grabber, sound, meter, hands, outliner, models, get client() { return client; }, get talk() { return talk; } };
 
 // ------------------------------------------------------------------ ui helpers
 
@@ -261,6 +275,8 @@ function renderModelCaption(force = false) {
   if (!force && said === caps.saidShown && text === caps.textShown) return;
   caps.saidShown = said;
   caps.textShown = text;
+  // (a 3D model's part lights up as its name's said)
+  if (models.items.size) models.say(said != null ? text.slice(0, said) : text);
   const words = [...text.matchAll(/\S+/g)].map((m) => ({ w: m[0], a: m.index, b: m.index + m[0].length }));
   if (!words.length) return (el.textContent = "");
   // the window: from the start of the sentence being said; with no telling how far it's got, the last ~130 characters
@@ -446,6 +462,8 @@ function runTool(name, args) {
       S.judge = newJudge(performance.now());
       S.wrong = null;
       S.fixes = 0;
+      S.misses = {};
+      S.shownFor = null;
       S.recap = "";
       marks.clear();
       renderCard();
@@ -545,6 +563,37 @@ function runTool(name, args) {
       marks.setDim(false);
       return { ok: true, frame_id: frame?.id ?? null, labelled: list.length };
     }
+    case "build_model": {
+      // a 3D model of a real thing, to show how it works or what's inside it: built by the builder, a part at a time
+      if (!builders()) return { ok: false, error: "there's no builder on the server" };
+      const subject = String(args.subject || "").replace(/\s+/g, " ").trim().slice(0, 300);
+      if (!subject) return { ok: false, error: "a model needs a subject: what to build" };
+      const frame = grabber.pick(Number(args.frame), LAG_MS);
+      const step = Number.isFinite(Number(args.step)) ? Math.round(Number(args.step)) : S.steps.length ? S.current + 1 : 0;
+      const said = (v, n) => String(v || "").replace(/\s+/g, " ").trim().slice(0, n);
+      startModel({ subject, focus: said(args.focus, 200), at: args.at, show: said(args.show, 200), target: said(args.target, 100) }, frame, step);
+      marks.setDim(false);
+      return { ok: true, building: subject, note: "it's being built on their screen now, part by part; you'll get a [phone] built note with its parts when it's done" };
+    }
+    case "xray": {
+      // an X-ray of a thing in front of them: its insides, built by the builder, showing through it, lined up on it
+      if (!builders()) return { ok: false, error: "there's no builder on the server" };
+      const subject = String(args.subject || "").replace(/\s+/g, " ").trim().slice(0, 300);
+      const box = Array.isArray(args.box) && args.box.length >= 4 ? args.box.slice(0, 4).map(Number) : null;
+      if (!subject || !box?.every(Number.isFinite)) return { ok: false, error: "an X-ray needs what it is and its box in the frame" };
+      const b = [Math.min(box[0], box[2]), Math.min(box[1], box[3]), Math.max(box[0], box[2]), Math.max(box[1], box[3])].map((n) => Math.min(1000, Math.max(0, n)));
+      if (b[2] - b[0] < 20 || b[3] - b[1] < 20) return { ok: false, error: "that box is too small to X-ray" };
+      const frame = grabber.pick(Number(args.frame), LAG_MS);
+      startModel({ subject, xray: b }, frame, S.steps.length ? S.current + 1 : 0);
+      marks.setDim(false);
+      return { ok: true, xray: subject, note: "its insides are appearing through it on their screen now; you'll get a [phone] built note with its parts when it's done" };
+    }
+    case "model_view": {
+      // the model or X-ray on their screen shown differently: pulled apart (an X-ray's insides out of the real thing),
+      // put back, turned round, spun, brought closer
+      const done = models.view(String(args.do || ""));
+      return done ? { ok: true, shown: done } : { ok: false, error: "there's no model on their screen to show differently" };
+    }
     case "draw": {
       // a sketch round something: lines, arrows, curves, a loop or a box, a tick, a cross, an underline, a highlight;
       // and a drawing of something with a subject, which the artist draws (startArt)
@@ -564,6 +613,108 @@ function runTool(name, args) {
     default:
       return { ok: false, error: `unknown tool ${name}` };
   }
+}
+
+// ------------------------------------------------------------------ 3D models
+
+/** Whether there's a builder to make a 3D model (the server's, or the scripted demo's canned one) */
+const builders = () => MOCK === "live" || !!S.server?.builder;
+
+/** A 3D model the model asked for ({subject, focus, at: [y, x] in 0–1000, where it goes}): its square goes there (kept
+ *  in view; the middle of the clear part of the screen if it didn't say), the buddy flies there, and the builder's
+ *  parts are built into it one at a time as they're written (builder.js, model3d.js). With the frame they're looking
+ *  at, so a model of the thing in front of them can look like it. One at a time: a new one replaces the last. */
+async function startModel({ subject, focus = "", at = null, show = "", target = "", xray = null }, frame, step) {
+  marks.clear((m) => !!m.model3d);
+  const map = marks.map(), safe = insets();
+  // (an X-ray goes on the thing itself: [y0, x0, y1, x1] 0–1000 in the frame the model saw)
+  const xbox = xray ? [xray[1] / 1000, xray[0] / 1000, xray[3] / 1000, xray[2] / 1000] : null;
+  let [u, v] = xbox ? [(xbox[0] + xbox[2]) / 2, (xbox[1] + xbox[3]) / 2] : Array.isArray(at) && at.length >= 2 && at.every(Number.isFinite) ? [at[1] / 1000, at[0] / 1000] : toImage(map, map.W / 2, (safe.top + map.H - safe.bottom) / 2);
+  u = Math.min(0.95, Math.max(0.05, u));
+  v = Math.min(0.95, Math.max(0.05, v));
+  const m = marks.add({ kind: "sketch", x: u, y: v, shapes: [], model: { subject, ...(xbox ? { xray: { box: xbox } } : {}) } }, { ref: frame?.ref ?? null, step });
+  const md = models.start(m, { subject, show, target, xray: !!xbox });
+  if (xbox) traceXray(m);
+  if (show) S.shownFor = step;
+  const ctl = new AbortController();
+  m.model3d.cancel = () => ctl.abort();
+  S.building = (S.building || 0) + 1;
+  buddy.say("Building…", 2600);
+  const t0 = performance.now();
+  let first = null;
+  try {
+    const image = MOCK ? null : await spotShot(video, { x0: 0, y0: 0, x1: 1, y1: 1 }, 640).catch(() => null);
+    const info = await buildModel({
+      body: { subject, focus, ...(show ? { show, target } : {}), ...(xray ? { xray } : {}), image: image || undefined, ...claudeChoice(S.settings, "build") },
+      stream: apiStream,
+      mock: MOCK === "live",
+      rate: Number(params.get("buildrate")) || 0,
+      signal: ctl.signal,
+      onMeta: (meta) => models.meta(m, meta),
+      onPart: (p) => {
+        first ??= performance.now() - t0;
+        models.push(m, p);
+      },
+    });
+    if (info?.usage) meter.call({ provider: info.provider, model: info.model, usage: info.usage });
+    S.modelLast = { subject, n: info?.n || 0, model: info?.model || "", speed: info?.usage?.speed || "", first, ms: performance.now() - t0, at: Date.now() };
+    m.model3d.ended = true;
+    models.end(m);
+  } catch (err) {
+    if (!ctl.signal.aborted) {
+      console.warn("the builder couldn't build that:", err?.message || err);
+      S.modelLast = { subject, error: String(err?.message || err).slice(0, 160), first, ms: performance.now() - t0, at: Date.now() };
+      if (!md.parts.size) {
+        marks.clear((x) => x === m);
+        if (!capReached(err)) buddy.say("Couldn't build that", 2200);
+      } else {
+        m.model3d.ended = true;
+        models.end(m);
+      }
+    }
+  } finally {
+    S.building--;
+  }
+}
+
+/** A model's last part is in place: the live model's told its numbered parts, to walk them through it (each lights up
+ *  as its name's said: model3d.js say) */
+function modelBuilt(md) {
+  S.modelsBuilt = (S.modelsBuilt || 0) + 1;
+  buddy.say("Done", 1400);
+  buddy.react("hop");
+  sound.chime();
+  const parts = models.labelsOf(md);
+  if (!parts.length || S.mode !== "live" || !client?.ready) return;
+  const list = parts.map((p) => `${p.n}. ${p.text}`).join(", ");
+  // (an X-ray: its insides, through the real one)
+  if (md.xray) {
+    client.sendText(`[phone] built: your X-ray of ${md.title} is on their screen now, its insides showing through the real one, lined up on it, the main ones numbered: ${list}. Walk them through it now: name each part in that order, one short sentence each on what it does (each lights up as you say its name). Then, in one short sentence, tell them to touch any part of the real one to hear what's under their finger, or double-tap to pull its insides out. No more than 30 seconds in all.`);
+    return;
+  }
+  // (showing them how to do a step: say how, on the model, then point at the same part on theirs)
+  if (md.how) {
+    const target = (md.actOn || md.parts.get(md.targetId)?.spec.label?.text || "that part").replace(/^the /i, "");
+    client.sendText(`[phone] built: your 3D model of ${md.title} is on their screen now, showing how to ${md.how}: the ${target} glowing yellow and the move shown on it, over and over (its parts: ${list}). Say how in one or two short sentences, naming the ${target}, then call point_at for the ${target} on their real one, so they can do it. Then stop and let them try.`);
+    return;
+  }
+  client.sendText(`[phone] built: your 3D model of ${md.title} is on their screen now, its key parts numbered: ${list}. Walk them through it now: name each part in that order, one short sentence each on what it does (each lights up as you say its name). No more than 30 seconds in all.`);
+}
+
+/** A part of a model tapped: what it does, said at once (the builder wrote it); tapped again, the model's asked for more */
+function tapPart(md, part) {
+  const now = performance.now();
+  const again = S.partTap?.id === part.id && now - S.partTap.at < 8000;
+  S.partTap = { id: part.id, at: now };
+  S.partTaps = (S.partTaps || 0) + 1;
+  navigator.vibrate?.(10);
+  sound.lock?.();
+  const name = part.label?.text || part.name;
+  if (part.about && !again) {
+    tell(`${name}: ${part.about}`);
+    return;
+  }
+  client?.sendText(`[phone] tapped: the user tapped the ${name} of your 3D model of ${md.title}. Tell them more about it in a sentence or two: what it does and how it connects to the rest.`);
 }
 
 // ------------------------------------------------------------------ the artist's drawings
@@ -740,8 +891,20 @@ function onCheck(v) {
       S.task.fixes = S.fixes;
       keepTask();
     }
-    if (S.engine === "gemini") client?.sendText(`[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Tell them exactly that in one short sentence and call point_at for the right target again.`);
-    else {
+    S.misses ||= {};
+    S.misses[n] = (S.misses[n] || 0) + 1;
+    const stuck = S.misses[n] >= 2 && S.shownFor !== n && builders();
+    if (stuck) S.stuckAt = n;
+    if (S.engine === "gemini") client?.sendText(stuck ? stuckNote(n, d.text) : `[phone] wrong: The user made a mistake on step ${n}: "${d.text}". Tell them exactly that in one short sentence and call point_at for the right target again.`);
+    else if (stuck) {
+      // (the second time on this step: not the same words again, but shown how, on a model of the thing)
+      const text = d.text;
+      aboutTheStep(() => {
+        playClip("wrong");
+        tell(text);
+        client?.sendText(stuckNote(n, text));
+      });
+    } else {
       const text = d.text;
       aboutTheStep(() => {
         if (S.engine === "claude") playClip("wrong");
@@ -761,6 +924,11 @@ function onCheck(v) {
     aboutTheStep(() => tell(text, "show"));
   }
   return d;
+}
+
+/** The note when someone's got the same step wrong twice: show them how, on a 3D model of the thing, then on theirs */
+function stuckNote(n, text) {
+  return `[phone] stuck: That's the second time step ${n} has gone wrong ("${text}"). Saying it again won't help: show them how. Call build_model with subject (the thing they're working on, as it is in front of them), show (what to do on it, in a few words) and target (the part they act on), and say one short line while it builds, like "Here, let me show you." A [phone] built note comes when it's ready.`;
 }
 
 /** Something to say about the step the moment a look finds it (done, or something's off), with showme maybe still
@@ -2206,7 +2374,7 @@ const recorder = new Recorder({
   sound,
   scene: () => {
     const src = S.ar ? S.ar.camera : S.frozen ? frozen : video;
-    return { source: src, iw: src.videoWidth || src.width, ih: src.videoHeight || src.height, marks: marks.marks, buddy, root: app, spot: marks.spot, hands: marks.handShapes, reticle: S.reticleAt || null };
+    return { source: src, iw: src.videoWidth || src.width, ih: src.videoHeight || src.height, marks: marks.marks, buddy, root: app, spot: marks.spot, hands: marks.handShapes, reticle: S.reticleAt || null, models };
   },
   onTick: (ms) => {
     const sec = Math.floor(ms / 1000);
@@ -2474,8 +2642,9 @@ function timingText() {
 /** Every camera frame: where your hands are (the ink goes under them), what a pointing finger's on, and your fingertip
  *  on the open step's target */
 function seeHands(vw, vh, now) {
-  // (only when there's something for it to do: marks to go under, or you talking, to point while you do; the battery)
-  const wanted = marks.marks.some((m) => m.step >= 0 || m.spec.finger) || talk.active;
+  // (only when there's something for it to do: marks to go under, you talking, to point while you do, or an X-ray to
+  // touch the real thing under; the battery)
+  const wanted = marks.marks.some((m) => m.step >= 0 || m.spec.finger) || talk.active || models.xrayUp();
   if (!hands.ready || !visionOn("hands") || !wanted || S.frozen || S.ar || S.phase === "idle" || S.mode !== "live") {
     if (marks.handShapes.length) marks.setHands([]);
     S.pointing = null;
@@ -2500,6 +2669,25 @@ function seeHands(vw, vh, now) {
     if (talk.active && now - S.pointing.since > 250) S.pointedInTalk = { ...S.pointing };
   } else if (S.pointing && now - S.pointing.last > 300) S.pointing = null;
   touchTarget(now);
+  feelXray(now);
+}
+
+/** Your fingertip on the real thing under an X-ray: the part under it lights up in the X-ray (the rest dim) and what
+ *  flows through it surges, as a press would send it; held there a moment, it's said what that part is (models.feel) */
+function feelXray(now) {
+  if (!models.xrayUp()) return;
+  // (your hands' shapes, so your real finger's painted in front of the insides)
+  models.hands = marks.handShapes;
+  const map = marks.map();
+  const tips = hands.hands.filter((h) => h.lm?.[8]).map((h) => toScreen(map, h.lm[8][0], h.lm[8][1]));
+  const found = models.feel(tips, now);
+  if (!found) return;
+  S.feels = (S.feels || 0) + 1;
+  S.felt = found.part.id;
+  navigator.vibrate?.(8);
+  sound.lock?.();
+  const name = found.part.label?.text || found.part.name;
+  tell(found.part.about ? `${name}: ${found.part.about}` : name);
 }
 
 /** A circle or box mark just placed: the outline of the thing it rings (outline.js), for the pen to go round instead
@@ -2519,6 +2707,26 @@ function traceOutline(m) {
     const r = outliner.trace(video, vw, vh, m.u, m.v, box);
     const set = !!r.points && marks.setOutline(m, r.points);
     S.lastOutline = { asked: Math.round(asked), pen: Math.round(m.t0), ms: outliner.stats.ms, set, why: r.reject || "" };
+  });
+}
+
+/** An X-ray's outline: the real thing's own edge (the segmenter's, round its middle), so its insides show only within
+ *  it; kept as px round the mark's spot, as its box is, and carried with the scene. Without one, its box. */
+function traceXray(m) {
+  if (!outliner.ready || !visionOn("outline") || S.frozen || S.ar || !m.model3d?.xray) return;
+  requestAnimationFrame(() => {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !marks.marks.includes(m)) return;
+    const map = marks.map();
+    const [nx, ny] = toScreen(map, m.u, m.v);
+    const xb = m.model3d.xray.box;
+    const a = toImage(map, nx + xb.x, ny + xb.y), b = toImage(map, nx + xb.x + xb.w, ny + xb.y + xb.h);
+    const r = outliner.trace(video, vw, vh, m.u, m.v, { x0: a[0], y0: a[1], x1: b[0], y1: b[1] });
+    if (r.points?.length >= 3) m.model3d.xray.outline = r.points.map(([pu, pv]) => {
+      const [x, y] = toScreen(map, pu, pv);
+      return [x - nx, y - ny];
+    });
+    S.lastXrayOutline = { ms: outliner.stats.ms, set: !!m.model3d.xray.outline, why: r.reject || "" };
   });
 }
 
@@ -2685,7 +2893,8 @@ function markAt(x, y) {
   const o = $("overlay").getBoundingClientRect();
   const boxes = [];
   for (const m of marks.marks) {
-    if (!m.shown || m.state === "off" || m.spec.finger || m.step < 0 || m.g.classList.contains("leaving")) continue;
+    // (a 3D model's own: model3d.js takes touches on it)
+    if (!m.shown || m.state === "off" || m.spec.finger || m.model3d || m.step < 0 || m.g.classList.contains("leaving")) continue;
     if (m.kind === "sketch" && m.shape?.parts?.length) {
       // (each of a sketch's shapes on its own: a sketch can be spread all over the screen)
       const M = m.M || [1, 0, 0, 1];
@@ -2742,7 +2951,13 @@ function drawOnce(now) {
   if (now - lastDraw < 6) return;
   lastDraw = now;
   marks.frame(now);
-  buddy.frame(S.phase === "idle" ? null : marks.lead(), now, marks.pen);
+  models.frame(now, insets());
+  // (while a model's being built, the buddy's at the part that's landing)
+  // (once one's built: beside the part being talked about; showing how, beside the part to act on, while that's the
+  // step they're on)
+  const ml = models.lead;
+  const byModel = ml && (ml.talk || !S.steps.length || ml.mark.step === S.current + 1);
+  buddy.frame(S.phase === "idle" ? null : byModel ? ml : marks.lead(), now, models.pen || marks.pen);
   penSound(now);
   placeReticle(now);
   updateStatus();
@@ -2798,7 +3013,7 @@ function draw(now) {
 requestAnimationFrame(draw);
 
 // the first time: before they've asked anything, the buddy says hi and names what it sees, to show it understands it
-const HELLO = "[phone] hello: it's their first time with showme. Say hi in one short sentence (under 12 words) that shows you can see what's in front of them, and label up to five of the useful things you can see (each its real name, as printed on it when you can read it: a port, a valve, a breaker, a button). No steps, no doodles, nothing decorative. Then wait for them to ask.";
+const HELLO = "[phone] hello: it's their first time with showme. Say hi in one short sentence (under 12 words) that shows you can see what's in front of them, and label up to five of the useful things you can see (each its real name, as printed on it when you can read it: a port, a valve, a breaker, a button). If there's a device in view (a TV, a console, a remote, a laptop, an appliance), add a second short sentence inviting them to say \"x-ray\" to see inside it. No steps, no doodles, nothing decorative. Then wait for them to ask.";
 
 /** The first launch's hello (after the intro, or ?hello=1): once, a moment after the camera's on, unless they've
  *  already started talking or a task's going: it says hi and labels a few of the things it can see */

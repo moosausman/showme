@@ -456,12 +456,15 @@ draw:
    it draws), in fast mode where the account has it (about 2.5 times the tokens a second; turned down, it draws at
    the usual speed), with the server-side refusal fallback. Its prompt (`ART_SYSTEM` in
    [`src/prompts.js`](../src/prompts.js)) asks for a finished vector illustration: flowing Bézier contours in a dark
-   ink with weights for contours, inner lines and detail; flat fills from a small palette with shadow and highlight
-   shapes (light from the top left); closed shapes filled and outlined in one element; composed so every part reads
+   ink with weights for contours, inner lines and detail; flat fills from a small palette, cel-shaded with the light
+   from the top left (on each form a shadow shape in a darker, cooler shade along its lower right and a highlight in a
+   lighter, warmer tint on its upper left, a rim of bounced light inside a round form's shadow side, a white glint on
+   anything shiny, and texture in a few fine strokes where its material calls for it: scales, fur, wood grain,
+   stitches); closed shapes filled and outlined in one element; composed so every part reads
    (a plan with each main part's rough box; the face never covered, wings rising behind the head, every part joined
    to the body where it really joins); written back to front a part at a time, each part finished, details and all,
    before the next (no pass of details over everything at the end, which is how a dragon's wing lines once crossed
-   its face), the head and face last; effects last; no background; 60 to 140 elements, under 5,000 tokens. **A
+   its face), the head and face last; effects last; no background; 70 to 160 elements, under 5,500 tokens. **A
    bigger artist:** pick Claude Fable 5.2 (the most capable model) for "Drawing what you ask for" in Settings, for
    finer drawings: slower and twice the price, fast mode too, and if the account can't use Fable (it needs its data
    kept 30 days), Opus 5.5 draws instead. With no Claude key, Gemini draws (`GEMINI_DRAW_MODEL`); `DRAW_PROVIDER`
@@ -493,9 +496,141 @@ draw:
    request is cancelled. If the artist fails before drawing anything, the buddy says "My pen slipped!" and the empty
    mark goes.
 
-The scripted demo has a canned drawing so it can be seen with no keys (`?mock=live&script=mock/art-script.json`,
-[`public/mock/art/dragon.svg`](../public/mock/art/dragon.svg), drawn to the artist's brief and read as if it were
-being written). With keys, the artist draws whatever you ask.
+The scripted demo has canned drawings so it can be seen with no keys (`?mock=live&script=mock/art-script.json`,
+[`public/mock/art/dragon.svg`](../public/mock/art/dragon.svg), drawn to the artist's brief, and
+`mock/panda-script.json`, [`public/mock/art/red-panda.svg`](../public/mock/art/red-panda.svg), the real artist's
+red panda holding a mug of cocoa: 44 elements, the first at 1.6 s, all of it in 10.5 s, $0.14), each read as if it
+were being written. With keys, the artist draws whatever you ask.
+
+### 3D models: build it, turn it, take it apart ([`src/builder.js`](../src/builder.js), [`public/lib/model3d.js`](../public/lib/model3d.js), [`public/model3d.js`](../public/model3d.js), [`public/builder.js`](../public/builder.js))
+
+"How does a tank work?" gets a 3D model of one, built in the scene while you watch.
+
+- **Asked for** by the live model's `build_model` tool (`subject`, `focus`: what it should make clear, `at`: where,
+  [y, x] 0–1000), when seeing how something works or what's inside would help more than words or a drawing.
+- **The builder** (`POST /api/build`) is its own call: Opus 5.5 at low effort in fast mode, or Fable 5.2 if it's picked
+  for "3D models" in Settings (Opus 5.5 when the account can't use it; the usual speed when fast mode isn't open). It
+  gets the builder's brief (cached) and the whole camera frame, so a model of the thing in front of you matches it.
+  It writes JSON lines: the first names the model and the angle it's best seen from, then one part per line. A part
+  is a shape from a small kit (box, sphere, cylinder, cone, torus, capsule, lathe, extrude, tube, gear, a text marking,
+  or a group to hold others) with its place, turn and size, what it's made of (a material by its word, below, and its
+  colour, metal, roughness, see-through and glow, which override the material's own), a parent, copies (round an
+  axis, or in a row), how it moves (spin, sway, pump, pulse, beat, orbit), what flows
+  through it (dots along a tube, round a loop for a track or a belt), a numbered label with one sentence on what it
+  does, and which way it goes when it's pulled apart. `PartStream` reads the stream as it comes (counting braces,
+  minding strings; prose, code fences, a wrapping array and trailing commas are skipped), `cleanPart` bounds
+  everything (at most 120 parts, 8 labels, 48 copies, 128 points an outline), and each part goes to the phone the
+  moment its line is whole. Gemini builds when there's no Claude key. 40 models per 10 minutes per client.
+- **On the phone** the model is a mark, placed where the live model said or in the clear middle of the view, so the
+  tracker carries it with the scene as it does the ink. Its anchor floats: a model sits in a clear space, not on a
+  particular thing, so when tracking breaks (a whip of the phone, or the page busy for a moment) it's held where it
+  is on the screen rather than hidden, and goes on with the scene from there. three.js (a 147 KB bundle of only what's used, loaded the
+  first time it's needed) draws it in a WebGL canvas over the video, in the mark's square. Each part flies into place
+  as it comes (one after another, overshooting a little); a group is in place at once, so the parts that go in it fly
+  into a settled place. A lathe cut open ("arc") is swept so its gap faces the way the model's first seen, whatever
+  way the builder turned it: the builder can't know which side three.js leaves open, and on its first real run it
+  turned an air fryer's casing and a heart's wall so their open sides faced away, hiding everything inside. Ink outlines (back faces pushed out a pixel or two), a studio light, a soft shadow under it.
+  Everything that moves in the real thing moves: a row's copies each move on their own (wheels on their own axles,
+  pistons in turn), and flows' dots run along their tubes.
+- **Made of real stuff:** a part's `material` is one of 13 words (brushed metal, chrome, brass, copper, pcb, rubber,
+  plastic, glass, mesh, wood, fabric, screen, carbon; worded roughly, "anodised aluminium" is brushed metal, "speaker
+  grille" mesh, "LCD" a screen), and gives it a colour, a finish and a surface. The surfaces are painted once on small
+  canvases on the phone (no image files) and each part gets its own copy, repeated to suit its size: brushed metal's
+  streaks, in its colour and its shine; a circuit board's buses of tracks bending at 45°, its vias and pairs of solder
+  pads; a grille's holes, cut right through by their alpha so the parts behind show; wood's grain, fabric's weave,
+  carbon's twill; rubber's and plastic's grain as a bump map; a screen's glow; glass clear. A text part is a plane with
+  its letters on, coloured as it's printed and drawn just in front of the face it's on ("HDMI" by a port, "200°C" on
+  an air fryer's display, "microSD" on a card). A grille's holes and a marking's letters stay as their part fades in
+  the walk-through, and a screen keeps its glow after it's been lit. The brief asks for the real detail that makes a
+  thing unmistakable (screws, vents, seams, ports, a chip's legs, the markings; 20 to 80 lines, up to 6,000 tokens).
+  The real builder: an electric guitar in wood with chrome frets, strings and saddles and copper pickup coils (24
+  parts, 9.2 s, $0.16), and a PS5 cut open with its copper heat pipes, brushed-metal fins, mesh vents and green board
+  (29 parts, 9.5 s, $0.16), each part given its material.
+- **X-ray.** Point at a TV, a PS5 or a remote and say "x-ray": the live model's `xray` tool gives the thing and its box
+  on the frame. The phone traces the thing's real outline with the interactive segmenter (a rounded rectangle if it
+  can't), puts the model's square over it, and sends the builder the photo and the box. The builder builds what's
+  inside that thing, true to how it's really built and where each part really is: first its casing (`"casing":
+  true`), matching its outside from the angle the photo shows it, then its boards, chips, batteries, fans and cables
+  within it. On the phone the casing is fitted to the thing's box on the screen, so the insides line up on the real
+  one (the remote's, to within 3 px), and the model holds still (no sway, no turning by drag). The view darkens inside
+  the outline, with a faint grid and a glowing edge; a scan beam sweeps across, and each part appears as the beam
+  passes it, with a white flash, drawn as glowing glass (an additive shader, its edges bright, the casing barely
+  there); the model's clipped to the outline so nothing spills past the real thing's edge, until it's pulled apart.
+  The labels come with the parts they name, and the walk-through lights each one pink as it's said. Each pass of the
+  beam is heard as a soft rising sweep, and each part it finds as a blip a step up a pentatonic scale. The demo:
+  `?mock=live&script=mock/xray-script.json`, the real builder's X-ray of the remote on the desk.
+- **Touch the real thing.** While an X-ray's up, the hand tracker keeps looking (it otherwise runs only when there's
+  ink to go under your fingers), and your index fingertip is cast into the X-ray as a tap would be (`feel` in
+  [`public/model3d.js`](../public/model3d.js)), counting only the insides it's revealed, never the casing round them.
+  The part under your finger lights up pink while the rest dims, and what flows through the thing surges (its dots
+  rush, bigger, for 1.6 s), and what gives off light blinks fast, as an infrared LED does through a phone's camera when
+  a remote's button is pressed. Held there 0.55 s, it's said what that part is (once a touch; lift your finger for a
+  moment and it can be said again). Your real hand is painted back over the insides from the camera's own picture,
+  inside your hand's shape (lib/handshape.js) and a soft edge round it, so your finger's in front of them, as it is
+  in front of the ink; only the part of the frame your hand covers is copied. With a real hand composited onto the
+  test video, MediaPipe's hand landmarker found the finger on the remote's power button and the X-ray lit and named
+  it.
+- **Pull its insides out.** A double tap on an X-ray (or "take it apart" out loud) lifts its insides off the real
+  thing: its square grows 1.7 times (to fit the screen) and moves up most of its height into the clear part of the
+  screen, it turns to a three-quarter view (34° round, 30° from above), it's no longer clipped to the real thing's
+  outline, and it comes apart in layers, as an exploded assembly drawing shows a thing (`layerOut`): along its
+  slimmest way (a remote's or a TV's front to back, the way that faced the camera up), each part's height at rest
+  sorted into layers (parts about level share one), each layer a fifth of its size from the next, and the casing
+  lifted off the top like a lid. A drag turns it then; a double tap flies it back in, lined up and clipped again.
+- **Shown differently, asked out loud:** "take it apart", "put it back", "turn it round", "spin it", "closer": the
+  live model's `model_view` tool (Claude's "view" field) with apart, together, turn (150° round, eased), spin (a
+  whole turn) or zoom. An X-ray turned or brought closer comes out of the real thing first.
+- **Framed tightly:** the camera fits every corner of every part's own box (a row by its first and last copies, a
+  ring by the box round all of it) and the corners each part reaches as what it hangs from swings (the gun in a
+  turret's 30° sweep), all measured with every part in its place, not mid-flight. It looks at the middle of that
+  outline as the camera sees it, the near end bigger, so a long thing at an angle sits in the middle of its square.
+  The tank fills about 80% of its square across.
+- **Labels:** numbered pills in handwriting, each with a line and a dot to its part. A label goes beside the model on
+  its part's side if there's room. If not (a wide model), it goes above or below the model: in the row nearest it,
+  hanging off its part's spot towards its side if it can, wherever it's clear of the other labels, its line doesn't
+  cross another label's or run under one, and no line already there runs under it. Only if nothing fits does it go
+  just inside the model's edge. A label keeps its spot from one frame to the next, carried along with its part, for as
+  long as it's still clear there, and doesn't change sides for a few pixels' move, so labels don't jump about as the
+  model sways and the phone moves; but when a line has come to run under another label (the model turned under them),
+  they're laid out afresh if that's tidier. A label on a spinning part points at it as if it weren't spinning (a fan's label
+  doesn't go round with a blade). A label whose part is hidden behind another fades, and its line is dashed.
+- **The walk-through, filmed:** as each part's named and lights up, the model turns smoothly (up to 35°, a 0.65 s
+  ease) to show it head on, from where its middle is round the model's, and settles back once the talk moves on; not
+  while it's being handled, not pulled apart, never an X-ray (it stays lined up).
+- **The walk-through:** once it's built, the live model is told `[phone] built: your 3D model of … its key parts
+  numbered: 1. Armour, 2. Engine, …` and explains it. As each part's name is said (the caption's words matched to
+  the labels' own words: "Bypass air" is listened for as "bypass", not "air"), that part lights up and everything
+  else goes faint and pale, an X-ray, so a part inside still shows. A part you tap stays lit while what it does is
+  said, even when that names other parts.
+- **Shows you how when you're stuck.** When the same step's been got wrong twice (two "wrong" verdicts the judge
+  said out loud), the live model gets a `[phone] stuck` note instead of a second "wrong": show them how. It asks for
+  a model with `show` (what to do on it: "push the HDMI plug straight into the HDMI port, the wide edge up") and
+  `target` (the part they act on), and the user can ask for the same ("I don't get it"). The builder builds the thing
+  as it is in the photo, plain, with the part to act on marked `"target": true` (it glows highlighter-yellow all the
+  while, and the buddy sits by it, pointing) and the thing they move given a move that shows the action over and
+  over: `insert` (it slides in from `amount` away along its axis, rests in place, shrinks away and comes again:
+  plugs, cards, cables), `press` (pushed in and let go: buttons, clips), `turn` (turned and back: knobs, keys,
+  latches). Built, the live model's told to say how in a sentence or two and point at the same part on their real
+  one. Once a step: a third miss isn't shown again. With the real builder, a Raspberry Pi's microSD slot and a
+  laptop's HDMI port took 4.4 and 5.2 s, $0.09 and $0.10.
+- **In showme's own hand,** not a stock 3D render: each part arrives as an ink drawing on paper (white, inked) and its
+  colour washes in as it lands, as the pen colours in a drawing; the ink is a little thicker here and thinner there,
+  and redrawn eight times a second, as a hand-drawn line in an animation is; a lathe cut open has a wall with a
+  thickness and lighter faces where it's cut, as a cutaway drawing shades a section; and once it's built, the buddy
+  flies to each part as it's named and points at it, as it points at things in the real world.
+- **Hands on:** drag to turn it (no ink is drawn), pinch to zoom, tap a part or its label to hear what it does at once
+  (a second tap asks the live model about it), double-tap to pull it apart. The eraser clears it with the drawings.
+- **The demos:** `?mock=live&script=mock/tank-script.json`: a tank whose wheels turn, whose track's links run round,
+  whose turret swings and gun rocks, with its engine seen through a glass deck, air going in and exhaust coming out.
+  `?mock=live&script=mock/model-script.json`: a jet engine cut open. The canned models in `public/mock/model3d/` are
+  read a line at a time, as if they were being written, by the same reader the server uses; the test server's
+  stand-in builder streams the same files. The tank and the jet engine were written by hand to the builder's brief;
+  the air fryer, the Raspberry Pi and the laptop's side are the real builder's. `?mock=live&script=mock/pi-script.json`:
+  "the SD card won't go in", shown on the Pi. `?mock=live&scenario=stuck`: the HDMI plug in the wrong port twice,
+  then shown how on the laptop's side and pointed at on the real one. `?mock=live&script=mock/guitar-script.json`: the
+  real builder's electric guitar, walked through from a plucked string to the output jack. The canned models give
+  their parts materials (the Pi's board, its brass pins and metal ports; the jet engine's brushed metal and chrome
+  spinner; the air fryer's mesh basket; the tank's engine grille) and markings.
 
 ### Labels: "what are all these ports?" ([`public/lib/labels.js`](../public/lib/labels.js))
 
@@ -608,6 +743,13 @@ src/providers.js     snapshot: gemini(), claude() (Anthropic SDK, structured out
 src/models.js        which Claude model and effort each job uses
 src/artist.js        the artist: a drawing asked for, drawn by its own model call (Claude, else Gemini), its SVG read as
                      it streams and sent to the phone element by element (POST /api/draw)
+src/builder.js       the builder: a 3D model asked for, written by its own model call (Claude, else Gemini) as JSON lines,
+                     each part sent to the phone the moment it's whole (POST /api/build)
+public/lib/model3d.js  3D models' shared parts: reading parts as they stream, cleaning them, how they move, where the
+                     labels go, which part's being talked about
+public/model3d.js    3D models on the phone: three.js, each part flying in, moving, framed, labelled, lit up as it's
+                     named; turned, tapped and pulled apart
+public/builder.js    asking the builder (or playing a canned model in the demo), each part to the model on the screen
 public/pointing.js   the close-up second pass, "Not there", finding a mark again (POST /api/point)
 public/lib/pointing.js  the close-up's crop, mapping it back, hit and overlap (shared with the pointing eval)
 public/lib/prices.js the prices (Claude, Gemini, ElevenLabs), in one place
@@ -637,7 +779,8 @@ public/artist.js     asking the artist (or playing a canned drawing in the demo)
 public/fingerpad.js  drawing with your finger on the camera view, and tapping what's drawn
 public/lib/finger.js  your strokes tidied and put in words for the model; which mark a tap is on
 public/lib/pen.js    Max's pen: marker ink (perfect-freehand), stroke and letter timing
-public/vendor/       jsfeat (optical flow) and perfect-freehand (the ink), served as they are; mediapipe/ copied in by
+public/vendor/       jsfeat (optical flow), perfect-freehand (the ink) and a three.js bundle of only what the 3D models use
+                     (`npm run three`, scripts/three-bundle.mjs), served as they are; mediapipe/ copied in by
                      `npm install` (scripts/vendor.mjs, not committed)
 public/lib/surface.js  ink on the surface: the turn and tilt of the surface under a mark (from the tracker's Jacobian)
 public/hands.js      your hands (MediaPipe's hand landmarker): masks for the ink, pointing, "that's it", checks
@@ -684,7 +827,7 @@ checklist need the real things.
 npm test
 ```
 
-158 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
+188 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
 your hands as shapes and pointing, outlines from a mask (regions, boundaries round necks, believable or not), the
 hands-free voice detector (a sentence, a click, a cough, a fan, showme's own echo), cleaning model output (marks with a box and a point, notes,
 sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
@@ -697,13 +840,22 @@ background left out, the limits), each element as the pen's strokes and fills on
 effort, fast mode and its fallback to the usual speed, no thinking where a model can stop, deep thinking harder, a
 refusal, the stream stopped at its limit), Gemini's streamed events, and `/api/draw`; the moving parts (read, and how
 each moves); labels (cleaned, laid out: a row of ports above and below in turn, kept on the clear part of the screen,
-a crowd with no overlap, from both engines); and what the models are told about screens, labels and drawings.
+a crowd with no overlap, from both engines); and what the models are told about screens, labels and drawings. And
+3D models: the builder's brief, its parts read from a stream in pieces of any size (prose, fences and a trailing comma
+skipped; stopped at its limit), each part cleaned and bounded, how parts move and fly in, the labels (beside the
+model, or above and below a wide one: none on another or on the model, no line crossing another or running under a
+label), which part's being talked about, the canned jet engine and tank read whole, the call (Opus 5.5 in fast mode,
+Fable 5.2 falling back to Opus) and `/api/build`; and showing how: a plug sliding in and coming again, a button
+pressed and let go, a key turned and back, the part to act on marked, what to show and the part going to the builder
+from Claude's turn and from `/api/build`; materials by their word (worded roughly, their colour and finish unless the
+part says its own, glass see-through) and printed markings; and a model shown differently, asked out loud (Claude's
+"view" to the model_view action).
 
 ```bash
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-34 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+39 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
 side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
 frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
 each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
@@ -719,6 +871,26 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   scene; the glow and "Done" at the end; a clip draws it; tapped, the model's told "your drawing of a red
   dragon…". It comes alive (its wings, tail, fire and embers move), and the buddy hops. A failed drawing: "My pen
   slipped!" and nothing left behind. Cleared while it's drawing: it stops coming.
+- **3D models:** "how does a jet engine work?" builds one part by part with the buddy at each part as it lands;
+  numbered labels with lines; the fan spins and the air flows; each part lights up as it's named; a drag turns it
+  (no ink), a tap says what a part does, a double tap pulls it apart; the eraser clears it; its parts are made of
+  what they say (the casing's brushed grain in its colour and its shine, the spinner chrome, a flame no surface at
+  all); asked out loud, it turns round, comes apart and goes back together. Through the server: the
+  phone streams `/api/build`, counts its cost, and the live model is told the numbered parts. A tank: it fills its
+  square without being cut off, its wheels each turn, its tracks run round, its turret turns, and its labels sit above
+  and below it, clear of it and of each other, no line under another label. An air fryer the real builder wrote,
+  its casing turned the wrong way by it, still shows its inside: none of its parts' labels hidden behind the casing
+  (all six were, before the gap was turned to the viewer). Stuck: the HDMI plug in the wrong port twice gets "wrong",
+  then a stuck note; the laptop's side is built showing how, the HDMI port glowing with its "HDMI" marking printed
+  beside it, the plug going in over and over, the buddy by the port; the built note says to point at the same port on the real one, and it is; not shown again.
+- **X-ray:** "x-ray this remote" on a still frame of the video with the remote whole in view: the view darkens inside
+  its outline (the models' canvas clipped to it) while a beam scans across; its insides appear as the beam passes (1
+  of 4 shown mid-scan), all 14 by the end with 6 labels; its casing lined up on the remote (277 px wide on the
+  remote's 277, centred on it); its parts lit as they're named (the board, the keypad's mat, the power button); a drag
+  doesn't turn it out of line; a fingertip on the real power button (a stand-in hand tracker) lights it up, makes
+  what flows through it surge, says what it is and paints the finger back in front; a double tap pulls the insides
+  out (up 71 px, 319 → 374 px across, turned 29°, the casing lifted off further than the board), a drag turns them,
+  and a double tap puts them back, lined up exactly; the eraser takes it all away.
 - **Labels:** "what are all these ports?": five labels written one after another by the pen, none on another, each
   line on its own port (from the video's truth, which has every port), staying on them; tapped, one is named.
 - **The hello:** the first time (`?hello=1`), the model's told, the buddy says hi and labels three things it sees,
@@ -745,7 +917,8 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   "not yet", nothing's said; when it agrees, its words are.
 - **The tracker, on a synthetic desk** (its own frames, fed to a tracker of its own, five marks measured against the
   truth every frame): a wobble (within 3 px), a quick pan away and back, a whip with blur somewhere never seen and
-  back, a slow pan away and back. Never shown where it isn't; back within 6 frames, within 2 px.
+  back, a slow pan away and back. Never shown where it isn't; back within 6 frames, within 2 px. A floating anchor
+  (a 3D model's) is never hidden through any of it.
 - **The eraser:** with a step's arrow, a note, two labels, a sketch and a drawing still coming, it clears all but the
   arrow, stops the drawing, and goes away.
 - **Captions** through the whole demo on a tall phone and a short one: never over the middle of the view, the card
@@ -754,7 +927,7 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **A check that never gets an answer** (a stalled connection) gives up after 12 s, and the next one goes.
 - **Hands-free:** its own browser, with a fake mic playing a voice-like WAV: a turn each time it plays (with the half
   second before it noticed), the click in it ignored, the button pausing it and closing the mic.
-- **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (ten tools), a frame a second,
+- **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (thirteen tools), a frame a second,
   mic audio only while the button's held, tool calls and responses, GoAway, a resumed reconnect.
 - **Falling back** to snapshot mode when live fails twice; **snapshot mode** (freeze, marks, steps, back to live).
 - **Claude live:** a typed question, a spoken one streamed to a stand-in realtime speech-to-text socket, one sent as
@@ -782,11 +955,15 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **Push to talk** (tap mode), **History, the share card, a recorded clip and settings**, **AR mode** (a mark pinned
   in 3D from a frame seen 1.2 s earlier stays on the button, with a stand-in WebXR device), **the access code**.
 
-Latest full run: 34/34 and 164/164. Ink on the surface turned with the camera to within 0.10° (median), 0.19° (p90)
-over turns of 6.9°. Marks on the moving camera: the port's arrow median 1.8%, p90 3.0%; the Input button's circle
-median 1.6%, p90 2.2% of the screen's width; in AR, median 1.0%. The tracker's synthetic desk: 2.7 px through the
-wobble, and back exactly where they were (0.0–0.3 px) after each quick pan, whip and slow pan away. While it was
-still talking, your hand leaving the port was looked at at once and Sonnet's second look 0.2 s after.
+Latest full run: 39/39 and 188/188. Ink on the surface turned with the camera to within 0.13° (median), 0.22° (p90)
+over turns of 6.9°. Marks on the moving camera: the port's arrow median 1.6%, p90 2.0%; the Input button's circle
+median 1.7%, p90 2.2% of the screen's width; in AR, median 1.1%. The tracker's synthetic desk: 2.7 px through the
+wobble, and back exactly where they were (0.0–0.3 px) after each quick pan, whip and slow pan away; a floating
+anchor shown in all 428 frames, through 22 of broken tracking. The tank: no line under a label in any of 8 frames.
+While it was still talking, your hand leaving the port was looked at at once and Sonnet's second look 0.2 s after.
+Three things the 3D tests turned up on the way: a model hidden after its first frame held the page up, and so never
+built (now its anchor floats); labels jumping up to 45 px a frame (now they keep their places); a tapped part's
+light moving to a part its description named (now it stays).
 "Live, scripted" used to fail its p90 limit about one run in five, after a re-point from a frame seen 1.4 s earlier,
 until the tracker refitted each frame's motion on all its inliers and dropped the points that drift from it.
 
@@ -811,6 +988,14 @@ the home-screen icon.
 
 ## What's verified and what isn't
 
+- **The builder, with a real key** (Opus 5.5, low effort, fast mode): ten models: a heart, a V8, a toilet cistern, a
+  door lock, a bicycle drivetrain, the inner planets, an air fryer, a wind turbine (twice) and a watch. All built
+  whole: 15 to 21 parts and 6 to 8 labels each, the first text in 0.2 to 0.75 s, the first part in 0.65 to 1.13 s,
+  the whole model in 6.8 to 9.5 s, 2,300 to 3,400 tokens written, $0.09 to $0.16 each ($1.24 for all ten). What
+  that first run found, and what was done: casings cut open but turned the wrong way (the renderer now turns the
+  gap to the viewer); a wind turbine true to scale, its gearbox and generator specks (the brief now says to build
+  the part where the work happens, close up: it built the nacelle cut open); labels left behind by planets going
+  round (they follow them now). The heart, lock, cistern, V8, drivetrain, watch and air fryer read clearly.
 - **Verified here:** everything above, in headless Chromium. MediaPipe's real hand landmarker and segmenter, loaded
   through the app's own `vision.js` (its local copy) with Google's models, on real photos (MediaPipe's own test
   pictures) and on the test video: hands found and pointing told apart; the ink going under a real hand; a loop
@@ -822,6 +1007,8 @@ the home-screen icon.
   - **The artist with a real model.** Its prompt, the stream reader and the pen are tested with a canned drawing and
     stand-in streams; how good and how quick real drawings are (and whether fast mode's open to your account) needs
     keys. `node test/serve.mjs`, then ask for a drawing; `?debug=1` shows the last one.
+  - **three.js on a phone.** In headless Chromium, drawing the tank took about 8 ms a frame, but on a software GPU,
+    which says little about a phone's.
   - **A real Claude, Gemini or ElevenLabs call.** There were no API keys here, so the latency, check-loop and
     pointing numbers have to come from running the evals with yours. The Claude calls use the Anthropic SDK
     (streaming, structured output, prompt caching, refusal fallback). The ElevenLabs calls follow its official SDK

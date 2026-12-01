@@ -112,6 +112,115 @@ It's a web app, so it opens from a link with no App Store.
       With WebXR, marks are pinned on real surfaces in 3D, so they stay put as you walk around.
     </td>
   </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/model3d-tank.png" alt="A 3D tank on the desk with numbered labels: armour, engine, drive sprocket, tracks, road wheels, turret, main gun">
+      <h3>Builds a 3D model of anything</h3>
+      "How does a tank work?" A 3D model of it is built in the scene while you watch, each part flying into place the
+      moment the AI writes it. Everything that moves in the real one moves: the wheels turn, the tracks run round,
+      the turret swings. The parts that matter are numbered.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/model3d-xray.png" alt="The tank's turret lit up pink while the rest of the tank turns into a pale see-through ghost">
+      <h3>Walks you through it</h3>
+      Then showme explains it, and each part lights up as it's named while the rest goes see-through, like an
+      X-ray, so you can see a part even when it's inside.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/model3d-apart.png" alt="The tank pulled apart: turret lifted off, engine out of its bay, tracks pulled away">
+      <h3>Turn it, tap it, take it apart</h3>
+      Drag to turn it round, pinch to zoom, tap any part to hear what it does, and double-tap to pull it apart and
+      see how it fits together. Or just say it: "take it apart", "turn it round", "spin it". It stays where it was
+      built as you move the phone.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/builder-heart.png" alt="A heart cut open: the blue right atrium and ventricle, the red left side, the valves and the aorta, labelled">
+      <h3>A heart, cut open</h3>
+      Built by the real builder in 8 seconds, the first part on screen in one: the four chambers, the valves and the
+      great vessels, with blood flowing through.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/builder-air-fryer.png" alt="An air fryer cut open: the motor, fan, glowing heating coil, fries in the basket and hot air going round them">
+      <h3>An air fryer</h3>
+      The motor and fan at the top, the glowing heating coil, the fries in the basket, and the hot air going round
+      them.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/builder-watch.png" alt="A watch movement: the blue mainspring, the gold gear train, the escape wheel, the red pallet fork and the balance wheel">
+      <h3>A watch's movement</h3>
+      Asked for a wristwatch, it builds the movement big enough to see: the mainspring, the gears, the escapement and
+      the balance wheel ticking. About 12 cents a model.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/guide-stuck.png" alt="Not quite, still the USB-C port: a 3D model of the laptop's side shows the HDMI plug going into the glowing HDMI port, and the real port is pointed at">
+      <h3>Shows you how when you're stuck</h3>
+      Get the same step wrong twice and it stops repeating itself. It builds the thing in front of you with the part
+      you need glowing and the move shown on it, over and over (the plug going in), then points at the same part on
+      your real one.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/guide-pi.png" alt="A Raspberry Pi from below, its microSD slot glowing and the card sliding in: Contacts facing the board, slide it straight in">
+      <h3>"The SD card won't go in"</h3>
+      A Raspberry Pi from underneath, the slot glowing and the card sliding in, contacts facing the board, until it
+      clicks. Built by the real builder in under five seconds.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/model3d-drawn-in.png" alt="An air fryer being built: a heating coil arriving as a white ink drawing before its colour washes in">
+      <h3>Drawn in by the pen</h3>
+      Not a stock 3D render: every part arrives as an ink drawing on paper and its colour washes in. The ink is
+      hand-drawn and lives, cut-open casings show solid walls like a textbook cutaway, and showme's pointer flies to
+      each part as it's explained.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/xray-remote.png" alt="A TV remote seen through: its circuit board, keypad and batteries glowing cyan inside its traced outline, labelled">
+      <h3>X-ray anything</h3>
+      Point at a TV, a PS5 or a remote and say "x-ray". A scan beam sweeps across it, and its insides light up as
+      the beam passes, lined up on the real thing: the board, the chips, the batteries, the fans. The outline is
+      traced round the real device, not drawn as a box.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/xray-touch.png" alt="A real finger on a remote's power button: the X-ray shows the button lit pink under the finger, the signal running along the board, and says: Power button: Pressing it tells the chip to send the on/off code">
+      <h3>Touch the real thing</h3>
+      Put your finger on the real remote and the X-ray answers: the part under your finger lights up, the signal
+      runs through the board to the infrared LED, which blinks, and it tells you what it is. Your finger stays in
+      front of the insides. Here the hand tracking runs on a real hand.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/xray-pulled-out.png" alt="The remote's insides lifted out of it into the air, apart in layers: the casing lifted off like a lid, the board and keypad, the batteries below">
+      <h3>Pull its insides out</h3>
+      Double-tap, or say "take it apart", and the insides lift out of the real thing and come apart in layers like
+      an exploded drawing, the casing lifted off like a lid. Turn them round with a finger, then double-tap and
+      they fly back in, lined up again.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/builder-guitar.png" alt="An electric guitar: a red wooden body with its grain, a maple neck, chrome frets, strings and bridge, copper pickup coils, labelled">
+      <h3>Made of real stuff</h3>
+      Each part says what it's made of in one word and gets that surface: brushed metal, chrome, brass, copper, a
+      circuit board with its traces, rubber, wood grain, glass, a grille you can see through, a glowing screen.
+      Printed markings too ("HDMI", "5V"). This guitar took the real builder 9 seconds.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/model3d-focus.png" alt="The tank turned to show its road wheels, lit pink as they're named, the rest of it pale">
+      <h3>The walk-through, filmed</h3>
+      As each part's named, the model turns to show it head on while it lights up, like a camera moving round it,
+      and settles back when the talk moves on. X-rays have a sound too: a sweep as the beam passes, a blip for each
+      part it finds.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/artist-panda.png" alt="A cel-shaded red panda holding a steaming mug of cocoa, drawn on a TV">
+      <h3>Drawn like an illustrator</h3>
+      Drawings are cel-shaded: a shadow and a highlight on every form, a glint in each eye, and the soft things
+      (steam, fire, a glow) see-through. This red panda took the real artist 10 seconds.
+    </td>
+  </tr>
 </table>
 
 **And also:**
@@ -149,6 +258,13 @@ Then open one of these:
 | <http://127.0.0.1:8787/?mock=live&demo=1> | The HDMI demo: a wrong port caught, then the right one, then "All done" |
 | <http://127.0.0.1:8787/?mock=live&script=mock/doodle-script.json> | Asked to, the AI doodles on things. Draw with your finger, or tap a drawing to ask about it |
 | <http://127.0.0.1:8787/?mock=live&script=mock/art-script.json> | "Draw a dragon on the wall": the artist's drawing, drawn in stroke by stroke (a canned one: with keys, it draws whatever you ask) |
+| <http://127.0.0.1:8787/?mock=live&script=mock/panda-script.json> | A red panda with a mug of cocoa, the real artist's drawing, cel-shaded |
+| <http://127.0.0.1:8787/?mock=live&script=mock/tank-script.json> | "How does a tank work?": a 3D tank built in the scene, then walked through part by part. Drag it, tap a part, double-tap to take it apart (a canned model: with keys, it builds whatever you ask) |
+| <http://127.0.0.1:8787/?mock=live&script=mock/model-script.json> | The same with a jet engine, cut open: the fan spins and the air flows through it |
+| <http://127.0.0.1:8787/?mock=live&script=mock/guitar-script.json> | "How does an electric guitar make its sound?": the real builder's guitar, in wood, chrome and copper |
+| <http://127.0.0.1:8787/?mock=live&script=mock/xray-script.json> | "X-ray": the TV remote on the desk seen through, its board, keypad and batteries lined up on it (the real builder's X-ray). Double-tap it to pull its insides out |
+| <http://127.0.0.1:8787/?mock=live&script=mock/pi-script.json> | "The SD card won't go in": a Raspberry Pi built from below, its slot glowing, the card sliding in (the real builder's model) |
+| <http://127.0.0.1:8787/?mock=live&scenario=stuck> | The HDMI plug in the wrong port twice: shown how on a model of the laptop's side, then pointed at on the real one |
 | <http://127.0.0.1:8787/?mock=1> | Snapshot mode with a canned answer |
 
 Phones only allow the camera over HTTPS (or on localhost). To try it on your phone, deploy it (below) or use a
@@ -164,8 +280,10 @@ flowchart LR
   C --> E["ElevenLabs<br/>voice and ears"]
   C -. optional .-> F["Gemini Live"]
   C -- "draw me…" --> H["The artist<br/>Opus 5.5 · an SVG, streamed"]
+  C -- "how does it work?" --> I["The builder<br/>Opus 5.5 · a 3D model, streamed"]
   D -- "words first, then<br/>steps and marks" --> G["Max's pen draws on the<br/>live video, stuck to the thing"]
   H -- "each shape<br/>as it's written" --> G
+  I -- "each part<br/>as it's written" --> J["three.js builds it<br/>in the scene"]
 ```
 
 1. **You ask**: tap the mic, say it, tap again (or hands-free). What you said and the newest camera frame go to Claude
@@ -207,6 +325,19 @@ The full story, with every file and every number, is in **[docs/TECHNICAL.md](do
   Claude Fable 5.2, the biggest model, if you pick it in Settings. Its SVG is read tag by tag as it streams, and
   each shape goes to the phone the moment it's whole. The pen draws the outline in the shape's own colour and width,
   then colours it in, and speeds up if it falls behind. An eraser at the top clears the drawings when you're done.
+- **3D models:** a model gets its own call to Opus 5.5 (low effort, fast mode), or Fable 5.2 if you pick it. It
+  writes the model as JSON lines, one part per line, from a small kit of shapes: boxes, spheres, cylinders, lathes
+  (turned shapes), extrusions, tubes and gears, with how each part moves, what flows through it, and numbered labels
+  that say what each part does. Each part is read the moment its line is whole and flies into place in
+  [three.js](https://threejs.org) on the phone, in a canvas laid over the video and anchored to the scene by the
+  same tracker as the ink. It's framed tightly by its parts' own corners (and how far its moving parts swing), and its
+  labels go beside it, or above and below it when there's no room, with no line under another label. A casing
+  cut open is turned so its open side faces you, so you always see in. With a real key, ten builds (a heart, a V8,
+  a toilet cistern, a door lock, a bicycle's gears, the inner planets, an air fryer, a wind turbine twice, a watch): the
+  first part on screen in about a second, the whole model in 7 to 9.5 s, about 12 cents each. Stuck on a step (two
+  wrong tries), it builds the thing to show how: the part to act on glowing, the plug, card, button or key moving as
+  it should, then the same part pointed at on the real one. In showme's own hand: parts drawn in ink on paper, then
+  coloured in; the ink hand-drawn, a little uneven and alive; and the pointer at each part as it's explained.
 - **A model for each job:** Claude Sonnet plans and talks, Haiku checks steps and points again, and Opus handles
   snapshot answers and a "deep mode".
 
@@ -262,12 +393,12 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 
 | | |
 |---|---|
-| **App** | Plain JavaScript, no framework: SVG ink, Web Audio, `getUserMedia`, WebXR |
+| **App** | Plain JavaScript, no framework: SVG ink, Web Audio, `getUserMedia`, WebXR; three.js for the 3D models |
 | **Vision on the phone** | jsfeat (optical flow), MediaPipe Tasks (hand landmarker, interactive segmenter) |
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (158 unit tests); Playwright with Chromium's fake camera and mic (29 end-to-end tests) |
+| **Tests** | `node:test` (188 unit tests); Playwright with Chromium's fake camera and mic (39 end-to-end tests) |
 
 ## Testing
 
@@ -300,11 +431,14 @@ real photos. It hasn't yet been run with real API keys on a real phone. That's w
 
 ```
 public/    the web app: app.js (the state machine), marks.js (the ink), tracker.js, hands.js, outline.js,
-           claude-live.js and live.js (the two engines), recorder.js, sharecard.js, lib/ (pure code, unit tested)
-src/       the Cloudflare Worker: routes, access codes, rate limits, providers, prompts, voice, the spending cap
+           model3d.js (the 3D models), claude-live.js and live.js (the two engines), recorder.js, sharecard.js,
+           lib/ (pure code, unit tested)
+src/       the Cloudflare Worker: routes, access codes, rate limits, providers, prompts, voice, the spending cap,
+           the artist and the builder
 test/      unit tests, Playwright end-to-end tests, the fake-camera video maker, the evals
 docs/      the technical deep dive, the real-phone checklist, the original build plan, screenshots
-scripts/   vendor.mjs: copies MediaPipe into public/vendor/ on npm install
+scripts/   vendor.mjs: copies MediaPipe into public/vendor/ on npm install; three-bundle.mjs: builds the small three.js
+           bundle in public/vendor/ (npm run three)
 ```
 
 ## Credits

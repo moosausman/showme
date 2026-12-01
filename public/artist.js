@@ -8,7 +8,7 @@ import { readLines } from "./claude-live.js";
 import { SvgStream } from "./lib/svgart.js";
 
 // the canned drawings, by a word in what's asked for (the first is drawn for anything else)
-const CANNED = [["dragon", "dragon"]];
+const CANNED = [["dragon", "dragon"], ["panda", "red-panda"]];
 
 /** The artist's drawing: {subject, w, h, px, color, image?, deep?} → its elements, one at a time, to `onElement`
  *  (and its viewBox to `onView`) as they come → {provider, model, usage, n} once it's done. `stream` is the app's

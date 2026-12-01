@@ -1,0 +1,35 @@
+{
+ "name": "Stuck: the plug goes into the USB-C port twice; the second time showme shows how on a 3D model of the laptop's side (the HDMI port glowing, the plug going in), then points at the port on the real one",
+ "events": [
+  { "at": 700, "type": "user-text", "text": "How do I connect this to the TV?" },
+  {
+   "at": 1500, "type": "tool", "name": "set_steps",
+   "args": { "steps": [
+    { "text": "Plug the HDMI cable into this port", "done_when": "the HDMI plug is fully inside the laptop's HDMI port", "common_mistakes": ["the plug is in the USB-C port next to HDMI", "the plug is only half in"], "action": "plug" },
+    { "text": "Press Input on the TV remote", "done_when": "the TV's input menu is on screen", "common_mistakes": ["the power button was pressed instead"], "action": "press" }
+   ] }
+  },
+  { "at": 1600, "type": "model-text", "text": "Two steps. First, plug the HDMI cable into this port." },
+  { "at": 1900, "type": "tool", "name": "point_at", "seenAgo": 700, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI port", "point": [560, 430] }] } },
+  { "at": 3000, "type": "turn" },
+  { "at": 4500, "type": "check", "status": "wrong", "confidence": 0.92, "what_is_off": "That's the USB-C port. HDMI is the wider one just to the left.", "step": 1 },
+  { "at": 9500, "type": "check", "status": "wrong", "confidence": 0.92, "what_is_off": "Still the USB-C port: HDMI's the wide one with the slanted corners.", "step": 1 }
+ ],
+ "replies": {
+  "wrong": [
+   { "at": 300, "type": "tool", "name": "point_at", "seenAgo": 400, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI port", "point": [560, 300] }] } }
+  ],
+  "stuck": [
+   { "at": 200, "type": "model-text", "text": "Here, let me show you on a model." },
+   {
+    "at": 300, "type": "tool", "name": "build_model", "seenAgo": 300,
+    "args": { "step": 1, "subject": "the left side of a laptop with its ports (an HDMI port, two USB-C ports, a USB-A port), and the plug of an HDMI cable", "show": "push the HDMI plug straight into the HDMI port, the wide edge up", "target": "the HDMI port", "at": [230, 500] }
+   }
+  ],
+  "built": [
+   { "at": 300, "type": "model-text", "text": "It's this one, glowing: the widest port, with the slanted corners." },
+   { "at": 2600, "type": "model-text", "text": "Wide edge up, push it straight in. It's the same one on yours, right here." },
+   { "at": 2700, "type": "tool", "name": "point_at", "seenAgo": 400, "args": { "step": 1, "marks": [{ "kind": "arrow", "label": "HDMI port", "point": [560, 300] }] } }
+  ]
+ }
+}

@@ -196,7 +196,7 @@ test("/api/live-token without a Gemini key, or when Gemini refuses", async () =>
   assert.equal((await res.json()).error, "token_failed");
 });
 
-test("the live setup: audio out, transcripts, resumption, compression, the ten tools", () => {
+test("the live setup: audio out, transcripts, resumption, compression, the thirteen tools", () => {
   const s = liveSetup({ model: "m", voice: "Kore" });
   assert.equal(s.model, "models/m");
   assert.deepEqual(s.generationConfig.responseModalities, ["AUDIO"]);
@@ -205,7 +205,7 @@ test("the live setup: audio out, transcripts, resumption, compression, the ten t
   assert.deepEqual(s.outputAudioTranscription, {});
   assert.ok(s.contextWindowCompression.slidingWindow);
   assert.deepEqual(s.sessionResumption, {});
-  assert.deepEqual(s.tools[0].functionDeclarations.map((f) => f.name), ["set_steps", "point_at", "step_done", "step_check", "write", "label", "draw", "need_view", "caution", "clear_marks"]);
+  assert.deepEqual(s.tools[0].functionDeclarations.map((f) => f.name), ["set_steps", "point_at", "step_done", "step_check", "write", "label", "draw", "build_model", "xray", "model_view", "need_view", "caution", "clear_marks"]);
   assert.equal(liveSetup({ model: "models/x" }).model, "models/x");
   const point = LIVE_TOOLS.find((t) => t.name === "point_at");
   assert.deepEqual(point.parameters.properties.marks.items.properties.kind.enum, ["arrow", "circle", "box"]);

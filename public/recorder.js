@@ -75,7 +75,7 @@ export class Recorder {
   }
 
   draw(now) {
-    const { source, iw, ih, marks, buddy, root, spot, hands, reticle } = this.scene();
+    const { source, iw, ih, marks, buddy, root, spot, hands, reticle, models = null } = this.scene();
     const ctx = this.ctx;
     const k = this.k;
     const W = this.canvas.width, H = this.canvas.height;
@@ -112,6 +112,39 @@ export class Recorder {
       ctx.fillStyle = "rgba(0,0,0,0.42)";
       ctx.fill("evenodd");
       ctx.restore();
+    }
+    // the 3D models (their own canvas: model3d.js), and their labels with their lines
+    if (models?.canvas && models.items?.size) {
+      try {
+        // (an X-ray as it's seen: the real thing darkened within its outline under it, its insides only within that
+        // outline unless they've been pulled out, and your hand in front of them)
+        const xr = models.xrayShown && models.xrayCanvas;
+        if (xr) ctx.drawImage(models.xrayCanvas, 0, 0, W, H);
+        ctx.save();
+        if (xr && models.clipPts?.length > 2) {
+          ctx.beginPath();
+          models.clipPts.forEach(([x, y], i) => (i ? ctx.lineTo(x * k, y * k) : ctx.moveTo(x * k, y * k)));
+          ctx.closePath();
+          ctx.clip();
+        }
+        ctx.drawImage(models.canvas, 0, 0, W, H);
+        ctx.restore();
+        if (xr && models.handShown && models.handCanvas) ctx.drawImage(models.handCanvas, 0, 0, W, H);
+      } catch {
+        /* not drawn yet */
+      }
+      for (const l of models.clipLabels()) {
+        ctx.save();
+        ctx.globalAlpha = l.alpha;
+        ctx.strokeStyle = "rgba(255,255,255,0.9)";
+        ctx.lineWidth = 1.6 * k;
+        ctx.beginPath();
+        ctx.moveTo(l.line[0] * k, l.line[1] * k);
+        ctx.lineTo(l.line[2] * k, l.line[3] * k);
+        ctx.stroke();
+        ctx.restore();
+        drawPill(ctx, l.text, (l.x + l.w / 2) * k, (l.y + l.h / 2) * k, { k, alpha: l.alpha, num: l.num, size: 21 });
+      }
     }
     // the ink and the buddy: on a layer of their own when your hands are in view, so they can be cut out of it (the ink
     // goes under your fingers in the clip too, as on the screen); the labels on top, faded where a hand's over them
