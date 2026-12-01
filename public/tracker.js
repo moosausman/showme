@@ -342,10 +342,11 @@ export class Tracker {
       // (the frame it was made in, and where it was in it: how the surface there has turned since is read from these)
       Cb: this.C.slice(),
       pb: [at.u * this.tw, at.v * this.th],
-      // (where it is in the segment's world, frame 0's pixels: put back from this when it's found again)
-      seg: this.seg,
+      // (where it is in the segment's world, frame 0's pixels: put back from this when it's found again; one made while
+      // tracking's broken belongs to the segment that starts when it's tracking again, being placed in a frame of it)
+      seg: this.broken ? this.seg + 1 : this.seg,
       w: apply(this.Ci, at.u * this.tw, at.v * this.th) || [at.u * this.tw, at.v * this.th],
-      unsure: this.broken,
+      unsure: false,
       seen: [], // keyframes it's in, newest last
       at: {}, // where it is in each of them (their pixels): put back from this, exactly, when one's matched
       offSince: -1,

@@ -112,6 +112,27 @@ It's a web app, so it opens from a link with no App Store.
       With WebXR, marks are pinned on real surfaces in 3D, so they stay put as you walk around.
     </td>
   </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/model3d-tank.png" alt="A 3D tank on the desk with numbered labels: armour, engine, drive sprocket, tracks, road wheels, turret, main gun">
+      <h3>Builds a 3D model of anything</h3>
+      "How does a tank work?" A 3D model of it is built in the scene while you watch, each part flying into place the
+      moment the AI writes it. Everything that moves in the real one moves: the wheels turn, the tracks run round,
+      the turret swings. The parts that matter are numbered.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/model3d-xray.png" alt="The tank's turret lit up pink while the rest of the tank turns into a pale see-through ghost">
+      <h3>Walks you through it</h3>
+      Then showme explains it, and each part lights up as it's named while the rest goes see-through, like an
+      X-ray, so you can see a part even when it's inside.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/model3d-apart.png" alt="The tank pulled apart: turret lifted off, engine out of its bay, tracks pulled away">
+      <h3>Turn it, tap it, take it apart</h3>
+      Drag to turn it round, pinch to zoom, tap any part to hear what it does, and double-tap to pull it apart and
+      see how it fits together. It stays where it was built as you move the phone.
+    </td>
+  </tr>
 </table>
 
 **And also:**
@@ -149,6 +170,8 @@ Then open one of these:
 | <http://127.0.0.1:8787/?mock=live&demo=1> | The HDMI demo: a wrong port caught, then the right one, then "All done" |
 | <http://127.0.0.1:8787/?mock=live&script=mock/doodle-script.json> | Asked to, the AI doodles on things. Draw with your finger, or tap a drawing to ask about it |
 | <http://127.0.0.1:8787/?mock=live&script=mock/art-script.json> | "Draw a dragon on the wall": the artist's drawing, drawn in stroke by stroke (a canned one: with keys, it draws whatever you ask) |
+| <http://127.0.0.1:8787/?mock=live&script=mock/tank-script.json> | "How does a tank work?": a 3D tank built in the scene, then walked through part by part. Drag it, tap a part, double-tap to take it apart (a canned model: with keys, it builds whatever you ask) |
+| <http://127.0.0.1:8787/?mock=live&script=mock/model-script.json> | The same with a jet engine, cut open: the fan spins and the air flows through it |
 | <http://127.0.0.1:8787/?mock=1> | Snapshot mode with a canned answer |
 
 Phones only allow the camera over HTTPS (or on localhost). To try it on your phone, deploy it (below) or use a
@@ -164,8 +187,10 @@ flowchart LR
   C --> E["ElevenLabs<br/>voice and ears"]
   C -. optional .-> F["Gemini Live"]
   C -- "draw me…" --> H["The artist<br/>Opus 5.5 · an SVG, streamed"]
+  C -- "how does it work?" --> I["The builder<br/>Opus 5.5 · a 3D model, streamed"]
   D -- "words first, then<br/>steps and marks" --> G["Max's pen draws on the<br/>live video, stuck to the thing"]
   H -- "each shape<br/>as it's written" --> G
+  I -- "each part<br/>as it's written" --> J["three.js builds it<br/>in the scene"]
 ```
 
 1. **You ask**: tap the mic, say it, tap again (or hands-free). What you said and the newest camera frame go to Claude
@@ -207,6 +232,13 @@ The full story, with every file and every number, is in **[docs/TECHNICAL.md](do
   Claude Fable 5.2, the biggest model, if you pick it in Settings. Its SVG is read tag by tag as it streams, and
   each shape goes to the phone the moment it's whole. The pen draws the outline in the shape's own colour and width,
   then colours it in, and speeds up if it falls behind. An eraser at the top clears the drawings when you're done.
+- **3D models:** a model gets its own call to Opus 5.5 (low effort, fast mode), or Fable 5.2 if you pick it. It
+  writes the model as JSON lines, one part per line, from a small kit of shapes: boxes, spheres, cylinders, lathes
+  (turned shapes), extrusions, tubes and gears, with how each part moves, what flows through it, and numbered labels
+  that say what each part does. Each part is read the moment its line is whole and flies into place in
+  [three.js](https://threejs.org) on the phone, in a canvas laid over the video and anchored to the scene by the
+  same tracker as the ink. It's framed tightly by its parts' own corners (and how far its moving parts swing), and its
+  labels go beside it, or above and below it when there's no room, with no line under another label.
 - **A model for each job:** Claude Sonnet plans and talks, Haiku checks steps and points again, and Opus handles
   snapshot answers and a "deep mode".
 
@@ -262,12 +294,12 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 
 | | |
 |---|---|
-| **App** | Plain JavaScript, no framework: SVG ink, Web Audio, `getUserMedia`, WebXR |
+| **App** | Plain JavaScript, no framework: SVG ink, Web Audio, `getUserMedia`, WebXR; three.js for the 3D models |
 | **Vision on the phone** | jsfeat (optical flow), MediaPipe Tasks (hand landmarker, interactive segmenter) |
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (158 unit tests); Playwright with Chromium's fake camera and mic (29 end-to-end tests) |
+| **Tests** | `node:test` (181 unit tests); Playwright with Chromium's fake camera and mic (36 end-to-end tests) |
 
 ## Testing
 
@@ -300,11 +332,14 @@ real photos. It hasn't yet been run with real API keys on a real phone. That's w
 
 ```
 public/    the web app: app.js (the state machine), marks.js (the ink), tracker.js, hands.js, outline.js,
-           claude-live.js and live.js (the two engines), recorder.js, sharecard.js, lib/ (pure code, unit tested)
-src/       the Cloudflare Worker: routes, access codes, rate limits, providers, prompts, voice, the spending cap
+           model3d.js (the 3D models), claude-live.js and live.js (the two engines), recorder.js, sharecard.js,
+           lib/ (pure code, unit tested)
+src/       the Cloudflare Worker: routes, access codes, rate limits, providers, prompts, voice, the spending cap,
+           the artist and the builder
 test/      unit tests, Playwright end-to-end tests, the fake-camera video maker, the evals
 docs/      the technical deep dive, the real-phone checklist, the original build plan, screenshots
-scripts/   vendor.mjs: copies MediaPipe into public/vendor/ on npm install
+scripts/   vendor.mjs: copies MediaPipe into public/vendor/ on npm install; three-bundle.mjs: builds the small three.js
+           bundle in public/vendor/ (npm run three)
 ```
 
 ## Credits

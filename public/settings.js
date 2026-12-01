@@ -55,7 +55,7 @@ export const EFFORTS = [
 ];
 const MODEL_RE = /^claude-[a-z0-9][a-z0-9.-]{2,60}$/;
 
-const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", talk: "tap", planModel: "", checkModel: "", pointModel: "", snapshotModel: "", drawModel: "", planEffort: "", deep: false, sounds: true, captions: true, sensitivity: "normal", debug: false, vision: true };
+const DEFAULTS = { lang: "auto", voice: "Puck", speak: true, ar: true, engine: "claude", voiceOut: "elevenlabs", elVoice: "21m00Tcm4TlvDq8ikWAM", talk: "tap", planModel: "", checkModel: "", pointModel: "", snapshotModel: "", drawModel: "", buildModel: "", planEffort: "", deep: false, sounds: true, captions: true, sensitivity: "normal", debug: false, vision: true };
 
 /** The jobs Claude does, and what each is set to (blank: the job's default, set on the server) */
 export const JOBS = [
@@ -64,6 +64,7 @@ export const JOBS = [
   ["pointModel", "Pointing again", "Haiku 5.5"],
   ["snapshotModel", "Snapshot answers", "Opus 5.5"],
   ["drawModel", "Drawing what you ask for", "Opus 5.5"],
+  ["buildModel", "3D models", "Opus 5.5"],
 ];
 
 export function loadSettings() {
@@ -126,6 +127,7 @@ export function claudeChoice(s, job = "plan") {
   if (job === "point") return pick("pointModel");
   if (job === "snapshot") return pick("snapshotModel");
   if (job === "draw") return { ...pick("drawModel"), ...(s.deep ? { deep: true } : {}) };
+  if (job === "build") return { ...pick("buildModel"), ...(s.deep ? { deep: true } : {}) };
   return { ...pick("planModel"), ...(s.planEffort ? { effort: s.planEffort } : {}), ...(s.deep ? { deep: true } : {}) };
 }
 

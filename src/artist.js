@@ -15,11 +15,10 @@
 import { ART_LIMITS, SvgStream } from "../public/lib/svgart.js";
 import { modelFor, thinkingOff } from "./models.js";
 import { ART_SYSTEM, artUserText } from "./prompts.js";
-import { claudeClient, claudeContent, claudeError, claudeSend, ProviderError } from "./providers.js";
+import { claudeClient, claudeContent, claudeError, claudeStreamTries, ProviderError } from "./providers.js";
 
 const MAX_TOKENS = 16000;
 const QUIET_MS = 60000; // a stream that's said nothing for this long is given up on
-const FAST_MODELS = /^claude-(opus-5-5|fable-5-2|mythos-5-2)/;
 
 /** Who draws: the one asked for (by the request or DRAW_PROVIDER) if there's a key for it, else Claude, else Gemini */
 export function drawProvider(env, asked = "") {
@@ -55,27 +54,7 @@ export async function claudeDraw(env, req, { write }, clientImpl = null) {
     messages: [{ role: "user", content: claudeContent(req.image ? [req.image] : [], artUserText({ ...req, photo: !!req.image })) }],
     stream: true,
   };
-  // the tries, in turn: fast mode where the model has it (it isn't open to every account, and has limits of its own),
-  // then the usual speed; and for the biggest models (which an account can't always use: Fable needs its data kept
-  // 30 days), Opus 5.5 after them
-  const fastOn = (env.CLAUDE_DRAW_SPEED || "fast") === "fast";
-  const tries = [];
-  for (const m of /^claude-(fable|mythos)-/.test(model) ? [model, "claude-opus-5-5"] : [model]) {
-    if (fastOn && FAST_MODELS.test(m)) tries.push({ model: m, speed: "fast" });
-    tries.push({ model: m, speed: "standard" });
-  }
-  let stream, speed = tries[0].speed, drew = model, last = null;
-  for (const t of tries) {
-    try {
-      stream = await claudeSend(env, client, { ...params, model: t.model, ...(t.speed === "fast" ? { speed: "fast" } : {}) });
-      [speed, drew] = [t.speed, t.model];
-      break;
-    } catch (err) {
-      last = err;
-      if (err?.status === 401) break;
-    }
-  }
-  if (!stream) throw claudeError(last);
+  const { stream, speed, model: drew } = await claudeStreamTries(env, client, params, (env.CLAUDE_DRAW_SPEED || "fast") === "fast");
   let full = false, quiet = null;
   const hush = () => {
     clearTimeout(quiet);

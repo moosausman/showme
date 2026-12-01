@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { makeWorker } from "../src/worker.js";
 import { normAnswer } from "../public/lib/norm.js";
 import { SvgStream } from "../public/lib/svgart.js";
+import { PartStream } from "../public/lib/model3d.js";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = process.argv.slice(2);
@@ -110,6 +111,20 @@ if (fake) {
   };
   // (whichever draws: the stand-in Gemini key would otherwise pick a real Gemini call)
   deps.geminiDraw = deps.claudeDraw;
+  // (the builder: a canned model, the tank if that's what's asked for, else the jet engine, read and written part by
+  // part as the real one is, a line at a time)
+  const canned = { tank: await readFile(join(publicDir, "mock/model3d/tank.jsonl"), "utf8"), engine: await readFile(join(publicDir, "mock/model3d/jet-engine.jsonl"), "utf8") };
+  deps.claudeBuild = async (env, req, { write }) => {
+    const parts = new PartStream({ onMeta: (m) => write({ t: "meta", ...m }), onPart: (p) => write({ t: "part", ...p }) });
+    const text = /tank/i.test(req.subject || "") ? canned.tank : canned.engine;
+    for (const line of text.split("\n")) {
+      parts.feed(`${line}\n`);
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    parts.end();
+    write({ t: "end", provider: "claude", model: "claude-opus-5-5", usage: { input_tokens: 2600, output_tokens: 2400, speed: "fast" }, n: parts.count, stop: "end_turn" });
+  };
+  deps.geminiBuild = deps.claudeBuild;
   deps.claudeTurnStream = async (env, req, { write, tts }) => {
     write({ t: "time", stage: "ttft", ms: 5 });
     write({ t: "sayd", text: "Hello from the stand-in." });

@@ -303,7 +303,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   report.protocol = conns.map((c) => ({ url: c.url.replace(/access_token=[^&]+/, "access_token=…"), frames: c.frames, audio: c.audio, responses: c.responses, texts: c.texts, handle: c.setup?.sessionResumption?.handle ?? null }));
   const [a, b] = conns;
   check(a && a.url.includes("BidiGenerateContentConstrained?access_token=auth_tokens%2Ffake"), `first connection URL: ${a?.url}`);
-  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 10, "setup missing model or tools");
+  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 11, "setup missing model or tools");
   check(a.frames >= 3 && a.frames <= 6, `expected ~1 frame a second, got ${a.frames} in ~4 s`);
   check(before === 0, `audio was sent before the button was held (${before} chunks)`);
   check(afterTap.length === 0, `a 90 ms tap sent something: ${afterTap}`);
@@ -2054,6 +2054,194 @@ await test("artist: a drawing asked for is drawn by the artist, stroke by stroke
   });
   check(cut.marks === 0 && cut.busy === 0 && cut.penFree, `a cleared drawing kept coming: ${JSON.stringify(cut)}`);
   await c.context.close();
+});
+
+await test("3D models: 'how does a jet engine work?' builds one in the scene part by part, numbered labels with lines to their parts; the fan spins and the air flows; each part lights up as it's named; a drag turns it (no ink), a tap says what a part does, a double tap pulls it apart; the eraser clears it", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=mock/model-script.json&buildrate=16`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  const model = () => page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    return md ? { parts: md.parts.size, done: md.done, pen: !!window.__showme.models.pen, labels: md.labels.length, hl: md.hilite && performance.now() < md.hilite.until ? md.hilite.id : null, yaw: md.yaw, explode: md.explode, at: md.at && { cx: md.at.cx, cy: md.at.cy, S: md.at.S } } : null;
+  });
+  // being built: a part at a time, the buddy at each as it lands
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.parts.size >= 3, null, { timeout: 10000 });
+  let early = await model();
+  for (let i = 0; i < 20 && !early.pen && !early.done; i++) {
+    await page.waitForTimeout(50);
+    early = await model();
+  }
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 15000 });
+  await page.waitForTimeout(300);
+  const look = () => page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    // (it's really drawn in its square: some of the canvas there isn't see-through)
+    const c = document.getElementById("models"), k = c.width / c.clientWidth;
+    const t = document.createElement("canvas");
+    t.width = t.height = Math.max(1, Math.round(md.at.S * k));
+    const g = t.getContext("2d");
+    g.drawImage(c, md.at.x0 * k, md.at.y0 * k, t.width, t.height, 0, 0, t.width, t.height);
+    const px = g.getImageData(0, 0, t.width, t.height).data;
+    let drawn = 0;
+    for (let i = 3; i < px.length; i += 4) if (px[i] > 40) drawn++;
+    return {
+      drawn: drawn / (px.length / 4),
+      labels: [...document.querySelectorAll("#model-labels .m3-label")].map((el) => el.textContent),
+      lines: [...document.querySelectorAll("#model-labels .m3-line")].filter((l) => Number.isFinite(+l.getAttribute("x2"))).length,
+      spin: md.parts.get("lp").holder.quaternion.toArray(),
+      dot: md.parts.get("bypass_flow").flow.dots[0].dot.position.toArray(),
+      title: md.title,
+      last: window.__showme.S.modelLast,
+    };
+  });
+  const a = await look();
+  await page.waitForTimeout(400);
+  const b = await look();
+  await shot(page, "model3d-1-built");
+  console.log(`     ${a.last?.n} parts, the first after ${Math.round(a.last?.first)} ms; drawn over ${(a.drawn * 100).toFixed(0)}% of its square; labels ${a.labels.join(", ")}`);
+  check(early.parts < 18 && !early.done && early.pen, `it wasn't built a part at a time with the buddy at it: ${JSON.stringify(early)}`);
+  check(a.title === "turbofan jet engine" && a.last?.n === 18, `not the whole model: ${JSON.stringify(a.last)}`);
+  check(a.drawn > 0.06, `the model isn't drawn in its square (${a.drawn})`);
+  check(a.labels.length === 6 && /1\s*Fan/.test(a.labels[0]) && a.lines === 6, `the labels: ${JSON.stringify(a.labels)} (${a.lines} lines)`);
+  check(a.spin.join() !== b.spin.join(), "the fan doesn't spin");
+  check(a.dot.join() !== b.dot.join(), "the air doesn't flow");
+  // the walk through it: each part lights up as it's named (the [phone] built note's answer)
+  const lit = [];
+  for (let i = 0; i < 60 && lit.length < 4; i++) {
+    const hl = (await model()).hl;
+    if (hl && lit[lit.length - 1] !== hl) lit.push(hl);
+    await page.waitForTimeout(200);
+  }
+  await shot(page, "model3d-2-named");
+  console.log(`     lit as named: ${lit.join(" → ")}`);
+  check(lit.slice(0, 3).join() === "fan,hpc,combustor", `the parts didn't light up as they were named: ${lit.join(", ")}`);
+  // a drag turns it, and draws no ink
+  const m0 = await model();
+  await page.mouse.move(m0.at.cx, m0.at.cy);
+  await page.mouse.down();
+  await page.mouse.move(m0.at.cx + 90, m0.at.cy + 10, { steps: 8 });
+  await page.mouse.up();
+  const m1 = await model();
+  const ink = await page.evaluate(() => window.__showme.marks.marks.filter((m) => m.spec.finger).length);
+  check(Math.abs(m1.yaw - m0.yaw) > 25 && ink === 0, `a drag didn't turn it (yaw ${m0.yaw} → ${m1.yaw}), or drew (${ink})`);
+  // a tap on a label: what its part does, said at once (the labels move with the model: whichever was under the finger)
+  const fan = await page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    const l = md.labels.find((x) => x.it.spec.id === "fan");
+    return [l.at.x + l.w / 2, l.at.y + l.h / 2];
+  });
+  await page.mouse.click(fan[0], fan[1]);
+  await page.waitForFunction(() => window.__showme.S.partTaps >= 1, null, { timeout: 3000 });
+  const tapped = await page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    const p = md.parts.get(window.__showme.S.partTap.id).spec;
+    return { id: p.id, said: `${p.label?.text || p.name}: ${p.about}`, cap: document.getElementById("cap-model").textContent, lit: md.hilite?.id };
+  });
+  console.log(`     tapped: ${tapped.id}; said "${tapped.cap.slice(0, 50)}…"`);
+  check(tapped.cap.startsWith(tapped.said.slice(0, 40)) && tapped.lit === tapped.id, `a tapped part didn't say what it does: ${JSON.stringify(tapped)}`);
+  // a double tap: pulled apart, to see inside
+  await page.waitForTimeout(400);
+  await page.mouse.dblclick(m0.at.cx, m0.at.cy);
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0].explode > 0.8, null, { timeout: 3000 });
+  await shot(page, "model3d-3-apart");
+  // the eraser clears it, labels and all
+  await page.click("#btn-clear");
+  await page.waitForFunction(() => window.__showme.models.items.size === 0 && !document.querySelector("#model-labels .m3-label"), null, { timeout: 3000 });
+  await context.close();
+
+  // through the server: Claude's turn asks for a model; the phone streams /api/build (the Worker's route, the stand-in
+  // builder writing the jet engine part by part) and builds it as it comes, the cost counted; built, Claude's told
+  // its numbered parts
+  const v = await phone();
+  await v.page.route("**/api/session", (r) => r.fulfill({ json: { ok: true, live: false, claude: true, elevenlabs: false, builder: "claude", providers: ["claude"], sessionMs: 300000, voices: [], elevenVoices: [], jobs: { plan: { model: "claude-sonnet-5-5", effort: "low" } } } }));
+  const said = [];
+  await v.page.route("**/api/turn", (r) => {
+    const body = JSON.parse(r.request().postData());
+    said.push(body.said);
+    const reply = said.length === 1 ? { say: "Here's one, cut open.", actions: [{ name: "build_model", args: { step: 0, subject: "a turbofan jet engine", focus: "how air flows through it", at: [480, 500] } }] } : { say: "", actions: [] };
+    r.fulfill({ body: ndjsonTurn(reply), headers: { "content-type": "application/x-ndjson" } });
+  });
+  const buildBodies = [];
+  v.page.on("request", (q) => q.url().endsWith("/api/build") && buildBodies.push(JSON.parse(q.postData())));
+  await v.page.goto(`${BASE}/?code=test&debug=1&speak=0`);
+  await v.page.click("#btn-start");
+  await v.page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await v.page.waitForTimeout(1200);
+  await v.page.evaluate(() => window.__showme.client.sendText("How does a jet engine work?"));
+  await v.page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 30000 });
+  await v.page.waitForFunction(() => window.__showme.client.history?.some((h) => /\[phone\] built/.test(h.text)) || false, null, { timeout: 8000 }).catch(() => {});
+  const served = await v.page.evaluate(() => ({ last: window.__showme.S.modelLast, cost: window.__showme.meter.calls["claude-opus-5-5"] || null }));
+  const bb = buildBodies[0];
+  const built = said.find((t) => /^\[phone\] built/.test(t || ""));
+  check(bb && bb.subject === "a turbofan jet engine" && bb.focus === "how air flows through it" && typeof bb.image === "string" && bb.image.length > 1000, `what the phone asked the builder: ${JSON.stringify(bb && { ...bb, image: bb.image?.length })}`);
+  check(served.last?.n === 18 && served.last.model === "claude-opus-5-5" && served.last.speed === "fast", `the served model: ${JSON.stringify(served.last)}`);
+  check(served.cost?.calls === 1 && served.cost.output === 2400, `its cost wasn't counted: ${JSON.stringify(served.cost)}`);
+  check(built && /1\. Fan, 2\. Compressor, 3\. Combustor, 4\. Turbine, 5\. Exhaust, 6\. Bypass air/.test(built), `Claude wasn't told the parts to walk them through: ${built}`);
+  await v.context.close();
+});
+
+await test("3D models: a tank fills its square without being cut off; its wheels each turn on their own axle, its tracks run round, its turret turns; the labels go above and below it, clear of it and each other, no line under another label", async () => {
+  const { context, page } = await phone();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=mock/tank-script.json&buildrate=40`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 20000 });
+  await page.waitForTimeout(600);
+  const look = () => page.evaluate(() => {
+    const M = window.__showme.models, md = [...M.items.values()][0];
+    const wheels = md.parts.get("wheels_left").holder.children;
+    const v = md.camera.position.clone();
+    // (how much of its square it fills, and whether any of it's outside: every vertex as the camera sees it)
+    let x0 = 1, x1 = -1, y0 = 1, y1 = -1;
+    md.scene.updateMatrixWorld(true);
+    md.scene.traverse((o) => {
+      if (!o.isMesh || o.userData.skip) return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i += 2) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld).project(md.camera);
+        x0 = Math.min(x0, v.x), x1 = Math.max(x1, v.x), y0 = Math.min(y0, v.y), y1 = Math.max(y1, v.y);
+      }
+    });
+    const box = M.outlineOf(md);
+    const labels = md.labels.filter((l) => l.at).map((l) => ({ id: l.it.spec.id, x: l.at.x, y: l.at.y, w: l.w, h: l.h, side: l.at.side, ax: l.at.ax, ay: l.at.ay, px: l.px, py: l.py }));
+    return {
+      parts: md.parts.size, ndc: [x0, x1, y0, y1], box, labels,
+      wheels: wheels.map((c) => c.quaternion.toArray().map((n) => +n.toFixed(4)).join()),
+      wheelX: wheels.map((c) => c.getWorldPosition(v.clone()).x),
+      pin: md.parts.get("track_pins_left").flow.dots[0].dot.position.toArray(),
+      turret: md.parts.get("turret_ring").holder.quaternion.toArray(),
+    };
+  });
+  const a = await look();
+  await page.waitForTimeout(500);
+  const b = await look();
+  await shot(page, "model3d-4-tank");
+  const [x0, x1, y0, y1] = a.ndc;
+  console.log(`     ${a.parts} parts; fills ${((x1 - x0) * 50).toFixed(0)}% of its square across; labels ${a.labels.map((l) => `${l.id}:${l.side}`).join(", ")}`);
+  check(a.parts === 36, `not the whole tank: ${a.parts}`);
+  check(x0 > -1.01 && x1 < 1.01 && y0 > -1.01 && y1 < 1.01, `the tank's cut off at its square's edge: ${a.ndc.map((n) => n.toFixed(2))}`);
+  check(x1 - x0 > 1.4, `the tank's small in its square: ${((x1 - x0) * 50).toFixed(0)}% across`);
+  check(new Set(a.wheels).size === 1 && a.wheels[0] !== b.wheels[0] && a.wheels[0] !== "0,0,0,1", `the road wheels don't each turn: ${a.wheels[0]} → ${b.wheels[0]}`);
+  check(a.wheelX.every((x, i) => i === 0 || x > a.wheelX[i - 1] + 0.1), `the road wheels aren't in a row along the tank: ${a.wheelX.map((x) => x.toFixed(2))}`);
+  check(a.pin.join() !== b.pin.join(), "the track's links don't run round");
+  check(a.turret.join() !== b.turret.join(), "the turret doesn't turn");
+  const L = a.labels;
+  check(L.length === 7, `the labels: ${L.map((l) => l.id).join(", ")}`);
+  for (const l of L) {
+    check(l.side !== "in" && (l.y + l.h <= a.box.y0 + 1 || l.y >= a.box.y1 - 1 || l.x + l.w <= a.box.x0 + 1 || l.x >= a.box.x1 - 1), `the ${l.id} label is over the tank: ${JSON.stringify(l)}`);
+    for (const o of L) {
+      if (o === l) continue;
+      check(!(l.x < o.x + o.w && o.x < l.x + l.w && l.y < o.y + o.h && o.y < l.y + l.h), `the ${l.id} and ${o.id} labels overlap`);
+      let under = false;
+      for (let k = 1; k < 30; k++) {
+        const x = l.ax + ((l.px - l.ax) * k) / 30, y = l.ay + ((l.py - l.ay) * k) / 30;
+        if (x > o.x + 1 && x < o.x + o.w - 1 && y > o.y + 1 && y < o.y + o.h - 1) under = true;
+      }
+      check(!under, `the ${l.id} label's line runs under the ${o.id} label`);
+    }
+  }
+  await context.close();
 });
 
 await test("clear: the eraser wipes the drawings, the note and the labels (stopping a drawing that's still coming), keeps the step's arrow, and goes away", async () => {

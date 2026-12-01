@@ -1,0 +1,1062 @@
+// 3D models on the camera view ("how does a jet engine work?"): the builder (src/builder.js, by /api/build) writes the
+// model a part at a time; each part is made here with three.js the moment it comes, and flies into its place, so the
+// model's built while they watch. It lives in the scene like a drawing (its mark, marks.js: stuck to the thing it's
+// next to by the tracker, hidden while tracking's unsure, wiped by the eraser), and it does more than sit there:
+// - what moves in the real thing moves (a fan spins, a piston pumps, a heart beats), and dots run along its flows
+// - its key parts have numbered labels, in the order they're explained, with lines to them; a label whose part is
+//   behind something else fades; a part lights up as showme says its name (say)
+// - drag to turn it, pinch to make it bigger or smaller, tap a part to hear what it does (onTapPart), double-tap to
+//   pull it apart and see inside; left alone, it turns gently to and fro
+// - an ink outline round each part, so it looks drawn, in the app's hand, rather than rendered
+// One WebGL canvas for every model: each is drawn into its own square of it, from its own camera.
+import { flyIn, labelWords, lastNamed, layoutLabels, moveAt } from "./lib/model3d.js";
+import { turnOf } from "./lib/surface.js";
+
+let T = null; // three.js: loaded when the first model's asked for (public/vendor/three.min.js)
+const loadThree = () => (T ? Promise.resolve(T) : import("./vendor/three.min.js").then((m) => (T = m)));
+
+const BUILD_MS = 560; // a part's flight into its place
+const STAGGER_MS = 85; // ...each starting at least this long after the one before
+const SWAY = { deg: 14, ms: 11000, restMs: 3500 }; // to and fro once it's built, till it's touched (and again after a while)
+const INK = [0.106, 0.094, 0.157]; // the outline's colour (linear RGB)
+const OUTLINE_PX = 1.7;
+const HILITE = 0xf2709c; // a part being talked about (the app's pink)
+const GHOST = { opacity: 0.24, tint: 0xe4ebf5, mix: 0.6 }; // ...and the rest then: faint, and paler (a dark model still shows)
+const HILITE_MS = 2400;
+const TAP = { ms: 350, px: 9, doubleMs: 300 };
+const FOV = 28;
+
+const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+const rad = (d) => (d * Math.PI) / 180;
+
+export class Models3D {
+  /** canvas: the WebGL canvas over the video; labels: the layer the labels go in; root: what touches come through
+   *  (#app), pad: the touch layer (only touches on it are the models'); onTapPart(model, part): a part was tapped;
+   *  onBuilt(model): the last part's in place */
+  constructor({ canvas, labels, root, pad, sound = null, reduced = false, onTapPart = () => {}, onBuilt = () => {} }) {
+    Object.assign(this, { canvas, labels, root, pad, sound, reduced, onTapPart, onBuilt });
+    this.items = new Map(); // mark → model
+    this.renderer = null;
+    this.pen = null; // where the buddy should be while a model's being built ({at: [x, y]})
+    this.gesture = null;
+    this.lastTap = null;
+    this.hinted = false;
+    this.svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    this.svg.setAttribute("class", "m3-lines");
+    labels.appendChild(this.svg);
+    root.addEventListener("pointerdown", (e) => this.down(e), { capture: true });
+    window.addEventListener("pointermove", (e) => this.move(e));
+    window.addEventListener("pointerup", (e) => this.up(e));
+    window.addEventListener("pointercancel", (e) => this.up(e, true));
+    this.stats = { models: 0, parts: 0, frames: 0, ms: 0 };
+  }
+
+  get building() {
+    for (const md of this.items.values()) if (!md.done) return true;
+    return false;
+  }
+
+  /** A model's begun (its mark is up): three.js loads if it hasn't, its scene's set up; parts can come before that
+   *  (they wait) */
+  start(mark, { subject = "" } = {}) {
+    const md = { mark, subject, title: subject, view: { yaw: -32, pitch: 18 }, parts: new Map(), order: [], queue: [], ready: false, done: false, last: 0, yaw: -32, pitch: 18, zoom: 1, touchedAt: 0, explode: 0, explodeTo: 0, hilite: null, labels: [], center: null, radius: 0, born: performance.now(), builtAt: 0 };
+    this.items.set(mark, md);
+    this.stats.models++;
+    loadThree().then(() => {
+      if (!this.items.has(mark)) return;
+      this.init();
+      this.setup(md);
+      md.ready = true;
+      for (const p of md.queue.splice(0)) this.add(md, p);
+      if (md.ending) this.end(mark);
+    }).catch((err) => {
+      console.warn("3D models need WebGL and three.js:", err?.message || err);
+      md.failed = true;
+    });
+    return md;
+  }
+
+  /** The model's name and the angle it's best seen from */
+  meta(mark, meta) {
+    const md = this.items.get(mark);
+    if (!md || !meta) return;
+    md.title = meta.title || md.title;
+    if (meta.view) {
+      md.view = { ...meta.view };
+      if (!md.touchedAt) [md.yaw, md.pitch] = [meta.view.yaw, meta.view.pitch];
+    }
+  }
+
+  /** A part's come (public/lib/model3d.js cleanPart): made, and on its way into place */
+  push(mark, part) {
+    const md = this.items.get(mark);
+    if (!md) return;
+    if (!md.ready) md.queue.push(part);
+    else this.add(md, part);
+  }
+
+  /** The last part's come: once it's in place, onBuilt */
+  end(mark) {
+    const md = this.items.get(mark);
+    if (!md) return;
+    if (!md.ready) {
+      md.ending = true;
+      return;
+    }
+    md.ended = true;
+  }
+
+  /** A model's gone (its mark was cleared): everything of it let go */
+  remove(mark) {
+    const md = this.items.get(mark);
+    if (!md) return;
+    this.items.delete(mark);
+    for (const l of md.labels) {
+      l.el.remove();
+      l.line.remove();
+      l.dot.remove();
+    }
+    md.hint?.remove();
+    md.scene?.traverse((o) => {
+      if (o.geometry && !o.userData.sharedGeometry) o.geometry.dispose();
+      const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      for (const m of mats) if (!m.userData?.shared) m.dispose();
+    });
+    if (!this.items.size && this.renderer) {
+      this.renderer.setScissorTest(false);
+      this.renderer.clear();
+    }
+  }
+
+  // ---------------------------------------------------------------- setting up
+
+  init() {
+    if (this.renderer) return;
+    const r = new T.WebGLRenderer({ canvas: this.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
+    r.setClearColor(0x000000, 0);
+    r.autoClear = false;
+    r.outputColorSpace = T.SRGBColorSpace;
+    r.toneMapping = T.ACESFilmicToneMapping;
+    r.toneMappingExposure = 1.05;
+    this.renderer = r;
+    this.env = this.environment();
+    this.shadowTex = this.shadowTexture();
+    this.ray = new T.Raycaster();
+  }
+
+  /** Soft studio light to reflect (an HDR room: a dim box, a few bright panels), so metal looks like metal */
+  environment() {
+    const scene = new T.Scene();
+    const room = new T.Mesh(new T.BoxGeometry(10, 10, 10), new T.MeshBasicMaterial({ color: new T.Color(0.38, 0.4, 0.44), side: T.BackSide }));
+    scene.add(room);
+    const panel = (w, h, at, look, k) => {
+      const m = new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshBasicMaterial({ color: new T.Color(k, k, k * 1.02), side: T.DoubleSide }));
+      m.position.set(...at);
+      m.lookAt(...look);
+      scene.add(m);
+    };
+    panel(4, 2.5, [-2.5, 4.4, 2], [0, 0, 0], 7);
+    panel(2.5, 4, [4.4, 1, 1], [0, 0, 0], 2.6);
+    panel(5, 1, [0, -4.4, 0], [0, 0, 0], 0.7);
+    const pm = new T.PMREMGenerator(this.renderer);
+    const tex = pm.fromScene(scene, 0.04).texture;
+    pm.dispose();
+    return tex;
+  }
+
+  /** A soft round shadow, for under a model (a radial fade on a canvas) */
+  shadowTexture() {
+    const c = document.createElement("canvas");
+    c.width = c.height = 128;
+    const g = c.getContext("2d");
+    const grad = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+    grad.addColorStop(0, "rgba(0,0,0,0.55)");
+    grad.addColorStop(0.55, "rgba(0,0,0,0.22)");
+    grad.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 128, 128);
+    const t = new T.CanvasTexture(c);
+    t.colorSpace = T.SRGBColorSpace;
+    return t;
+  }
+
+  /** A model's own scene and camera: its lights, its root, its shadow */
+  setup(md) {
+    const scene = new T.Scene();
+    scene.environment = this.env;
+    scene.add(new T.HemisphereLight(0xeef3ff, 0x2a2420, 0.55));
+    const key = new T.DirectionalLight(0xffffff, 1.7);
+    key.position.set(-2.2, 3.4, 2.6);
+    scene.add(key);
+    const fill = new T.DirectionalLight(0xdfe8ff, 0.45);
+    fill.position.set(3, 0.6, -1.5);
+    scene.add(fill);
+    md.root = new T.Group();
+    scene.add(md.root);
+    const shadow = new T.Mesh(new T.PlaneGeometry(1, 1), new T.MeshBasicMaterial({ map: this.shadowTex, transparent: true, depthWrite: false, opacity: 0.9 }));
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.renderOrder = -1;
+    shadow.visible = false;
+    shadow.userData.skip = true;
+    scene.add(shadow);
+    md.shadow = shadow;
+    md.scene = scene;
+    md.camera = new T.PerspectiveCamera(FOV, 1, 0.02, 60);
+    md.bounds = new T.Box3();
+    md.hull = []; // (the corners of its parts as they're placed, and as far as they swing: what the camera fits)
+  }
+
+  // ---------------------------------------------------------------- a part
+
+  /** A part's geometry (its own, in its own frame), or null for a group */
+  geometry(p) {
+    switch (p.shape) {
+      case "box": {
+        const [w, h, d] = p.size;
+        if (!(p.round > 0.002)) return new T.BoxGeometry(w, h, d);
+        // (rounded: a rounded rectangle pushed out, with its edges bevelled round)
+        const r = Math.min(p.round, w / 2 - 0.001, h / 2 - 0.001, d / 2 - 0.001);
+        const iw = w - 2 * r, ih = h - 2 * r;
+        const s = new T.Shape();
+        s.moveTo(-iw / 2, -ih / 2 - 0);
+        s.lineTo(iw / 2, -ih / 2);
+        s.lineTo(iw / 2, ih / 2);
+        s.lineTo(-iw / 2, ih / 2);
+        s.closePath();
+        const g = new T.ExtrudeGeometry(s, { depth: Math.max(0.0005, d - 2 * r), bevelEnabled: true, bevelThickness: r, bevelSize: r, bevelSegments: 4, curveSegments: 6 });
+        g.translate(0, 0, -(d - 2 * r) / 2);
+        return g;
+      }
+      case "sphere":
+        return new T.SphereGeometry(p.r, 40, 24);
+      case "cylinder":
+        return new T.CylinderGeometry(p.r2, p.r, p.h, 48, 1, p.open);
+      case "cone":
+        return new T.ConeGeometry(p.r, p.h, 48);
+      case "torus":
+        return new T.TorusGeometry(p.r, p.tube, 20, 64, rad(p.arc));
+      case "capsule":
+        return new T.CapsuleGeometry(p.r, p.h, 8, 24);
+      case "lathe":
+        return new T.LatheGeometry(p.profile.map(([r, y]) => new T.Vector2(r, y)), 64, 0, rad(p.arc));
+      case "extrude": {
+        const s = new T.Shape(p.outline.map(([x, y]) => new T.Vector2(x, y)));
+        for (const h of p.holes || []) s.holes.push(new T.Path(h.map(([x, y]) => new T.Vector2(x, y))));
+        const g = new T.ExtrudeGeometry(s, { depth: p.depth, bevelEnabled: p.bevel > 0, bevelThickness: p.bevel, bevelSize: p.bevel, bevelSegments: 2, curveSegments: 12 });
+        g.translate(0, 0, -p.depth / 2);
+        return g;
+      }
+      case "tube": {
+        const curve = new T.CatmullRomCurve3(p.path.map(([x, y, z]) => new T.Vector3(x, y, z)), p.closed, "catmullrom", 0.5);
+        const g = new T.TubeGeometry(curve, Math.max(24, p.path.length * 12), p.r, 12, p.closed);
+        g.userData.curve = curve;
+        return g;
+      }
+      case "gear":
+        return this.gearGeometry(p);
+      default:
+        return null;
+    }
+  }
+
+  /** A toothed wheel: its outline (trapezoid teeth round a circle), with its hole, pushed out to its depth */
+  gearGeometry(p) {
+    const s = new T.Shape();
+    const n = p.teeth, r = p.r - p.tooth, R = p.r;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2, step = (Math.PI * 2) / n;
+      const pts = [[r, a], [R, a + step * 0.18], [R, a + step * 0.5], [r, a + step * 0.68]];
+      pts.forEach(([rr, aa], k) => {
+        const [x, y] = [rr * Math.cos(aa), rr * Math.sin(aa)];
+        if (i === 0 && k === 0) s.moveTo(x, y);
+        else s.lineTo(x, y);
+      });
+    }
+    s.closePath();
+    if (p.hole > 0) {
+      const h = new T.Path();
+      h.absarc(0, 0, p.hole, 0, Math.PI * 2, true);
+      s.holes.push(h);
+    }
+    const g = new T.ExtrudeGeometry(s, { depth: p.depth, bevelEnabled: true, bevelThickness: Math.min(0.01, p.depth * 0.15), bevelSize: Math.min(0.008, p.tooth * 0.25), bevelSegments: 1, curveSegments: 18 });
+    g.translate(0, 0, -p.depth / 2);
+    return g;
+  }
+
+  /** The part's material: real-ish (metal, roughness, see-through, glowing), lit by the room */
+  material(p) {
+    const glass = p.opacity < 0.999;
+    const m = new T.MeshStandardMaterial({
+      color: new T.Color(p.color),
+      metalness: p.metal,
+      roughness: p.rough,
+      transparent: glass,
+      opacity: p.opacity,
+      // (a lathe, a pipe's wall, an open cylinder: seen from inside too; glass both sides, so its back shows through)
+      side: p.shape === "lathe" || p.shape === "tube" || (p.shape === "cylinder" && p.open) || glass ? T.DoubleSide : T.FrontSide,
+      depthWrite: !glass || p.opacity > 0.6,
+      emissive: new T.Color(p.color),
+      emissiveIntensity: p.glow,
+      envMapIntensity: 1,
+    });
+    m.userData.opacity = p.opacity;
+    m.userData.glow = p.glow;
+    return m;
+  }
+
+  /** The ink round a solid part: its back faces pushed out a pixel or two along their normals, drawn dark */
+  outlineMaterial() {
+    if (this.inkMat) return this.inkMat;
+    this.inkMat = new T.ShaderMaterial({
+      uniforms: { px: { value: OUTLINE_PX }, res: { value: new T.Vector2(512, 512) }, ink: { value: new T.Color(...INK) }, alpha: { value: 1 } },
+      vertexShader: `uniform float px; uniform vec2 res;
+        void main() {
+          vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          vec3 n = normalize(normalMatrix * normal);
+          vec2 dir = (projectionMatrix * vec4(n, 0.0)).xy;
+          float l = length(dir);
+          if (l > 1e-5) clip.xy += dir / l * px * 2.0 / res * clip.w;
+          gl_Position = clip;
+        }`,
+      fragmentShader: `uniform vec3 ink; uniform float alpha; void main() { gl_FragColor = vec4(ink, alpha); }`,
+      side: T.BackSide,
+    });
+    this.inkMat.userData.shared = true;
+    return this.inkMat;
+  }
+
+  add(md, p) {
+    const now = performance.now();
+    const holder = new T.Group(); // (the part: its transform; inside, its copies)
+    holder.name = p.id;
+    holder.userData.part = p.id;
+    const geo = this.geometry(p);
+    const meshes = [];
+    // (a row's step is in the same frame as the part's place: undo the part's own turn and size to line copies up in it)
+    const turn = new T.Quaternion().setFromEuler(new T.Euler(rad(p.rot[0]), rad(p.rot[1]), rad(p.rot[2]), "XYZ"));
+    const step = p.repeat?.step ? new T.Vector3(...p.repeat.step).applyQuaternion(turn.clone().invert()).divide(new T.Vector3(...p.scale)) : null;
+    if (geo) {
+      geo.computeBoundingBox();
+      const mat = this.material(p);
+      const copies = p.repeat?.count || 1;
+      for (let i = 0; i < copies; i++) {
+        const mesh = new T.Mesh(geo, mat);
+        mesh.userData.part = p.id;
+        if (i > 0) mesh.userData.sharedGeometry = true;
+        // (copies round an axis through the parent's centre, or in a row)
+        const copy = new T.Group();
+        if (p.repeat?.around) {
+          const axis = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }[p.repeat.around];
+          copy.quaternion.setFromAxisAngle(new T.Vector3(...axis), (i / copies) * Math.PI * 2);
+          // (the part's own place and turn go inside the copy: the copy turns round the parent's centre)
+          const inner = new T.Group();
+          inner.position.set(...p.pos);
+          inner.rotation.set(rad(p.rot[0]), rad(p.rot[1]), rad(p.rot[2]), "XYZ");
+          inner.scale.set(...p.scale);
+          inner.add(mesh);
+          copy.add(inner);
+        } else {
+          if (step) copy.position.copy(step).multiplyScalar(i);
+          copy.add(mesh);
+        }
+        holder.add(copy);
+        meshes.push(mesh);
+        // (the ink round it, if it's solid enough to have an edge)
+        if (p.opacity >= 0.6 && p.shape !== "tube") {
+          const ink = new T.Mesh(geo, this.outlineMaterial());
+          ink.userData.sharedGeometry = true;
+          ink.userData.skip = true;
+          ink.renderOrder = 0;
+          mesh.add(ink);
+        }
+      }
+    }
+    // (the holder carries the part's place, turn and size, unless the copies go round an axis: then they carry them)
+    const own = !p.repeat?.around;
+    const base = {
+      pos: new T.Vector3(...(own ? p.pos : [0, 0, 0])),
+      quat: turn.clone(),
+      scale: new T.Vector3(...(own ? p.scale : [1, 1, 1])),
+    };
+    if (!own) base.quat.identity();
+    const parent = p.parent && md.parts.get(p.parent)?.holder;
+    (parent || md.root).add(holder);
+    holder.position.copy(base.pos);
+    holder.quaternion.copy(base.quat);
+    holder.scale.copy(base.scale);
+    // (dots along a flow)
+    let flow = null;
+    if (p.flow && geo?.userData.curve) {
+      const dotGeo = new T.SphereGeometry(p.flow.size, 10, 8);
+      const dotMat = new T.MeshBasicMaterial({ color: new T.Color(p.flow.color || p.color), transparent: true, opacity: 0.95, toneMapped: false });
+      flow = { curve: geo.userData.curve, dots: [] };
+      for (const copy of holder.children) {
+        const host = copy.children[0]?.isMesh ? copy : copy.children[0];
+        for (let i = 0; i < p.flow.count; i++) {
+          const dot = new T.Mesh(dotGeo, dotMat);
+          dot.userData.skip = true;
+          dot.userData.sharedGeometry = i > 0 || copy !== holder.children[0];
+          host.add(dot);
+          flow.dots.push({ dot, k: i / p.flow.count });
+        }
+      }
+    }
+    const it = { spec: p, holder, meshes, base, step, flow, t0: Math.max(now, md.last + STAGGER_MS), landed: 0, from: null };
+    // (a group has no shape to fly in: it's in its place at once, so the parts that go in it fly into a settled place)
+    if (!geo) it.t0 = now - BUILD_MS;
+    else md.last = it.t0;
+    md.parts.set(p.id, it);
+    md.order.push(p.id);
+    this.stats.parts++;
+    // where it flies in from: out from the middle of what's built so far, a little smaller
+    this.fit(md, it);
+    const c = md.center || new T.Vector3();
+    const at = this.partCenter(it);
+    const dir = at.clone().sub(c);
+    if (dir.length() < 1e-3) dir.set(0, 1, 0);
+    dir.normalize().multiplyScalar(Math.max(0.35, md.radius * 0.7));
+    // (into the holder's parent's frame)
+    const parentObj = holder.parent;
+    parentObj.updateMatrixWorld(true);
+    const inv = new T.Matrix4().copy(parentObj.matrixWorld).invert();
+    const w0 = at.clone().add(dir).applyMatrix4(inv), w1 = at.clone().applyMatrix4(inv);
+    it.from = base.pos.clone().add(w0.sub(w1));
+    if (this.reduced || !geo) it.t0 = now - BUILD_MS;
+    else this.place(it, 0);
+    // its label
+    if (p.label) this.addLabel(md, it);
+  }
+
+  /** The part as it is t ms into its flight: from where it flew in from to its place, growing to its size */
+  place(it, u) {
+    const e = flyIn(u);
+    const h = it.holder;
+    h.position.lerpVectors(it.from, it.base.pos, e);
+    const k = 0.35 + 0.65 * Math.min(1.04, e);
+    h.scale.copy(it.base.scale).multiplyScalar(k);
+    const a = Math.min(1, u * 2.2);
+    for (const m of it.meshes) {
+      const mat = m.material;
+      mat.transparent = a < 1 || mat.userData.opacity < 0.999;
+      mat.opacity = mat.userData.opacity * a;
+    }
+  }
+
+  /** The middle of a part as it is now (world: the model's frame): its first copy's */
+  partCenter(it) {
+    const mesh = it.meshes[0];
+    if (!mesh) return new T.Vector3().setFromMatrixPosition(it.holder.matrixWorld);
+    mesh.updateMatrixWorld(true);
+    const b = mesh.geometry.boundingBox;
+    return b.getCenter(new T.Vector3()).applyMatrix4(mesh.matrixWorld);
+  }
+
+  /** The model's extent with this part in its place: what the camera frames. The part and everything it hangs from
+   *  are put in their places for this (not where they are on a flight in, nor turned by how they move), else a part
+   *  measured while its parent's still flying in would stretch the extent and the model would be framed too small */
+  fit(md, it) {
+    const chain = [];
+    for (let h = it.holder; h && h !== md.root; h = h.parent) {
+      const c = h.userData.part && md.parts.get(h.userData.part);
+      if (c) chain.push(c);
+    }
+    const keep = chain.map(({ holder: h }) => [h.position.clone(), h.quaternion.clone(), h.scale.clone()]);
+    for (const { holder: h, base } of chain) {
+      h.position.copy(base.pos);
+      h.quaternion.copy(base.quat);
+      h.scale.copy(base.scale);
+    }
+    md.root.updateMatrixWorld(true);
+    const take = () => {
+      md.root.updateMatrixWorld(true);
+      for (const p of this.cornersOf(it)) {
+        md.hull.push(p);
+        md.bounds.expandByPoint(p);
+      }
+    };
+    take();
+    // (as far as it swings: each part it hangs from, and itself, turned to the ends of how it moves, one at a time)
+    for (const c of chain) {
+      const mv = c.spec.move;
+      if (!mv || !["sway", "spin", "orbit"].includes(mv.kind)) continue;
+      const axis = new T.Vector3(...{ x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }[mv.axis]);
+      const turns = mv.kind === "sway" ? [-mv.amount, mv.amount] : [90, 180, 270];
+      // (a row's copies each turn on their own, where they are, as animate turns them)
+      const row = c.spec.repeat?.step ? c.holder.children : null;
+      const local = row && axis.clone().applyQuaternion(c.base.quat.clone().invert()).normalize();
+      for (const deg of turns) {
+        const q = new T.Quaternion().setFromAxisAngle(axis, rad(deg));
+        if (row) for (const copy of row) copy.quaternion.setFromAxisAngle(local, rad(deg));
+        else {
+          c.holder.quaternion.copy(c.base.quat).premultiply(q);
+          c.holder.position.copy(c.base.pos);
+          if (mv.kind === "orbit") c.holder.position.applyQuaternion(q);
+        }
+        take();
+      }
+      if (row) for (const copy of row) copy.quaternion.identity();
+      c.holder.quaternion.copy(c.base.quat);
+      c.holder.position.copy(c.base.pos);
+    }
+    chain.forEach(({ holder: h }, i) => [h.position, h.quaternion, h.scale].forEach((v, j) => v.copy(keep[i][j])));
+    md.root.updateMatrixWorld(true);
+    if (md.bounds.isEmpty()) return;
+    const s = md.bounds.getBoundingSphere(new T.Sphere());
+    md.target = { center: s.center.clone(), radius: Math.max(0.2, s.radius) };
+    if (!md.center) {
+      md.center = md.target.center.clone();
+      md.radius = Math.max(md.target.radius, 1);
+    }
+    // (its shadow on the ground, under it)
+    const size = md.bounds.getSize(new T.Vector3());
+    md.shadow.visible = true;
+    md.shadow.position.set((md.bounds.min.x + md.bounds.max.x) / 2, md.bounds.min.y - 0.02, (md.bounds.min.z + md.bounds.max.z) / 2);
+    md.shadow.scale.set(Math.max(0.4, size.x * 1.35), Math.max(0.4, size.z * 1.6), 1);
+  }
+
+  /** A part's corners where it is now (the model's frame): each copy's own box, turned as it is, so a long thing at
+   *  an angle is framed by its shape, not by a square box round it; a row by its first and last copies, a ring by
+   *  the box round all of its copies */
+  cornersOf(it) {
+    const out = [];
+    const corners = (b, mat) => {
+      for (let k = 0; k < 8; k++) out.push(new T.Vector3(k & 1 ? b.max.x : b.min.x, k & 2 ? b.max.y : b.min.y, k & 4 ? b.max.z : b.min.z).applyMatrix4(mat));
+    };
+    if (!it.meshes.length) return out;
+    if (it.spec.repeat?.around) {
+      const b = new T.Box3();
+      for (const m of it.meshes) b.union(m.geometry.boundingBox.clone().applyMatrix4(m.matrixWorld));
+      corners(b, new T.Matrix4());
+    } else for (const m of new Set([it.meshes[0], it.meshes[it.meshes.length - 1]])) corners(m.geometry.boundingBox, m.matrixWorld);
+    return out;
+  }
+
+  addLabel(md, it) {
+    const el = document.createElement("div");
+    el.className = "m3-label pill hand";
+    const n = document.createElement("span");
+    n.className = "num";
+    n.textContent = String(it.spec.label.n);
+    const t = document.createElement("span");
+    t.className = "t";
+    t.textContent = it.spec.label.text;
+    el.append(n, t);
+    el.style.opacity = "0";
+    this.labels.appendChild(el);
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("class", "m3-line");
+    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    dot.setAttribute("class", "m3-dot");
+    dot.setAttribute("r", "3.4");
+    this.svg.append(line, dot);
+    md.labels.push({ it, el, line, dot, words: labelWords(it.spec.label.text), w: 0, h: 0, shown: 0 });
+    md.labels.sort((a, b) => a.it.spec.label.n - b.it.spec.label.n);
+  }
+
+  // ---------------------------------------------------------------- every frame
+
+  /** Where a model is on the screen: its middle and its size (px), through its mark's place, the surface's turn and
+   *  how much nearer or further it's got; null if it isn't shown */
+  screenOf(md) {
+    const m = md.mark;
+    const b = m.model3d?.box;
+    if (!b || !m.shown || m.state === "off" || m.state === "unsure" || m.g?.classList.contains("leaving")) return null;
+    const M = m.M || [1, 0, 0, 1];
+    const det = Math.sqrt(Math.abs(M[0] * M[3] - M[1] * M[2])) || 1;
+    const ox = b.x + b.w / 2, oy = b.y + b.h / 2;
+    const cx = m.shown[0] + M[0] * ox + M[1] * oy, cy = m.shown[1] + M[2] * ox + M[3] * oy;
+    const S = b.w * det * md.zoom;
+    return { cx, cy, S, x0: cx - S / 2, y0: cy - S / 2, x1: cx + S / 2, y1: cy + S / 2, turn: m.xf ? turnOf(m.xf) : 0 };
+  }
+
+  /** Every animation frame: each model animated and drawn into its square, its labels placed */
+  frame(now = performance.now(), screen = null /* {top, bottom}: the clear part of the screen */) {
+    this.pen = null;
+    if (!this.items.size || !this.renderer) return;
+    const t0 = performance.now();
+    const r = this.renderer;
+    const W = this.canvas.clientWidth, H = this.canvas.clientHeight;
+    if (!W || !H) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (this.size?.W !== W || this.size?.H !== H || this.size?.dpr !== dpr) {
+      r.setPixelRatio(dpr);
+      r.setSize(W, H, false);
+      this.size = { W, H, dpr };
+    }
+    r.setScissorTest(false);
+    r.clear();
+    r.setScissorTest(true);
+    const dt = Math.min(100, now - (this.lastFrame || now));
+    this.lastFrame = now;
+    const scr = { W, H, top: screen?.top ?? 60, bottom: screen?.bottom ?? 160 };
+    for (const md of this.items.values()) {
+      // (nothing to frame till a part with a shape of its own has come)
+      if (!md.ready || !md.center) continue;
+      const at = this.screenOf(md);
+      if (!at) {
+        this.hideLabels(md);
+        md.hint && (md.hint.style.opacity = "0");
+        continue;
+      }
+      md.at = at;
+      this.animate(md, now, dt);
+      // its camera: round its middle, at its angle (the surface's turn too), far enough back to fit it
+      const cam = md.camera;
+      const k = 1 - Math.exp(-dt / 220);
+      const sway = this.reduced || now - Math.max(md.touchedAt, md.builtAt || md.born) < (md.touchedAt ? SWAY.restMs : 0) ? 0 : SWAY.deg * Math.sin(((now - md.born) / SWAY.ms) * Math.PI * 2);
+      const yaw = rad(md.yaw + (md.touchedAt && now - md.touchedAt < SWAY.restMs ? 0 : sway)), pitch = rad(clamp(md.pitch, -60, 75));
+      const fwd = new T.Vector3(Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw));
+      const right = new T.Vector3(0, 1, 0).cross(fwd).normalize();
+      const up = fwd.clone().cross(right);
+      // how far back it has to be for all of it to fit, seen from this angle: every corner of its parts in view
+      const tanH = Math.tan(rad(FOV / 2));
+      let need = 0.3;
+      const c = new T.Vector3();
+      for (const p of md.hull) {
+        c.copy(p).sub(md.center);
+        need = Math.max(need, Math.max(Math.abs(c.dot(right)), Math.abs(c.dot(up))) / tanH + c.dot(fwd));
+      }
+      const want = need * 1.06 * (1 + md.explode * 0.35);
+      md.dist = md.dist ? md.dist + (want - md.dist) * k : want;
+      const dist = md.dist;
+      // looking at the middle of its outline as it's seen from here, the near end bigger (a long thing at an angle, a
+      // gun out in front: it sits in the middle of its square, not wherever the middle of its extent falls)
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of md.hull) {
+        c.copy(p).sub(md.center);
+        const depth = Math.max(0.05, dist - c.dot(fwd)) * tanH;
+        const xn = c.dot(right) / depth, yn = c.dot(up) / depth;
+        x0 = Math.min(x0, xn), x1 = Math.max(x1, xn), y0 = Math.min(y0, yn), y1 = Math.max(y1, yn);
+      }
+      const goal = md.center.clone().addScaledVector(fwd, md.target.center.clone().sub(md.center).dot(fwd));
+      if (md.hull.length) goal.addScaledVector(right, ((x0 + x1) / 2) * tanH * dist).addScaledVector(up, ((y0 + y1) / 2) * tanH * dist);
+      md.center.lerp(goal, k);
+      cam.position.copy(md.center).addScaledVector(fwd, dist);
+      cam.up.set(0, 1, 0);
+      cam.lookAt(md.center);
+      // (turned with the surface it's on, as the drawings are)
+      if (at.turn) cam.rotateZ(at.turn);
+      cam.updateMatrixWorld(true);
+      // its square of the canvas (in CSS pixels: the renderer scales them)
+      r.setViewport(at.x0, H - at.y1, at.S, at.S);
+      r.setScissor(at.x0, H - at.y1, at.S, at.S);
+      if (this.inkMat) this.inkMat.uniforms.res.value.set(at.S, at.S);
+      r.clearDepth();
+      r.render(md.scene, cam);
+      this.pen = this.penFor(md) || this.pen;
+      this.placeLabels(md, at, scr, now);
+      this.placeHint(md, at, now, scr);
+    }
+    this.stats.frames++;
+    this.stats.ms = this.stats.ms * 0.9 + (performance.now() - t0) * 0.1;
+  }
+
+  /** A model's parts as they are now: flying in, moving as they do, pulled apart, lit up */
+  animate(md, now, dt) {
+    md.explode += (md.explodeTo - md.explode) * (1 - Math.exp(-dt / 200));
+    let flying = null;
+    for (const it of md.parts.values()) {
+      const u = (now - it.t0) / BUILD_MS;
+      if (u < 1) {
+        if (u >= 0) {
+          this.place(it, u);
+          flying = it;
+          if (!it.ticked) {
+            it.ticked = true;
+            this.sound?.land?.();
+          }
+        } else it.holder.scale.setScalar(0.0001);
+        continue;
+      }
+      if (!it.landed) {
+        it.landed = now;
+        this.place(it, 1);
+      }
+      const p = it.spec, h = it.holder;
+      h.position.copy(it.base.pos);
+      h.quaternion.copy(it.base.quat);
+      h.scale.copy(it.base.scale);
+      if (p.move && p.repeat?.step) {
+        // (a row of copies, each moving on its own: wheels each turning on their own axle, pistons pumping in turn)
+        const axis = { x: new T.Vector3(1, 0, 0), y: new T.Vector3(0, 1, 0), z: new T.Vector3(0, 0, 1) }[p.move.axis];
+        const local = axis.clone().applyQuaternion(it.base.quat.clone().invert()).normalize();
+        const n = h.children.length;
+        h.children.forEach((copy, i) => {
+          const phase = p.move.kind === "pump" ? (i * Math.PI * 2) / n : 0;
+          const mv = moveAt({ ...p.move, phase: p.move.phase + phase }, (now - it.landed) / 1000);
+          copy.quaternion.setFromAxisAngle(local, mv.angle);
+          copy.position.copy(it.step).multiplyScalar(i).addScaledVector(local, mv.offset);
+          copy.scale.setScalar(mv.scale);
+        });
+      } else if (p.move) {
+        const mv = moveAt(p.move, (now - it.landed) / 1000);
+        const axis = { x: new T.Vector3(1, 0, 0), y: new T.Vector3(0, 1, 0), z: new T.Vector3(0, 0, 1) }[p.move.axis];
+        if (p.move.kind === "orbit") {
+          const q = new T.Quaternion().setFromAxisAngle(axis, mv.angle);
+          h.position.applyQuaternion(q);
+          h.quaternion.premultiply(q);
+        } else if (mv.angle) h.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(axis, mv.angle));
+        if (mv.offset) h.position.addScaledVector(axis, mv.offset);
+        if (mv.scale !== 1) h.scale.multiplyScalar(mv.scale);
+      }
+      // pulled apart: along its own way out, or out from the middle
+      if (md.explode > 0.001 && (p.explode || !p.parent)) {
+        const v = p.explode ? new T.Vector3(...p.explode) : this.outward(md, it);
+        h.position.addScaledVector(v, md.explode);
+      }
+      // dots running along its flow
+      if (it.flow) {
+        const s = ((now - it.landed) / 1000) * p.flow.speed;
+        for (const d of it.flow.dots) {
+          const u2 = (d.k + s) % 1;
+          d.dot.position.copy(it.flow.curve.getPointAt(u2));
+          // (dots come in at one end and fade out at the other, unless it's a loop: a track, a belt, a circuit)
+          const fade = p.closed ? 1 : Math.min(1, u2 * 8, (1 - u2) * 8);
+          d.dot.scale.setScalar(0.4 + 0.6 * fade);
+        }
+      }
+    }
+    // the part being talked about lit up, and everything else ghostly, so it shows even when it's inside
+    const hl = md.hilite && now < md.hilite.until ? md.hilite.id : null;
+    const fk = 1 - Math.exp(-dt / 160);
+    for (const it of md.parts.values()) {
+      const on = it.spec.id === hl || (hl && this.inside(md, it, hl));
+      if (!it.meshes.length) continue;
+      const mat = it.meshes[0].material;
+      if (on) {
+        mat.emissive.setHex(HILITE);
+        mat.emissiveIntensity = 0.38 + 0.22 * Math.sin(now / 140);
+        it.lit = true;
+      } else if (it.lit) {
+        mat.emissive.set(it.spec.color);
+        mat.emissiveIntensity = mat.userData.glow;
+        it.lit = false;
+      }
+      if (!it.landed) continue;
+      const want = hl && !on ? GHOST.opacity : 1;
+      const was = it.fade ?? 1;
+      it.fade = Math.abs(want - was) < 0.002 ? want : was + (want - was) * fk;
+      if (it.fade === was && was === 1) continue;
+      const o = mat.userData.opacity * it.fade;
+      mat.opacity = o;
+      mat.transparent = o < 0.999;
+      mat.depthWrite = o > 0.6;
+      // (an x-ray: the fainter it is, the paler)
+      (mat.userData.color ||= mat.color.clone());
+      mat.color.copy(mat.userData.color).lerp(this.ghostTint ||= new T.Color(GHOST.tint), ((1 - it.fade) / (1 - GHOST.opacity)) * GHOST.mix);
+    }
+    if (this.inkMat) this.inkMat.uniforms.alpha.value = hl ? 0.35 : 1;
+    if (this.inkMat) this.inkMat.transparent = !!hl;
+    // (the part that's landing, for the buddy: placed once the camera has); built: onBuilt
+    md.flying = flying;
+    if (!flying && !md.done && (md.ended || md.mark.model3d?.ended) && md.parts.size) {
+      md.done = true;
+      md.builtAt = now;
+      this.onBuilt(md);
+    }
+  }
+
+  /** Where the buddy is while a model's being built: on the part that's landing, or waiting by the model's corner */
+  penFor(md) {
+    if (md.done || !md.parts.size || !md.at) return null;
+    const at = md.flying ? this.toScreen(md, this.partCenter(md.flying)) : [md.at.x1 - 8, md.at.y0 + 8];
+    return at.every(Number.isFinite) ? { at, waiting: true, mark: md.mark } : null;
+  }
+
+  /** Which way a part moves when the model's pulled apart, when it doesn't say: out from the middle */
+  outward(md, it) {
+    if (it.out) return it.out;
+    const h = it.holder;
+    const keep = [h.position.clone(), h.quaternion.clone(), h.scale.clone()];
+    h.position.copy(it.base.pos);
+    h.quaternion.copy(it.base.quat);
+    h.scale.copy(it.base.scale);
+    md.root.updateMatrixWorld(true);
+    const c = this.partCenter(it).sub(md.target?.center || new T.Vector3());
+    [h.position, h.quaternion, h.scale].forEach((v, i) => v.copy(keep[i]));
+    it.out = c.lengthSq() > 1e-4 ? c.multiplyScalar(0.55) : new T.Vector3();
+    return it.out;
+  }
+
+  /** Whether a part is inside (a child of) the part with id `id` */
+  inside(md, it, id) {
+    let p = it.spec.parent;
+    while (p) {
+      if (p === id) return true;
+      p = md.parts.get(p)?.spec.parent;
+    }
+    return false;
+  }
+
+  /** A point of the model (its frame) on the screen, px */
+  /** The model's outline on the screen as it is now (its parts as they've landed, moving, pulled apart): the box
+   *  round their corners, in px; null before any have landed */
+  outlineOf(md) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const it of md.parts.values()) {
+      if (!it.landed) continue;
+      for (const p of this.cornersOf(it)) {
+        const [x, y] = this.toScreen(md, p);
+        x0 = Math.min(x0, x), x1 = Math.max(x1, x), y0 = Math.min(y0, y), y1 = Math.max(y1, y);
+      }
+    }
+    if (!(x1 > x0)) return null;
+    // (no bigger than its square: the model's drawn only in there)
+    const at = md.at;
+    return { x0: Math.max(x0, at.x0), y0: Math.max(y0, at.y0), x1: Math.min(x1, at.x1), y1: Math.min(y1, at.y1) };
+  }
+
+  toScreen(md, v) {
+    const q = v.clone().project(md.camera);
+    const at = md.at;
+    return [at.x0 + ((q.x + 1) / 2) * at.S, at.y0 + ((1 - q.y) / 2) * at.S];
+  }
+
+  hideLabels(md) {
+    for (const l of md.labels) {
+      l.el.style.opacity = "0";
+      l.line.style.opacity = "0";
+      l.dot.style.opacity = "0";
+    }
+  }
+
+  /** The labels: each by its part's side of the model, stacked clear of each other, a line to its part; faded when
+   *  its part is behind something; lit when its part's talked about */
+  placeLabels(md, at, scr, now) {
+    const list = md.labels.filter((l) => l.it.landed && now - l.it.landed > 120);
+    for (const l of md.labels) if (!list.includes(l)) l.el.style.opacity = "0";
+    if (!list.length) return;
+    const items = list.map((l) => {
+      if (!l.w) {
+        l.w = l.el.offsetWidth || 90;
+        l.h = l.el.offsetHeight || 28;
+      }
+      const c = this.partCenter(l.it);
+      const [px, py] = this.toScreen(md, c);
+      l.px = px;
+      l.py = py;
+      l.world = c;
+      return { px, py, w: l.w, h: l.h };
+    });
+    const spots = layoutLabels(items, this.outlineOf(md) || at, scr);
+    const hl = md.hilite && now < md.hilite.until ? md.hilite.id : null;
+    list.forEach((l, i) => {
+      const s = spots[i];
+      if (!s) return;
+      // (behind something else: what the camera meets first on the way to it isn't it)
+      const hidden = this.occluded(md, l);
+      // (the one being talked about is always clear: the rest of the model's ghostly then)
+      const a = hidden && l.it.spec.id !== hl ? 0.45 : 1;
+      l.el.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px)`;
+      l.el.style.opacity = String(a);
+      l.el.classList.toggle("on", l.it.spec.id === hl);
+      l.line.setAttribute("x1", s.ax.toFixed(1));
+      l.line.setAttribute("y1", s.ay.toFixed(1));
+      l.line.setAttribute("x2", l.px.toFixed(1));
+      l.line.setAttribute("y2", l.py.toFixed(1));
+      l.line.style.opacity = String(a);
+      l.line.classList.toggle("behind", hidden);
+      l.dot.setAttribute("cx", l.px.toFixed(1));
+      l.dot.setAttribute("cy", l.py.toFixed(1));
+      l.dot.style.opacity = String(a);
+      l.at = s;
+    });
+  }
+
+  /** Whether a label's part is behind something else from where the camera is */
+  occluded(md, l) {
+    if (!l.world) return false;
+    const cam = md.camera;
+    const dir = l.world.clone().sub(cam.position);
+    const d = dir.length();
+    this.ray.set(cam.position, dir.normalize());
+    this.ray.far = d;
+    const hits = this.ray.intersectObject(md.root, true).filter((h) => !h.object.userData.skip && h.object.material?.opacity > 0.5);
+    if (!hits.length) return false;
+    const first = hits[0];
+    if (first.object.userData.part === l.it.spec.id) return false;
+    return d - first.distance > md.radius * 0.08;
+  }
+
+  /** The first time a model's built: how to play with it, under it, for a few seconds */
+  placeHint(md, at, now, scr = null) {
+    if (!md.done) return;
+    if (!md.hint && !this.hinted) {
+      this.hinted = true;
+      md.hint = document.createElement("div");
+      md.hint.className = "m3-hint";
+      md.hint.textContent = "drag to turn · tap a part · double-tap to open it up";
+      this.labels.appendChild(md.hint);
+      md.hintAt = now;
+    }
+    if (!md.hint) return;
+    const t = now - md.hintAt;
+    md.hint.style.opacity = t < 5200 ? "1" : "0";
+    // (under the model and its labels, kept on the screen; over them if there's no room under)
+    const w = (md.hintW ||= md.hint.offsetWidth || 300), h = (md.hintH ||= md.hint.offsetHeight || 30), W = this.canvas.clientWidth || 390;
+    const x = clamp(at.cx - w / 2, 8, Math.max(8, W - 8 - w));
+    let y0 = at.y0, y1 = at.y1;
+    for (const l of md.labels) if (l.at && l.el.style.opacity !== "0") (y0 = Math.min(y0, l.at.y)), (y1 = Math.max(y1, l.at.y + l.h));
+    const H = this.canvas.clientHeight || 844;
+    const y = scr && y1 + 6 + h > H - scr.bottom && y0 - 6 - h >= scr.top ? y0 - 6 - h : y1 + 6;
+    md.hint.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+  }
+
+  // ---------------------------------------------------------------- talking about it
+
+  /** What showme's said so far: the labelled part named last lights up (each as its name's said) */
+  say(text) {
+    for (const md of this.items.values()) {
+      if (!md.labels.length) continue;
+      const id = lastNamed(text, md.labels.map((l) => ({ id: l.it.spec.id, words: l.words })));
+      if (id && id !== md.saidId) {
+        md.saidId = id;
+        this.highlight(md, id);
+      }
+      if (!text) md.saidId = null;
+    }
+  }
+
+  highlight(md, id, ms = HILITE_MS) {
+    md.hilite = { id, until: performance.now() + ms };
+  }
+
+  /** A model's labelled parts, in order: [{n, text, id, about}] */
+  labelsOf(md) {
+    return md.labels.map((l) => ({ n: l.it.spec.label.n, text: l.it.spec.label.text, id: l.it.spec.id, about: l.it.spec.about || "" }));
+  }
+
+  // ---------------------------------------------------------------- touch
+
+  /** The model under a point on the screen (with a little margin), topmost first */
+  at(x, y) {
+    let best = null;
+    for (const md of this.items.values()) {
+      const a = md.at && this.screenOf(md) ? md.at : null;
+      if (!a || !md.ready || !md.parts.size) continue;
+      if (x >= a.x0 - 6 && x <= a.x1 + 6 && y >= a.y0 - 6 && y <= a.y1 + 6) best = md;
+      // (or one of its labels)
+      for (const l of md.labels) {
+        const s = l.at;
+        if (s && x >= s.x - 4 && x <= s.x + l.w + 4 && y >= s.y - 4 && y <= s.y + l.h + 4) return md;
+      }
+    }
+    return best;
+  }
+
+  down(e) {
+    if (e.target !== this.pad && e.target !== this.canvas) return;
+    const r = this.root.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const g = this.gesture;
+    if (g && g.pointers.size === 1 && !g.pointers.has(e.pointerId)) {
+      // a second finger: pinching
+      e.stopPropagation();
+      e.preventDefault();
+      g.pointers.set(e.pointerId, { x, y });
+      const [a, b] = [...g.pointers.values()];
+      g.dist0 = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      g.zoom0 = g.md.zoom;
+      g.moved = true;
+      return;
+    }
+    const md = this.at(x, y);
+    if (!md) return;
+    e.stopPropagation();
+    e.preventDefault();
+    // (what's under the finger as it touches: what they saw there; the model may have moved by the time they let go)
+    this.gesture = { md, pointers: new Map([[e.pointerId, { x, y }]]), x0: x, y0: y, t0: performance.now(), yaw0: md.yaw, pitch0: md.pitch, moved: false, pick: this.pick(md, x, y) };
+  }
+
+  move(e) {
+    const g = this.gesture;
+    if (!g || !g.pointers.has(e.pointerId)) return;
+    const r = this.root.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    g.pointers.set(e.pointerId, { x, y });
+    const md = g.md;
+    if (g.pointers.size >= 2) {
+      const [a, b] = [...g.pointers.values()];
+      md.zoom = clamp(g.zoom0 * (Math.hypot(a.x - b.x, a.y - b.y) / g.dist0), 0.5, 2.4);
+      md.touchedAt = performance.now();
+      return;
+    }
+    const dx = x - g.x0, dy = y - g.y0;
+    if (!g.moved && Math.hypot(dx, dy) > TAP.px) g.moved = true;
+    if (!g.moved) return;
+    md.yaw = g.yaw0 - dx * 0.5;
+    md.pitch = clamp(g.pitch0 + dy * 0.4, -60, 75);
+    md.touchedAt = performance.now();
+  }
+
+  up(e, cancelled = false) {
+    const g = this.gesture;
+    if (!g || !g.pointers.has(e.pointerId)) return;
+    g.pointers.delete(e.pointerId);
+    if (g.pointers.size) return;
+    this.gesture = null;
+    const now = performance.now();
+    if (cancelled || g.moved || now - g.t0 > TAP.ms) return;
+    const md = g.md;
+    // a double tap: pulled apart, or put back together
+    const last = this.lastTap;
+    if (last && last.md === md && now - last.at < TAP.doubleMs && Math.hypot(g.x0 - last.x, g.y0 - last.y) < 40) {
+      clearTimeout(last.timer);
+      this.lastTap = null;
+      md.explodeTo = md.explodeTo ? 0 : 1;
+      md.touchedAt = now;
+      this.sound?.whoosh?.(0, 380);
+      return;
+    }
+    const tap = { md, at: now, x: g.x0, y: g.y0, id: g.pick };
+    tap.timer = setTimeout(() => {
+      if (this.lastTap === tap) this.lastTap = null;
+      const id = tap.id;
+      if (id && md.parts.has(id) && this.items.has(md.mark)) {
+        this.highlight(md, id, 3200);
+        md.saidId = id;
+        this.onTapPart(md, md.parts.get(id).spec);
+      }
+    }, TAP.doubleMs);
+    this.lastTap = tap;
+  }
+
+  /** The part at a point on the screen: a label's, or the first thing the camera meets there */
+  pick(md, x, y) {
+    for (const l of md.labels) {
+      const s = l.at;
+      if (s && x >= s.x - 4 && x <= s.x + l.w + 4 && y >= s.y - 4 && y <= s.y + l.h + 4) return l.it.spec.id;
+    }
+    const at = md.at;
+    if (!at) return null;
+    const ndc = new T.Vector2(((x - at.x0) / at.S) * 2 - 1, 1 - ((y - at.y0) / at.S) * 2);
+    this.ray.far = Infinity;
+    this.ray.setFromCamera(ndc, md.camera);
+    const hits = this.ray.intersectObject(md.root, true).filter((h) => !h.object.userData.skip && h.object.userData.part && h.object.material?.opacity > 0.15);
+    // (a glass casing in front: what's behind it is what they meant)
+    const solid = hits.find((h) => h.object.material.opacity > 0.6) || hits[0];
+    if (!solid) return null;
+    // (the labelled part it belongs to, if it's inside one: the fan's blade → the fan)
+    let id = solid.object.userData.part;
+    let it = md.parts.get(id);
+    while (it && !it.spec.label && it.spec.parent) {
+      const up = md.parts.get(it.spec.parent);
+      if (!up) break;
+      if (up.spec.label) return up.spec.id;
+      it = up;
+    }
+    return id;
+  }
+
+  /** For a recorded clip: each model's labels as they're shown ([{text, num, x, y, w, h, alpha}]) */
+  clipLabels() {
+    const out = [];
+    for (const md of this.items.values()) {
+      for (const l of md.labels) {
+        if (!l.at || l.el.style.opacity === "0") continue;
+        out.push({ text: l.it.spec.label.text, num: l.it.spec.label.n, x: l.at.x, y: l.at.y, w: l.w, h: l.h, alpha: Number(l.el.style.opacity) || 1, line: [l.at.ax, l.at.ay, l.px, l.py] });
+      }
+    }
+    return out;
+  }
+}

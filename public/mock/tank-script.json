@@ -1,0 +1,25 @@
+{
+  "name": "3D tank demo",
+  "events": [
+    { "at": 400, "type": "user-text", "text": "How does a tank actually work?" },
+    { "at": 900, "type": "model-text", "text": "Here's one, with its engine bay see-through. Watch it come together." },
+    {
+      "at": 1000,
+      "type": "tool",
+      "name": "build_model",
+      "seenAgo": 500,
+      "args": { "step": 0, "subject": "a main battle tank, its engine bay see-through, tracks and turret moving", "focus": "how it drives on its tracks and how the turret and gun aim", "at": [470, 500] }
+    }
+  ],
+  "replies": {
+    "built": [
+      { "at": 300, "type": "model-text", "text": "The front is thick armour, sloped so shots glance off it." },
+      { "at": 2600, "type": "model-text", "text": "At the back, there's a huge engine, about fifteen hundred horsepower." },
+      { "at": 4900, "type": "model-text", "text": "That power turns the drive sprocket at the back." },
+      { "at": 7200, "type": "model-text", "text": "Its teeth haul the tracks round, laying them down in front." },
+      { "at": 9500, "type": "model-text", "text": "The road wheels roll along them, on springy steel bars." },
+      { "at": 11800, "type": "model-text", "text": "Up top, the turret can turn all the way round." },
+      { "at": 14100, "type": "model-text", "text": "So the main gun can aim anywhere, even on the move." }
+    ]
+  }
+}
