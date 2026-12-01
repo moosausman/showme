@@ -1,0 +1,69 @@
+{
+  "name": "3D model demo: an electric guitar (the real builder's model, its parts in wood, chrome and copper)",
+  "events": [
+    {
+      "at": 400,
+      "type": "user-text",
+      "text": "How does an electric guitar make its sound?"
+    },
+    {
+      "at": 900,
+      "type": "model-text",
+      "text": "Here's one. Watch it come together."
+    },
+    {
+      "at": 1000,
+      "type": "tool",
+      "name": "build_model",
+      "seenAgo": 500,
+      "args": {
+        "step": 0,
+        "subject": "an electric guitar",
+        "focus": "how the pickups turn the strings shaking into sound",
+        "at": [
+          470,
+          500
+        ]
+      }
+    }
+  ],
+  "replies": {
+    "built": [
+      {
+        "at": 300,
+        "type": "model-text",
+        "text": "Pluck a steel string and it shakes back and forth."
+      },
+      {
+        "at": 2600,
+        "type": "model-text",
+        "text": "Right under the strings sits a pickup."
+      },
+      {
+        "at": 4700,
+        "type": "model-text",
+        "text": "Its magnets make the strings above them magnetic too."
+      },
+      {
+        "at": 7000,
+        "type": "model-text",
+        "text": "So a shaking string makes a tiny current in the copper coil."
+      },
+      {
+        "at": 9600,
+        "type": "model-text",
+        "text": "The signal wire carries that current away."
+      },
+      {
+        "at": 11800,
+        "type": "model-text",
+        "text": "The controls set how loud and how bright it is."
+      },
+      {
+        "at": 14000,
+        "type": "model-text",
+        "text": "And out it goes through the output jack, to the amp."
+      }
+    ]
+  }
+}

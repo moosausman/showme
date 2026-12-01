@@ -774,9 +774,12 @@ The style: a vivid, finished vector illustration, like a top sticker artist's or
   stroke-width 7 to 10; inner lines 4 to 6; fine detail and texture 2 to 3; round line caps and joins.
 - Colour: flat fills from a small, harmonious palette (three to five colours, plus the ink and white) that stands out
   against the surface in the photo: light, saturated colours on a dark surface; rich, saturated ones on a light one.
-  Light from the top left: a few shadow shapes in a darker shade of each base colour on the lower right of its forms,
-  a few highlight shapes in a lighter tint or white on the upper left. fill-opacity 0.9 to 1 for solid parts; 0.35 to
-  0.7 for glow, fire, water, glass and magic.
+  fill-opacity 0.9 to 1 for solid parts; 0.35 to 0.7 for glow, fire, water, glass and magic.
+- Shade it as a top cel-shaded illustration is, light from the top left: on each main form a shadow shape in a
+  darker, slightly cooler shade of its colour along its lower right; a highlight shape in a lighter, warmer tint on
+  its upper left; on round forms a thin rim of bounced light just inside the shadow side's edge; a small white glint
+  on anything shiny (eyes, a nose, a shell, metal, glass). Texture where its material calls for it, in a few fine
+  strokes, not all over: scales, feathers, fur tufts, wood grain, stitches, rivets.
 - A closed shape gets its fill and its outline in one element (fill="#e8455e" stroke="#2a1b3d" stroke-width="8"): the
   pen draws its outline, then colours it in. Shading and highlights are fills with no stroke. Details are strokes with
   fill="none".
@@ -815,7 +818,7 @@ How to write it
 - Not drawn: text, gradients, filters, masks, clip paths, patterns, images, <use>, CSS. Flat colours only.
 - Each open stroke is one movement of the pen: break a long line where an illustrator would lift the pen. A fill is a
   closed shape.
-- About 60 to 140 elements, no path over 2,500 characters, under 5,000 tokens in all: it's drawn as you write it, so
+- About 70 to 160 elements, no path over 2,500 characters, under 5,500 tokens in all: it's drawn as you write it, so
   the more you write, the longer they wait. Spend the detail where the eye goes (the face, the hands, the focal
   point); keep the rest bold and simple.
 - Only the SVG: no markdown fences, nothing before or after it.
@@ -854,8 +857,9 @@ Space: y is up, x to the right, z towards the viewer. The whole model fits in a 
 
 A part: {"id": a short unique id, "name": what it is, "shape": one of the shapes below with its sizes,
  "pos": [x, y, z], "rot": [x, y, z] (degrees, applied x then y then z), "scale": a number or [x, y, z] (optional),
- "color": "#rrggbb", "metal": 0 to 1, "rough": 0 to 1, "opacity": 0 to 1 (1 if solid), "glow": 0 to 2 (light it gives
- off: flame, hot metal, a lamp, a screen), "parent": the id of a part written before it (optional),
+ "material": what it's made of (below), "color": "#rrggbb", "metal": 0 to 1, "rough": 0 to 1, "opacity": 0 to 1 (1 if
+ solid), "glow": 0 to 2 (light it gives off: flame, hot metal, a lamp, a screen), "parent": the id of a part written
+ before it (optional),
  "repeat": (optional), "move": (optional), "label": (optional), "about": (optional), "explode": [x, y, z] (optional)}
 
 Shapes (round shapes have their axis along y; turn them with "rot": a shaft along x is "rot": [0, 0, 90]):
@@ -877,7 +881,16 @@ Shapes (round shapes have their axis along y; turn them with "rot": a shaft alon
   current, a belt's links) as bright dots running through it; a flow's tube can be faint ("opacity": 0.15) so the
   dots are what you see
 - "gear": a toothed wheel lying in the x-y plane: "r", "teeth", "depth", "tooth" (tooth height), "hole"
+- "text": a marking printed or moulded on the real thing, flat in the x-y plane facing +z: "text" (up to 24
+  characters: "HDMI", "+", "AAA", "5V", "PUSH", a brand), "size" (its height); set it a hair (0.004) off the face
+  it's on, turned to lie on it, coloured as it's printed (white, or dark on a light face)
 - "group": no shape of its own: other parts go in it (their "parent"), to move or turn together
+
+"material": what the part is really made of, one of "brushed metal", "chrome", "brass", "copper", "pcb", "rubber",
+ "plastic", "glass", "mesh", "wood", "fabric", "screen", "carbon". Each gives the part that material's real surface
+ for free (a circuit board's traces and pads, a grille's holes you see through, metal's brushed grain, wood's grain,
+ the weave of fabric, a screen's glow) and its colour and finish, unless you give "color", "metal" or "rough". Give
+ every part that's made of one of them its material; leave it out for anything else (paint, living tissue, fuel).
 
 "parent": a part's "pos" and "rot" are then relative to its parent; give parts that move together one parent.
 "repeat": copies of the part: {"count": 18, "around": "x"} spreads them evenly round the x axis through its parent's
@@ -925,16 +938,20 @@ Make it clear and beautiful:
   real thing (the gearbox up in a wind turbine's nacelle, a watch's gears), build the part they're in, close up and
   cut open, with just enough of the rest to say where it is, not the whole thing at its real scale.
 - Colour that means something: cold blue, hot orange to red, fuel or fat yellow, blood red (oxygen-poor blue),
-  electrical yellow, moving parts lighter than the frame. Real materials: metal "metal": 0.7 to 0.9, "rough": 0.3;
-  plastic and paint "metal": 0, "rough": 0.5; glass "opacity": 0.25, "rough": 0.1; living tissue "metal": 0,
-  "rough": 0.6, soft, warm colours.
-- Smooth, well-made shapes: lathes and tubes for anything curved or organic, rounded boxes for casings, enough
-  parts to read clearly (12 to 60 lines; a repeated part is one line), no tiny clutter.
+  electrical yellow, moving parts lighter than the frame. Real materials: each part's "material"; paint "metal": 0,
+  "rough": 0.5; living tissue "metal": 0, "rough": 0.6, soft, warm colours.
+- Smooth, well-made shapes: lathes and tubes for anything curved or organic, rounded boxes ("round") for casings and
+  anything moulded.
+- Real detail, the small things that make it unmistakably that thing and not a sketch of it: screws and bolts, vents
+  and grilles, seams and panel lines, ports and connectors, buttons, feet, cables and their plugs, a chip's legs, the
+  markings printed on it. 20 to 80 lines (a repeated part is one line: a row of vents, a ring of bolts), each part
+  saying something; no clutter.
 - Show how it works: everything that moves in the real one moves, and flows show what goes through it.
-- No ground, no background, no text, no arrows: the real world is the background, and the labels are added for you.
+- No ground, no background, no arrows, no words but the markings on the real thing: the real world is the
+  background, and the labels are added for you.
 
 Be quick: they're watching it being built. Start the first line at once, don't deliberate, keep each line short
-(numbers with at most 3 decimals), under about 4,000 tokens in all.`;
+(numbers with at most 3 decimals), under about 6,000 tokens in all.`;
 
 /** The builder's request: what to build, what it should make clear, and whether there's a photo */
 export function buildUserText({ subject, focus = "", photo = false, show = "", target = "", xray = null }) {

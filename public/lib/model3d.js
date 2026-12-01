@@ -3,8 +3,9 @@
 // on its own (test/unit/model3d.test.js) and run the same way on the server and the phone.
 //
 // A model is a first object {"model": its name, "view": {"yaw", "pitch"}}, then one object per part:
-//   {"id", "name", "shape": box | sphere | cylinder | cone | torus | capsule | lathe | extrude | tube | gear | group,
-//    its sizes (below), "pos": [x, y, z], "rot": [x, y, z] (degrees), "scale", "color", "metal", "rough", "opacity",
+//   {"id", "name", "shape": box | sphere | cylinder | cone | torus | capsule | lathe | extrude | tube | gear | text | group,
+//    its sizes (below), "pos": [x, y, z], "rot": [x, y, z] (degrees), "scale", "material" (one of MATERIALS, its look
+//    and surface: a colour and finish of its own, which "color", "metal" and "rough" override), "color", "metal", "rough", "opacity",
 //    "glow", "parent": an earlier part's id, "repeat": {"count", "around": "x" | "y" | "z"} or {"count", "step": [x, y, z]},
 //    "move": {"kind": spin | sway | pump | pulse | beat | orbit, "axis", "speed", "amount"}, "label", "about", "explode"}
 // in model units: y up, x right, z towards the viewer, the whole thing about 2 across round the origin. Read from a
@@ -12,7 +13,9 @@
 // anything that isn't a part (prose, code fences) is skipped.
 import { parseColor } from "./svgart.js";
 
-export const SHAPES = ["box", "sphere", "cylinder", "cone", "torus", "capsule", "lathe", "extrude", "tube", "gear", "group"];
+export const SHAPES = ["box", "sphere", "cylinder", "cone", "torus", "capsule", "lathe", "extrude", "tube", "gear", "text", "group"];
+// (what a part can be made of: each gets its look and its surface for free, from one word)
+export const MATERIALS = ["brushed metal", "chrome", "brass", "copper", "pcb", "rubber", "plastic", "glass", "mesh", "wood", "fabric", "screen", "carbon"];
 export const MOVES = ["spin", "sway", "pump", "pulse", "beat", "orbit", "insert", "press", "turn"];
 // (the moves that show someone how to do something, over and over: a plug or a card going in, a button pressed, a
 // knob or a key turned; see moveAt)
@@ -20,6 +23,12 @@ export const DEMO_MOVES = ["insert", "press", "turn"];
 export const PART_LIMITS = { parts: 120, points: 64, outline: 128, holes: 8, repeat: 48, labels: 8, chars: 400000 };
 // (the colours a part gets when it says none: muted, so the labelled colour-coding stands out)
 const PALETTE = ["#9aa3b5", "#c9ccd6", "#7d8799", "#b5a28a", "#8fa7b8", "#a9b59a"];
+
+const MATERIAL_WORDS = [[/alumin|steel|metal|iron|tin|silver/, "brushed metal"], [/chrom|mirror|polish/, "chrome"], [/brass|gold/, "brass"], [/copper|bronze/, "copper"], [/circuit|board|pcb/, "pcb"], [/rubber|silicone|tyre|tire/, "rubber"], [/glass|clear|acrylic/, "glass"], [/mesh|grille|grill|vent|perforat/, "mesh"], [/wood|oak|timber/, "wood"], [/fabric|cloth|cotton|felt/, "fabric"], [/screen|display|lcd|oled/, "screen"], [/carbon/, "carbon"], [/plastic|abs|nylon/, "plastic"]];
+// (how a material's finished, metalness and roughness, when the part doesn't say)
+const MATERIAL_FINISH = { "brushed metal": [0.85, 0.32], chrome: [1, 0.06], brass: [0.9, 0.28], copper: [0.9, 0.3], pcb: [0.15, 0.55], rubber: [0, 0.94], plastic: [0, 0.42], glass: [0, 0.05], mesh: [0.6, 0.4], wood: [0, 0.68], fabric: [0, 0.96], screen: [0.1, 0.18], carbon: [0.35, 0.35] };
+// (the colour a material has when the part says none)
+const MATERIAL_COLORS = { "brushed metal": "#b8bec7", chrome: "#d9dde3", brass: "#c9a24a", copper: "#c4743f", pcb: "#1f7a3e", rubber: "#2b2b2e", plastic: "#cfd3d9", glass: "#cfe6f2", mesh: "#9aa1aa", wood: "#a8743f", fabric: "#5d6470", screen: "#101826", carbon: "#454a53" };
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 const num = (v, d, lo, hi) => {
@@ -121,6 +130,14 @@ export function cleanPart(o, seen = new Set(), state = { labels: 0 }, limits = P
       }
       break;
     }
+    case "text": {
+      // (a printed marking: "HDMI", "+", "AAA", "12", lying in the x-y plane, facing +z)
+      const text = str(o.text, 24);
+      if (!text) return null;
+      p.text = text;
+      p.size = size(o.size ?? o.h, 0.06);
+      break;
+    }
     case "gear":
       p.r = size(o.r ?? o.radius, 0.2);
       p.teeth = Math.round(num(o.teeth, 16, 4, 64));
@@ -136,10 +153,16 @@ export function cleanPart(o, seen = new Set(), state = { labels: 0 }, limits = P
   const s = o.scale;
   p.scale = typeof s === "number" && Number.isFinite(s) ? [s, s, s].map((x) => r3(clamp(x, 0.01, 20))) : vec3(s, [1, 1, 1], 0.01, 20).map(r3);
   const c = parseColor(o.color);
-  p.color = typeof c === "string" && /^#[0-9a-f]{6}$/.test(c) ? c : PALETTE[seen.size % PALETTE.length];
-  p.metal = r3(num(o.metal ?? o.metalness, 0.1, 0, 1));
-  p.rough = r3(num(o.rough ?? o.roughness, 0.55, 0.02, 1));
-  p.opacity = r3(num(o.opacity, 1, 0.05, 1));
+  const own = typeof c === "string" && /^#[0-9a-f]{6}$/.test(c);
+  // (what it's made of: one of the materials, by its word, roughly: "aluminium" is brushed metal, "circuit board" a pcb)
+  const mat = String(o.material || "").toLowerCase();
+  const material = MATERIALS.find((m) => mat === m) || MATERIAL_WORDS.find(([re]) => re.test(mat))?.[1] || "";
+  if (material) p.material = material;
+  p.color = own ? c : MATERIAL_COLORS[material] || PALETTE[seen.size % PALETTE.length];
+  const [metal, rough] = MATERIAL_FINISH[material] || [0.1, 0.55];
+  p.metal = r3(num(o.metal ?? o.metalness, metal, 0, 1));
+  p.rough = r3(num(o.rough ?? o.roughness, rough, 0.02, 1));
+  p.opacity = r3(num(o.opacity, material === "glass" ? 0.25 : 1, 0.05, 1));
   p.glow = r3(num(o.glow, 0, 0, 2));
   const parent = str(o.parent, 40).toLowerCase().replace(/[^a-z0-9_-]+/g, "_");
   p.parent = parent && seen.has(parent) ? parent : null;

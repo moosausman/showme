@@ -140,7 +140,12 @@ export class Models3D {
     md.scene?.traverse((o) => {
       if (o.geometry && !o.userData.sharedGeometry) o.geometry.dispose();
       const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
-      for (const m of mats) if (!m.userData?.shared) m.dispose();
+      for (const m of mats) {
+        if (m.userData?.shared) continue;
+        // (its own copies of a surface; the surfaces themselves are kept for the next model)
+        for (const k of ["map", "bumpMap", "alphaMap", "emissiveMap", "roughnessMap"]) if (m[k] && !m[k].userData?.shared) m[k].dispose();
+        m.dispose();
+      }
     });
     if (!this.items.size && this.renderer) {
       this.renderer.setScissorTest(false);
@@ -274,6 +279,10 @@ export class Models3D {
       }
       case "gear":
         return this.gearGeometry(p);
+      case "text": {
+        const { aspect } = this.textTexture(p.text);
+        return new T.PlaneGeometry(p.size * aspect, p.size);
+      }
       default:
         return null;
     }
@@ -443,7 +452,14 @@ export class Models3D {
   }
 
   /** The part's material: real-ish (metal, roughness, see-through, glowing), lit by the room */
-  material(p) {
+  material(p, geo = null) {
+    if (p.shape === "text") {
+      // (a printed marking: its letters, lit as the surface they're on is)
+      // (drawn just in front of the face it's printed on, so the two don't flicker)
+      const m = new T.MeshStandardMaterial({ color: new T.Color(p.color), map: this.textTexture(p.text).texture, transparent: true, alphaTest: 0.05, roughness: 0.6, metalness: 0, side: T.DoubleSide, emissive: new T.Color(p.color), emissiveIntensity: p.glow, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+      Object.assign(m.userData, { opacity: p.opacity, glow: p.glow, color: m.color.clone(), emissive: m.emissive.clone(), blend: true, alphaTest: 0.05 });
+      return m;
+    }
     const glass = p.opacity < 0.999;
     const m = new T.MeshStandardMaterial({
       color: new T.Color(p.color),
@@ -458,10 +474,230 @@ export class Models3D {
       emissiveIntensity: p.glow,
       envMapIntensity: 1,
     });
-    m.userData.opacity = p.opacity;
-    m.userData.glow = p.glow;
-    m.userData.color = m.color.clone();
+    if (p.material) this.surface(m, p, geo);
+    Object.assign(m.userData, { opacity: m.opacity, glow: m.emissiveIntensity, color: m.color.clone(), emissive: m.emissive.clone(), alphaTest: m.alphaTest });
     return m;
+  }
+
+  /** A part's material, by its word: its finish, and its surface painted on (a circuit board's traces and pads, a
+   *  grille's holes, brushed metal's grain, wood's grain, a screen's glow), as many times over as its size wants */
+  surface(m, p, geo) {
+    const size = geo?.boundingBox ? geo.boundingBox.getSize(new T.Vector3()) : new T.Vector3(0.3, 0.3, 0.3);
+    const span = Math.max(size.x, size.y, size.z, 0.05);
+    const tile = (tex, unit) => {
+      const t = tex.clone();
+      t.wrapS = t.wrapT = T.RepeatWrapping;
+      const k = Math.max(1, Math.min(14, Math.round(span / unit)));
+      t.repeat.set(k, k);
+      t.needsUpdate = true;
+      return t;
+    };
+    switch (p.material) {
+      case "brushed metal":
+      case "brass":
+      case "copper":
+        // (its grain in its colour and in its shine: streaks catch the light)
+        m.map = tile(this.texture("brushed"), 0.35);
+        m.roughnessMap = m.map;
+        break;
+      case "pcb":
+        m.map = tile(this.texture("pcb"), 0.8);
+        break;
+      case "rubber":
+      case "plastic":
+        m.bumpMap = tile(this.texture("grain"), 0.25);
+        m.bumpScale = p.material === "rubber" ? 0.6 : 0.15;
+        break;
+      case "glass":
+        m.envMapIntensity = 1.6;
+        break;
+      case "mesh":
+        // (holes cut right through: the parts behind a grille show)
+        m.alphaMap = tile(this.texture("mesh"), 0.5);
+        m.alphaTest = 0.5 * Math.min(1, m.opacity);
+        m.side = T.DoubleSide;
+        break;
+      case "wood":
+        m.map = tile(this.texture("wood"), 0.6);
+        break;
+      case "fabric":
+        m.map = tile(this.texture("fabric"), 0.12);
+        break;
+      case "screen":
+        m.emissiveMap = this.texture("screen");
+        m.emissive = new T.Color(0x9fd6ff);
+        m.emissiveIntensity = Math.max(0.85, p.glow);
+        break;
+      case "carbon":
+        // (the weave, in its colour and its shine)
+        m.map = tile(this.texture("carbon"), 0.3);
+        m.roughnessMap = m.map;
+        break;
+    }
+  }
+
+  /** A material's surface, painted once on a little canvas (light where it's raised or bright, as the part's colour
+   *  multiplies it): its grain, its traces, its holes */
+  texture(kind) {
+    this.textures ||= {};
+    if (this.textures[kind]) return this.textures[kind];
+    const n = 256, c = document.createElement("canvas");
+    c.width = c.height = n;
+    const g = c.getContext("2d");
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const fill = (style) => {
+      g.fillStyle = style;
+      g.fillRect(0, 0, n, n);
+    };
+    if (kind === "brushed") {
+      fill("#ececec");
+      for (let i = 0; i < 900; i++) {
+        const y = rnd() * n, l = 20 + rnd() * 120, x = rnd() * n, v = 200 + rnd() * 55;
+        g.strokeStyle = `rgba(${v},${v},${v},0.55)`;
+        g.lineWidth = 0.6 + rnd();
+        g.beginPath();
+        g.moveTo(x, y);
+        g.lineTo(x + l, y + (rnd() - 0.5));
+        g.stroke();
+      }
+    } else if (kind === "pcb") {
+      // (a board: buses of parallel tracks bending at 45 degrees, vias, solder pads in pairs, a little silkscreen)
+      fill("#c4d0c4");
+      g.lineCap = g.lineJoin = "round";
+      for (let b = 0; b < 9; b++) {
+        const lanes = 2 + Math.floor(rnd() * 4), gap = 7;
+        let x = rnd() * n, y = rnd() * n, dir = Math.floor(rnd() * 4) * 90;
+        const path = [[x, y]];
+        for (let k = 0; k < 3; k++) {
+          const d = 30 + rnd() * 70, a = (dir * Math.PI) / 180;
+          x += Math.cos(a) * d;
+          y += Math.sin(a) * d;
+          path.push([x, y]);
+          dir += rnd() < 0.5 ? 45 : -45;
+        }
+        g.strokeStyle = "#eef6ec";
+        g.lineWidth = 2.6;
+        for (let l = 0; l < lanes; l++) {
+          g.beginPath();
+          path.forEach(([px, py], i) => (i ? g.lineTo : g.moveTo).call(g, px + l * gap * 0.7, py + l * gap * 0.7));
+          g.stroke();
+          const [ex, ey] = path[path.length - 1];
+          g.fillStyle = "#fff6cc";
+          g.beginPath();
+          g.arc(ex + l * gap * 0.7, ey + l * gap * 0.7, 3.4, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+      // (vias: a ring with a hole)
+      for (let i = 0; i < 40; i++) {
+        const x = rnd() * n, y = rnd() * n;
+        g.fillStyle = "#fff6cc";
+        g.beginPath();
+        g.arc(x, y, 3, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = "#6f7a6f";
+        g.beginPath();
+        g.arc(x, y, 1.3, 0, Math.PI * 2);
+        g.fill();
+      }
+      // (pads in pairs, where the little parts sit, with their outline printed round them)
+      for (let i = 0; i < 16; i++) {
+        const x = rnd() * (n - 24), y = rnd() * (n - 12), v = rnd() < 0.5;
+        g.fillStyle = "#fff3c0";
+        if (v) {
+          g.fillRect(x, y, 6, 5);
+          g.fillRect(x, y + 10, 6, 5);
+        } else {
+          g.fillRect(x, y, 5, 6);
+          g.fillRect(x + 10, y, 5, 6);
+        }
+        g.strokeStyle = "rgba(255,255,255,0.8)";
+        g.lineWidth = 1;
+        g.strokeRect(x - 3, y - 3, v ? 12 : 21, v ? 21 : 12);
+      }
+    } else if (kind === "grain") {
+      const img = g.createImageData(n, n);
+      for (let i = 0; i < img.data.length; i += 4) {
+        const v = 110 + rnd() * 120;
+        img.data.set([v, v, v, 255], i);
+      }
+      g.putImageData(img, 0, 0);
+    } else if (kind === "mesh") {
+      fill("#ffffff");
+      g.fillStyle = "#000000";
+      const step = 32;
+      for (let y = 0; y < n; y += step) for (let x = (y / step) % 2 ? step / 2 : 0; x < n + step; x += step) {
+        g.beginPath();
+        g.arc(x, y + step / 2, step * 0.36, 0, Math.PI * 2);
+        g.fill();
+      }
+    } else if (kind === "wood") {
+      fill("#e6d2b5");
+      for (let i = 0; i < 46; i++) {
+        const y0 = (i / 46) * n, a = 3 + rnd() * 6, f = 0.02 + rnd() * 0.03;
+        g.strokeStyle = `rgba(110, 70, 35, ${0.18 + rnd() * 0.3})`;
+        g.lineWidth = 0.8 + rnd() * 2;
+        g.beginPath();
+        for (let x = 0; x <= n; x += 4) g.lineTo(x, y0 + a * Math.sin(x * f + i));
+        g.stroke();
+      }
+    } else if (kind === "fabric") {
+      fill("#e2e2e2");
+      for (let i = 0; i < n; i += 4) {
+        g.fillStyle = i % 8 ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.18)";
+        g.fillRect(i, 0, 2, n);
+        g.fillStyle = i % 8 ? "rgba(0,0,0,0.12)" : "rgba(255,255,255,0.3)";
+        g.fillRect(0, i, n, 2);
+      }
+    } else if (kind === "carbon") {
+      const s = 16;
+      for (let y = 0; y < n; y += s) for (let x = 0; x < n; x += s) {
+        const gr = g.createLinearGradient(x, y, x + s, y + s);
+        const on = ((x + y) / s) % 2;
+        gr.addColorStop(0, on ? "#ffffff" : "#8a8a8a");
+        gr.addColorStop(1, on ? "#8a8a8a" : "#ffffff");
+        g.fillStyle = gr;
+        g.fillRect(x, y, s, s);
+      }
+    } else if (kind === "screen") {
+      const gr = g.createLinearGradient(0, 0, n, n);
+      gr.addColorStop(0, "#1b3a6b");
+      gr.addColorStop(1, "#08111f");
+      g.fillStyle = gr;
+      g.fillRect(0, 0, n, n);
+      g.fillStyle = "rgba(160, 210, 255, 0.55)";
+      for (let i = 0; i < 6; i++) g.fillRect(28, 40 + i * 30, 60 + rnd() * 140, 9);
+      g.fillStyle = "rgba(255, 180, 90, 0.7)";
+      g.fillRect(28, 222, 80, 12);
+    }
+    const t = new T.CanvasTexture(c);
+    if (kind !== "grain" && kind !== "mesh") t.colorSpace = T.SRGBColorSpace;
+    t.userData.shared = true;
+    return (this.textures[kind] = t);
+  }
+
+  /** A printed marking's letters, white on nothing (its material's colour colours them): the texture and how wide it is
+   *  for its height */
+  textTexture(text) {
+    this.texts ||= new Map();
+    if (this.texts.has(text)) return this.texts.get(text);
+    const c = document.createElement("canvas"), g = c.getContext("2d"), h = 96;
+    g.font = `700 ${h * 0.78}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+    const w = Math.max(h * 0.6, Math.ceil(g.measureText(text).width + h * 0.24));
+    c.width = w;
+    c.height = h;
+    g.font = `700 ${h * 0.78}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+    g.fillStyle = "#ffffff";
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillText(text, w / 2, h * 0.54);
+    const texture = new T.CanvasTexture(c);
+    texture.colorSpace = T.SRGBColorSpace;
+    texture.userData.shared = true;
+    const out = { texture, aspect: w / h };
+    this.texts.set(text, out);
+    return out;
   }
 
   /** The ink round a solid part: its back faces pushed out a pixel or two along their normals, drawn dark */
@@ -495,14 +731,14 @@ export class Models3D {
     holder.name = p.id;
     holder.userData.part = p.id;
     const phiStart = this.cutFacing(md, p);
-    const geo = this.geometry(p, { phiStart });
+    const geo = md.xray && p.shape === "text" ? null : this.geometry(p, { phiStart });
     const meshes = [];
     // (a row's step is in the same frame as the part's place: undo the part's own turn and size to line copies up in it)
     const turn = new T.Quaternion().setFromEuler(new T.Euler(rad(p.rot[0]), rad(p.rot[1]), rad(p.rot[2]), "XYZ"));
     const step = p.repeat?.step ? new T.Vector3(...p.repeat.step).applyQuaternion(turn.clone().invert()).divide(new T.Vector3(...p.scale)) : null;
     if (geo) {
       geo.computeBoundingBox();
-      const mat = md.xray ? this.xrayMaterial(p) : this.material(p);
+      const mat = md.xray ? this.xrayMaterial(p) : this.material(p, geo);
       const copies = p.repeat?.count || 1;
       for (let i = 0; i < copies; i++) {
         const mesh = new T.Mesh(geo, mat);
@@ -538,7 +774,7 @@ export class Models3D {
           }
         }
         // (the ink round it, if it's solid enough to have an edge)
-        if (p.opacity >= 0.6 && p.shape !== "tube" && !md.xray) {
+        if (p.opacity >= 0.6 && p.shape !== "tube" && p.shape !== "text" && p.material !== "mesh" && !md.xray) {
           const ink = new T.Mesh(geo, this.outlineMaterial());
           ink.userData.sharedGeometry = true;
           ink.userData.skip = true;
@@ -627,8 +863,9 @@ export class Models3D {
         mat.uniforms.opacity.value = mat.userData.opacity * a;
         continue;
       }
-      mat.transparent = a < 1 || mat.userData.opacity < 0.999;
+      mat.transparent = !!mat.userData.blend || a < 1 || mat.userData.opacity < 0.999;
       mat.opacity = mat.userData.opacity * a;
+      if (mat.userData.alphaTest) mat.alphaTest = mat.userData.alphaTest * Math.max(a, 0.02);
       if (mat.userData.color) mat.color.set(PAPER).lerp(mat.userData.color, wash * wash * (3 - 2 * wash));
     }
   }
@@ -996,7 +1233,7 @@ export class Models3D {
         mat.emissiveIntensity = 0.22 + 0.3 * (0.5 + 0.5 * Math.sin(now / 230));
         it.lit = true;
       } else if (it.lit) {
-        mat.emissive.set(it.spec.color);
+        mat.emissive.copy(mat.userData.emissive || new T.Color(it.spec.color));
         mat.emissiveIntensity = mat.userData.glow;
         it.lit = false;
       }
@@ -1009,7 +1246,9 @@ export class Models3D {
       for (const m of mats) {
         const o = m.userData.opacity * it.fade;
         m.opacity = o;
-        m.transparent = o < 0.999;
+        m.transparent = !!m.userData.blend || o < 0.999;
+        // (a grille's holes and a marking's letters cut by their alpha: the cut fades with them, or they'd vanish)
+        if (m.userData.alphaTest) m.alphaTest = m.userData.alphaTest * Math.max(it.fade, 0.02);
         m.depthWrite = o > 0.6;
         // (an x-ray: the fainter it is, the paler)
         (m.userData.color ||= m.color.clone());
@@ -1152,8 +1391,16 @@ export class Models3D {
       l.dot.setAttribute("cx", l.px.toFixed(1));
       l.dot.setAttribute("cy", l.py.toFixed(1));
       l.dot.style.opacity = String(a);
+      // (and where it was the frame before: a tap's aimed at what was on the screen as the finger went down, and a
+      // slow frame can move the label on before the tap's seen)
+      l.was = l.at || s;
       l.at = s;
     });
+  }
+
+  /** Whether a point's on a label, where it is or where it was shown a frame ago */
+  onLabel(l, x, y) {
+    return [l.at, l.was].some((s) => s && x >= s.x - 4 && x <= s.x + l.w + 4 && y >= s.y - 4 && y <= s.y + l.h + 4);
   }
 
   /** Whether a label's part is behind something else from where the camera is */
@@ -1232,10 +1479,7 @@ export class Models3D {
       if (!a || !md.ready || !md.parts.size) continue;
       if (x >= a.x0 - 6 && x <= a.x1 + 6 && y >= a.y0 - 6 && y <= a.y1 + 6) best = md;
       // (or one of its labels)
-      for (const l of md.labels) {
-        const s = l.at;
-        if (s && x >= s.x - 4 && x <= s.x + l.w + 4 && y >= s.y - 4 && y <= s.y + l.h + 4) return md;
-      }
+      for (const l of md.labels) if (this.onLabel(l, x, y)) return md;
     }
     return best;
   }
@@ -1260,8 +1504,9 @@ export class Models3D {
     if (!md) return;
     e.stopPropagation();
     e.preventDefault();
-    // (what's under the finger as it touches: what they saw there; the model may have moved by the time they let go)
-    this.gesture = { md, pointers: new Map([[e.pointerId, { x, y }]]), x0: x, y0: y, t0: performance.now(), yaw0: md.yaw, pitch0: md.pitch, moved: false, pick: this.pick(md, x, y) };
+    // (what's under the finger as it touches: what they saw there; the model may have moved by the time they let go.
+    // Timed by when the finger touched, not when the page got to it: a slow frame doesn't make a tap a long press)
+    this.gesture = { md, pointers: new Map([[e.pointerId, { x, y }]]), x0: x, y0: y, t0: e.timeStamp || performance.now(), yaw0: md.yaw, pitch0: md.pitch, moved: false, pick: this.pick(md, x, y) };
   }
 
   move(e) {
@@ -1296,7 +1541,7 @@ export class Models3D {
     if (g.pointers.size) return;
     this.gesture = null;
     const now = performance.now();
-    if (cancelled || g.moved || now - g.t0 > TAP.ms) return;
+    if (cancelled || g.moved || (e.timeStamp || now) - g.t0 > TAP.ms) return;
     const md = g.md;
     // a double tap: pulled apart, or put back together
     const last = this.lastTap;
@@ -1324,10 +1569,12 @@ export class Models3D {
 
   /** The part at a point on the screen: a label's, or the first thing the camera meets there */
   pick(md, x, y) {
+    // (a label where it is now first, then where it was a frame ago)
     for (const l of md.labels) {
       const s = l.at;
       if (s && x >= s.x - 4 && x <= s.x + l.w + 4 && y >= s.y - 4 && y <= s.y + l.h + 4) return l.it.spec.id;
     }
+    for (const l of md.labels) if (this.onLabel(l, x, y)) return l.it.spec.id;
     const at = md.at;
     if (!at) return null;
     const ndc = new T.Vector2(((x - at.x0) / at.S) * 2 - 1, 1 - ((y - at.y0) / at.S) * 2);

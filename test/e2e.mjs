@@ -2096,6 +2096,12 @@ await test("3D models: 'how does a jet engine work?' builds one in the scene par
   });
   await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 15000 });
   await page.waitForTimeout(300);
+  // made of real stuff: its brushed metal has its grain (in its colour and its shine), and a flame has none
+  const stuff = await page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0], mat = (id) => md.parts.get(id)?.meshes[0]?.material;
+    return { nacelle: !!mat("nacelle")?.map, shine: !!mat("nacelle")?.roughnessMap, spinner: mat("spinner")?.metalness, flame: !!mat("flame")?.map };
+  });
+  check(stuff.nacelle && stuff.shine && stuff.spinner >= 0.85 && !stuff.flame, `its parts aren't made of what they say: ${JSON.stringify(stuff)}`);
   const look = () => page.evaluate(() => {
     const md = [...window.__showme.models.items.values()][0];
     // (it's really drawn in its square: some of the canvas there isn't see-through)
@@ -2161,7 +2167,8 @@ await test("3D models: 'how does a jet engine work?' builds one in the scene par
     await page.mouse.click(fan[0], fan[1]);
     if (await page.waitForFunction(() => window.__showme.S.partTaps >= 1, null, { timeout: 1500 }).then(() => true, () => false)) break;
   }
-  await page.waitForFunction(() => window.__showme.S.partTaps >= 1, null, { timeout: 500 });
+  // (polled each frame: with software rendering a frame can take longer than half a second)
+  await page.waitForFunction(() => window.__showme.S.partTaps >= 1, null, { timeout: 3000 });
   const tapped = await page.evaluate(() => {
     const md = [...window.__showme.models.items.values()][0];
     const p = md.parts.get(window.__showme.S.partTap.id).spec;
@@ -2169,9 +2176,10 @@ await test("3D models: 'how does a jet engine work?' builds one in the scene par
   });
   console.log(`     tapped: ${tapped.id}; said "${tapped.cap.slice(0, 50)}…"`);
   check(tapped.cap.startsWith(tapped.said.slice(0, 40)) && tapped.lit === tapped.id, `a tapped part didn't say what it does: ${JSON.stringify(tapped)}`);
-  // a double tap: pulled apart, to see inside
+  // a double tap: pulled apart, to see inside (where the model is now: it's moved with the panning video since)
   await page.waitForTimeout(400);
-  await page.mouse.dblclick(m0.at.cx, m0.at.cy);
+  const mNow = await model();
+  await page.mouse.dblclick(mNow.at.cx, mNow.at.cy);
   await page.waitForFunction(() => [...window.__showme.models.items.values()][0].explode > 0.8, null, { timeout: 3000 });
   await shot(page, "model3d-3-apart");
   // the eraser clears it, labels and all
@@ -2335,6 +2343,12 @@ await test("3D models guide: a step got wrong twice is shown on a model of the t
     return { show: md.how, target: md.targetId, glow: target?.meshes[0].material.emissive.getHexString(), plug: plug && plug.holder.position.toArray().concat(plug.holder.scale.x), lead: M.lead && { at: M.lead.target, d: at ? Math.hypot(M.lead.target[0] - at[0], M.lead.target[1] - at[1]) : 99 } };
   });
   const a = await look();
+  // (the port's printed marking beside it: its letters on a see-through plane)
+  const mark = await page.evaluate(() => {
+    const it = [...window.__showme.models.items.values()][0].parts.get("hdmi_mark"), m = it?.meshes[0]?.material;
+    return m ? { letters: !!m.map, blend: !!m.userData.blend, w: +it.meshes[0].geometry.parameters.width.toFixed(3) } : null;
+  });
+  check(mark?.letters && mark.blend && mark.w > 0.04, `the HDMI marking isn't drawn: ${JSON.stringify(mark)}`);
   // (the plug over a whole go: coming in, in its place, and going to come again)
   const plugs = new Set([a.plug?.join()]);
   for (let k = 0; k < 9; k++) {

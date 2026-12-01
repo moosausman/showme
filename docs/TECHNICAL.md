@@ -456,12 +456,15 @@ draw:
    it draws), in fast mode where the account has it (about 2.5 times the tokens a second; turned down, it draws at
    the usual speed), with the server-side refusal fallback. Its prompt (`ART_SYSTEM` in
    [`src/prompts.js`](../src/prompts.js)) asks for a finished vector illustration: flowing Bézier contours in a dark
-   ink with weights for contours, inner lines and detail; flat fills from a small palette with shadow and highlight
-   shapes (light from the top left); closed shapes filled and outlined in one element; composed so every part reads
+   ink with weights for contours, inner lines and detail; flat fills from a small palette, cel-shaded with the light
+   from the top left (on each form a shadow shape in a darker, cooler shade along its lower right and a highlight in a
+   lighter, warmer tint on its upper left, a rim of bounced light inside a round form's shadow side, a white glint on
+   anything shiny, and texture in a few fine strokes where its material calls for it: scales, fur, wood grain,
+   stitches); closed shapes filled and outlined in one element; composed so every part reads
    (a plan with each main part's rough box; the face never covered, wings rising behind the head, every part joined
    to the body where it really joins); written back to front a part at a time, each part finished, details and all,
    before the next (no pass of details over everything at the end, which is how a dragon's wing lines once crossed
-   its face), the head and face last; effects last; no background; 60 to 140 elements, under 5,000 tokens. **A
+   its face), the head and face last; effects last; no background; 70 to 160 elements, under 5,500 tokens. **A
    bigger artist:** pick Claude Fable 5.2 (the most capable model) for "Drawing what you ask for" in Settings, for
    finer drawings: slower and twice the price, fast mode too, and if the account can't use Fable (it needs its data
    kept 30 days), Opus 5.5 draws instead. With no Claude key, Gemini draws (`GEMINI_DRAW_MODEL`); `DRAW_PROVIDER`
@@ -493,9 +496,11 @@ draw:
    request is cancelled. If the artist fails before drawing anything, the buddy says "My pen slipped!" and the empty
    mark goes.
 
-The scripted demo has a canned drawing so it can be seen with no keys (`?mock=live&script=mock/art-script.json`,
-[`public/mock/art/dragon.svg`](../public/mock/art/dragon.svg), drawn to the artist's brief and read as if it were
-being written). With keys, the artist draws whatever you ask.
+The scripted demo has canned drawings so it can be seen with no keys (`?mock=live&script=mock/art-script.json`,
+[`public/mock/art/dragon.svg`](../public/mock/art/dragon.svg), drawn to the artist's brief, and
+`mock/panda-script.json`, [`public/mock/art/red-panda.svg`](../public/mock/art/red-panda.svg), the real artist's
+red panda holding a mug of cocoa: 44 elements, the first at 1.6 s, all of it in 10.5 s, $0.14), each read as if it
+were being written. With keys, the artist draws whatever you ask.
 
 ### 3D models: build it, turn it, take it apart ([`src/builder.js`](../src/builder.js), [`public/lib/model3d.js`](../public/lib/model3d.js), [`public/model3d.js`](../public/model3d.js), [`public/builder.js`](../public/builder.js))
 
@@ -507,9 +512,10 @@ being written). With keys, the artist draws whatever you ask.
   for "3D models" in Settings (Opus 5.5 when the account can't use it; the usual speed when fast mode isn't open). It
   gets the builder's brief (cached) and the whole camera frame, so a model of the thing in front of you matches it.
   It writes JSON lines: the first names the model and the angle it's best seen from, then one part per line. A part
-  is a shape from a small kit (box, sphere, cylinder, cone, torus, capsule, lathe, extrude, tube, gear, or a group to
-  hold others) with its place, turn and size, what it's made of (colour, metal, roughness, see-through, glow), a
-  parent, copies (round an axis, or in a row), how it moves (spin, sway, pump, pulse, beat, orbit), what flows
+  is a shape from a small kit (box, sphere, cylinder, cone, torus, capsule, lathe, extrude, tube, gear, a text marking,
+  or a group to hold others) with its place, turn and size, what it's made of (a material by its word, below, and its
+  colour, metal, roughness, see-through and glow, which override the material's own), a parent, copies (round an
+  axis, or in a row), how it moves (spin, sway, pump, pulse, beat, orbit), what flows
   through it (dots along a tube, round a loop for a track or a belt), a numbered label with one sentence on what it
   does, and which way it goes when it's pulled apart. `PartStream` reads the stream as it comes (counting braces,
   minding strings; prose, code fences, a wrapping array and trailing commas are skipped), `cleanPart` bounds
@@ -526,6 +532,32 @@ being written). With keys, the artist draws whatever you ask.
   turned an air fryer's casing and a heart's wall so their open sides faced away, hiding everything inside. Ink outlines (back faces pushed out a pixel or two), a studio light, a soft shadow under it.
   Everything that moves in the real thing moves: a row's copies each move on their own (wheels on their own axles,
   pistons in turn), and flows' dots run along their tubes.
+- **Made of real stuff:** a part's `material` is one of 13 words (brushed metal, chrome, brass, copper, pcb, rubber,
+  plastic, glass, mesh, wood, fabric, screen, carbon; worded roughly, "anodised aluminium" is brushed metal, "speaker
+  grille" mesh, "LCD" a screen), and gives it a colour, a finish and a surface. The surfaces are painted once on small
+  canvases on the phone (no image files) and each part gets its own copy, repeated to suit its size: brushed metal's
+  streaks, in its colour and its shine; a circuit board's buses of tracks bending at 45°, its vias and pairs of solder
+  pads; a grille's holes, cut right through by their alpha so the parts behind show; wood's grain, fabric's weave,
+  carbon's twill; rubber's and plastic's grain as a bump map; a screen's glow; glass clear. A text part is a plane with
+  its letters on, coloured as it's printed and drawn just in front of the face it's on ("HDMI" by a port, "200°C" on
+  an air fryer's display, "microSD" on a card). A grille's holes and a marking's letters stay as their part fades in
+  the walk-through, and a screen keeps its glow after it's been lit. The brief asks for the real detail that makes a
+  thing unmistakable (screws, vents, seams, ports, a chip's legs, the markings; 20 to 80 lines, up to 6,000 tokens).
+  The real builder: an electric guitar in wood with chrome frets, strings and saddles and copper pickup coils (24
+  parts, 9.2 s, $0.16), and a PS5 cut open with its copper heat pipes, brushed-metal fins, mesh vents and green board
+  (29 parts, 9.5 s, $0.16), each part given its material.
+- **X-ray.** Point at a TV, a PS5 or a remote and say "x-ray": the live model's `xray` tool gives the thing and its box
+  on the frame. The phone traces the thing's real outline with the interactive segmenter (a rounded rectangle if it
+  can't), puts the model's square over it, and sends the builder the photo and the box. The builder builds what's
+  inside that thing, true to how it's really built and where each part really is: first its casing (`"casing":
+  true`), matching its outside from the angle the photo shows it, then its boards, chips, batteries, fans and cables
+  within it. On the phone the casing is fitted to the thing's box on the screen, so the insides line up on the real
+  one (the remote's, to within 3 px), and the model holds still (no sway, no turning by drag). The view darkens inside
+  the outline, with a faint grid and a glowing edge; a scan beam sweeps across, and each part appears as the beam
+  passes it, with a white flash, drawn as glowing glass (an additive shader, its edges bright, the casing barely
+  there); the model's clipped to the outline so nothing spills past the real thing's edge, until it's pulled apart.
+  The labels come with the parts they name, and the walk-through lights each one pink as it's said. The demo:
+  `?mock=live&script=mock/xray-script.json`, the real builder's X-ray of the remote on the desk.
 - **Framed tightly:** the camera fits every corner of every part's own box (a row by its first and last copies, a
   ring by the box round all of it) and the corners each part reaches as what it hangs from swings (the gun in a
   turret's 30° sweep), all measured with every part in its place, not mid-flight. It looks at the middle of that
@@ -569,7 +601,10 @@ being written). With keys, the artist draws whatever you ask.
   stand-in builder streams the same files. The tank and the jet engine were written by hand to the builder's brief;
   the air fryer, the Raspberry Pi and the laptop's side are the real builder's. `?mock=live&script=mock/pi-script.json`:
   "the SD card won't go in", shown on the Pi. `?mock=live&scenario=stuck`: the HDMI plug in the wrong port twice,
-  then shown how on the laptop's side and pointed at on the real one.
+  then shown how on the laptop's side and pointed at on the real one. `?mock=live&script=mock/guitar-script.json`: the
+  real builder's electric guitar, walked through from a plucked string to the output jack. The canned models give
+  their parts materials (the Pi's board, its brass pins and metal ports; the jet engine's brushed metal and chrome
+  spinner; the air fryer's mesh basket; the tank's engine grille) and markings.
 
 ### Labels: "what are all these ports?" ([`public/lib/labels.js`](../public/lib/labels.js))
 
@@ -766,7 +801,7 @@ checklist need the real things.
 npm test
 ```
 
-185 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
+187 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
 your hands as shapes and pointing, outlines from a mask (regions, boundaries round necks, believable or not), the
 hands-free voice detector (a sentence, a click, a cough, a fan, showme's own echo), cleaning model output (marks with a box and a point, notes,
 sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
@@ -786,13 +821,14 @@ model, or above and below a wide one: none on another or on the model, no line c
 label), which part's being talked about, the canned jet engine and tank read whole, the call (Opus 5.5 in fast mode,
 Fable 5.2 falling back to Opus) and `/api/build`; and showing how: a plug sliding in and coming again, a button
 pressed and let go, a key turned and back, the part to act on marked, what to show and the part going to the builder
-from Claude's turn and from `/api/build`.
+from Claude's turn and from `/api/build`; materials by their word (worded roughly, their colour and finish unless the
+part says its own, glass see-through) and printed markings.
 
 ```bash
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
 ```
 
-38 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
+39 end-to-end tests in Chromium at iPhone size, with a fake camera: a generated 12 s video of a desk, a laptop's
 side and a TV remote, panning, zooming and tilting, a hand passing over the HDMI port and then a plug going in. Every
 frame carries its number as a barcode, and `truth.json` says where the port and the remote's Input button are in
 each, so the stand-in models can point at the true spot for the frame they saw, and the tests can measure the marks.
@@ -810,14 +846,21 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   slipped!" and nothing left behind. Cleared while it's drawing: it stops coming.
 - **3D models:** "how does a jet engine work?" builds one part by part with the buddy at each part as it lands;
   numbered labels with lines; the fan spins and the air flows; each part lights up as it's named; a drag turns it
-  (no ink), a tap says what a part does, a double tap pulls it apart; the eraser clears it. Through the server: the
+  (no ink), a tap says what a part does, a double tap pulls it apart; the eraser clears it; its parts are made of
+  what they say (the casing's brushed grain in its colour and its shine, the spinner chrome, a flame no surface at
+  all). Through the server: the
   phone streams `/api/build`, counts its cost, and the live model is told the numbered parts. A tank: it fills its
   square without being cut off, its wheels each turn, its tracks run round, its turret turns, and its labels sit above
   and below it, clear of it and of each other, no line under another label. An air fryer the real builder wrote,
   its casing turned the wrong way by it, still shows its inside: none of its parts' labels hidden behind the casing
   (all six were, before the gap was turned to the viewer). Stuck: the HDMI plug in the wrong port twice gets "wrong",
-  then a stuck note; the laptop's side is built showing how, the HDMI port glowing, the plug going in over and over,
-  the buddy by the port; the built note says to point at the same port on the real one, and it is; not shown again.
+  then a stuck note; the laptop's side is built showing how, the HDMI port glowing with its "HDMI" marking printed
+  beside it, the plug going in over and over, the buddy by the port; the built note says to point at the same port on the real one, and it is; not shown again.
+- **X-ray:** "x-ray this remote" on a still frame of the video with the remote whole in view: the view darkens inside
+  its outline (the models' canvas clipped to it) while a beam scans across; its insides appear as the beam passes (1
+  of 4 shown mid-scan), all 14 by the end with 6 labels; its casing lined up on the remote (277 px wide on the
+  remote's 277, centred on it); its parts lit as they're named (the board, the keypad's mat, the power button); a drag
+  doesn't turn it out of line; the eraser takes it all away.
 - **Labels:** "what are all these ports?": five labels written one after another by the pen, none on another, each
   line on its own port (from the video's truth, which has every port), staying on them; tapped, one is named.
 - **The hello:** the first time (`?hello=1`), the model's told, the buddy says hi and labels three things it sees,

@@ -90,6 +90,31 @@ test("each part cleaned: unknown shapes dropped, ids made unique, numbers bounde
   assert.equal(state.labels, 8);
 });
 
+test("what a part's made of, by its word: its look and finish for free, unless the part gives its own; printed markings", () => {
+  const seen = new Set(), state = { labels: 0 };
+  const board = cleanPart({ id: "board", shape: "box", size: [1, 0.05, 0.6], material: "PCB" }, seen, state);
+  assert.equal(board.material, "pcb");
+  assert.equal(board.color, "#1f7a3e", "a circuit board's green");
+  assert.deepEqual([board.metal, board.rough], [0.15, 0.55]);
+  // (roughly worded: aluminium is brushed metal, a speaker grille is mesh, an LCD a screen; its own colour and metal win)
+  const lid = cleanPart({ id: "lid", shape: "box", material: "anodised aluminium", color: "#ff0000", metal: 0.2 }, seen, state);
+  assert.deepEqual([lid.material, lid.color, lid.metal, lid.rough], ["brushed metal", "#ff0000", 0.2, 0.32]);
+  assert.equal(cleanPart({ id: "g", shape: "box", material: "speaker grille" }, seen, state).material, "mesh");
+  assert.equal(cleanPart({ id: "d", shape: "box", material: "LCD" }, seen, state).material, "screen");
+  // (glass is see-through unless it says how much; a word that's no material is none)
+  const pane = cleanPart({ id: "pane", shape: "box", material: "glass" }, seen, state);
+  assert.equal(pane.opacity, 0.25);
+  assert.equal(cleanPart({ id: "pane2", shape: "box", material: "glass", opacity: 0.6 }, seen, state).opacity, 0.6);
+  const paint = cleanPart({ id: "paint", shape: "box", material: "unobtainium" }, seen, state);
+  assert.equal(paint.material, undefined);
+  assert.deepEqual([paint.metal, paint.rough, paint.opacity], [0.1, 0.55, 1]);
+  // (a marking: its words, at most 24 characters, and its height; none without words)
+  const mark = cleanPart({ id: "hdmi", shape: "text", text: "  HDMI  ", size: 0.04, color: "white" }, seen, state);
+  assert.deepEqual([mark.text, mark.size, mark.color], ["HDMI", 0.04, "#ffffff"]);
+  assert.equal(cleanPart({ id: "long", shape: "text", text: "x".repeat(40) }, seen, state).text.length, 24);
+  assert.equal(cleanPart({ id: "blank", shape: "text", text: "" }, seen, state), null);
+});
+
 test("a model that runs on is stopped at its limit of parts", () => {
   const lines = Array.from({ length: 200 }, (_, i) => JSON.stringify({ id: `p${i}`, shape: "sphere", r: 0.05 })).join("\n");
   const { parts, stream } = read(lines, 400);

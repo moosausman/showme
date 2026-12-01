@@ -175,6 +175,28 @@ It's a web app, so it opens from a link with no App Store.
       each part as it's explained.
     </td>
   </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/xray-remote.png" alt="A TV remote seen through: its circuit board, keypad and batteries glowing cyan inside its traced outline, labelled">
+      <h3>X-ray anything</h3>
+      Point at a TV, a PS5 or a remote and say "x-ray". A scan beam sweeps across it, and its insides light up as
+      the beam passes, lined up on the real thing: the board, the chips, the batteries, the fans. The outline is
+      traced round the real device, not drawn as a box.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/builder-guitar.png" alt="An electric guitar: a red wooden body with its grain, a maple neck, chrome frets, strings and bridge, copper pickup coils, labelled">
+      <h3>Made of real stuff</h3>
+      Each part says what it's made of in one word and gets that surface: brushed metal, chrome, brass, copper, a
+      circuit board with its traces, rubber, wood grain, glass, a grille you can see through, a glowing screen.
+      Printed markings too ("HDMI", "5V"). This guitar took the real builder 9 seconds.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/artist-panda.png" alt="A cel-shaded red panda holding a steaming mug of cocoa, drawn on a TV">
+      <h3>Drawn like an illustrator</h3>
+      Drawings are cel-shaded: a shadow and a highlight on every form, a glint in each eye, and the soft things
+      (steam, fire, a glow) see-through. This red panda took the real artist 10 seconds.
+    </td>
+  </tr>
 </table>
 
 **And also:**
@@ -212,8 +234,11 @@ Then open one of these:
 | <http://127.0.0.1:8787/?mock=live&demo=1> | The HDMI demo: a wrong port caught, then the right one, then "All done" |
 | <http://127.0.0.1:8787/?mock=live&script=mock/doodle-script.json> | Asked to, the AI doodles on things. Draw with your finger, or tap a drawing to ask about it |
 | <http://127.0.0.1:8787/?mock=live&script=mock/art-script.json> | "Draw a dragon on the wall": the artist's drawing, drawn in stroke by stroke (a canned one: with keys, it draws whatever you ask) |
+| <http://127.0.0.1:8787/?mock=live&script=mock/panda-script.json> | A red panda with a mug of cocoa, the real artist's drawing, cel-shaded |
 | <http://127.0.0.1:8787/?mock=live&script=mock/tank-script.json> | "How does a tank work?": a 3D tank built in the scene, then walked through part by part. Drag it, tap a part, double-tap to take it apart (a canned model: with keys, it builds whatever you ask) |
 | <http://127.0.0.1:8787/?mock=live&script=mock/model-script.json> | The same with a jet engine, cut open: the fan spins and the air flows through it |
+| <http://127.0.0.1:8787/?mock=live&script=mock/guitar-script.json> | "How does an electric guitar make its sound?": the real builder's guitar, in wood, chrome and copper |
+| <http://127.0.0.1:8787/?mock=live&script=mock/xray-script.json> | "X-ray": the TV remote on the desk seen through, its board, keypad and batteries lined up on it (the real builder's X-ray) |
 | <http://127.0.0.1:8787/?mock=live&script=mock/pi-script.json> | "The SD card won't go in": a Raspberry Pi built from below, its slot glowing, the card sliding in (the real builder's model) |
 | <http://127.0.0.1:8787/?mock=live&scenario=stuck> | The HDMI plug in the wrong port twice: shown how on a model of the laptop's side, then pointed at on the real one |
 | <http://127.0.0.1:8787/?mock=1> | Snapshot mode with a canned answer |
@@ -349,7 +374,7 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (185 unit tests); Playwright with Chromium's fake camera and mic (38 end-to-end tests) |
+| **Tests** | `node:test` (187 unit tests); Playwright with Chromium's fake camera and mic (39 end-to-end tests) |
 
 ## Testing
 
