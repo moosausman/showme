@@ -299,7 +299,7 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (181 unit tests); Playwright with Chromium's fake camera and mic (36 end-to-end tests) |
+| **Tests** | `node:test` (182 unit tests); Playwright with Chromium's fake camera and mic (36 end-to-end tests) |
 
 ## Testing
 

@@ -185,6 +185,32 @@ test("labels round a wide model (a tank): no room beside it, so stacked above an
   }
 });
 
+test("labels don't jump about: moved a few pixels (the model swaying, a hand shaking), each moves with its part", () => {
+  const scr = { W: 390, H: 844, top: 70, bottom: 170 };
+  const items = [
+    { px: 70, py: 520, w: 92, h: 30 }, { px: 300, py: 500, w: 90, h: 30 }, { px: 290, py: 545, w: 150, h: 30 },
+    { px: 250, py: 552, w: 88, h: 30 }, { px: 110, py: 553, w: 140, h: 30 }, { px: 220, py: 485, w: 86, h: 30 }, { px: 60, py: 495, w: 112, h: 30 },
+  ];
+  const box = { x0: 30, y0: 470, x1: 330, y1: 560 };
+  let out = layoutLabels(items, box, scr);
+  for (let f = 1; f <= 40; f++) {
+    // (a wobble, and the outline breathing a little as parts sway)
+    const dx = Math.round(4 * Math.sin(f / 3)), dy = Math.round(3 * Math.cos(f / 4)), grow = Math.round(3 * Math.sin(f / 5));
+    const moved = items.map((it) => ({ ...it, px: it.px + dx, py: it.py + dy }));
+    const next = layoutLabels(moved, { x0: box.x0 + dx - grow, y0: box.y0 + dy, x1: box.x1 + dx + grow, y1: box.y1 + dy }, scr, { prev: out });
+    for (let i = 0; i < items.length; i++) {
+      const jump = Math.hypot(next[i].x - out[i].x, next[i].y - out[i].y);
+      assert.ok(jump < 16, `frame ${f}: label ${i} jumped ${jump.toFixed(0)} px (${out[i].side} → ${next[i].side})`);
+    }
+    out = next;
+  }
+  // (a part a little past the middle keeps its label on the side it was on)
+  const one = [{ px: 170, py: 600, w: 80, h: 28 }];
+  const a = layoutLabels(one, { x0: 20, y0: 500, x1: 360, y1: 580 }, scr);
+  const b = layoutLabels([{ ...one[0], px: 186 }], { x0: 20, y0: 500, x1: 360, y1: 580 }, scr, { prev: a });
+  assert.equal(b[0].col, a[0].col);
+});
+
 test("which part's being talked about: the last one named, by the words that name it (not 'air' for the bypass air)", () => {
   const parts = [["fan", "Fan"], ["bypass", "Bypass air"], ["lv", "Left ventricle"], ["cc", "Combustion chamber"], ["valves", "Valves"]].map(([id, t]) => ({ id, words: labelWords(t) }));
   assert.deepEqual(labelWords("Bypass air"), ["bypass"]);

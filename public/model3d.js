@@ -442,6 +442,28 @@ export class Models3D {
     }
   }
 
+  /** Where a part's label points: the middle of its first copy as it is now, but not carried round by a spin (its own
+   *  or what it hangs from: a fan's blade, a wheel's spoke), which would send the label bobbing round with it; a sway,
+   *  a turret's turn, is followed */
+  labelPoint(md, it) {
+    const mesh = it.meshes[0];
+    if (!mesh) return this.partCenter(it);
+    const chain = [];
+    for (let h = it.holder; h && h !== md.root; h = h.parent) {
+      const c = h.userData.part && md.parts.get(h.userData.part);
+      if (c) chain.unshift(c);
+    }
+    const M = md.root.matrixWorld.clone(), m = new T.Matrix4();
+    for (const c of chain) {
+      const h = c.holder, mv = c.spec.move;
+      const spins = mv && (mv.kind === "spin" || mv.kind === "orbit") && !c.spec.repeat?.step;
+      M.multiply(m.compose(spins && mv.kind === "orbit" ? c.base.pos : h.position, spins ? c.base.quat : h.quaternion, h.scale));
+    }
+    mesh.updateMatrixWorld(true);
+    const inHolder = it.holder.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
+    return mesh.geometry.boundingBox.getCenter(new T.Vector3()).applyMatrix4(M.multiply(inHolder));
+  }
+
   /** The middle of a part as it is now (world: the model's frame): its first copy's */
   partCenter(it) {
     const mesh = it.meshes[0];
@@ -831,14 +853,14 @@ export class Models3D {
         l.w = l.el.offsetWidth || 90;
         l.h = l.el.offsetHeight || 28;
       }
-      const c = this.partCenter(l.it);
+      const c = this.labelPoint(md, l.it);
       const [px, py] = this.toScreen(md, c);
       l.px = px;
       l.py = py;
       l.world = c;
       return { px, py, w: l.w, h: l.h };
     });
-    const spots = layoutLabels(items, this.outlineOf(md) || at, scr);
+    const spots = layoutLabels(items, this.outlineOf(md) || at, scr, { prev: list.map((l) => l.at || null) });
     const hl = md.hilite && now < md.hilite.until ? md.hilite.id : null;
     list.forEach((l, i) => {
       const s = spots[i];
@@ -908,6 +930,9 @@ export class Models3D {
   say(text) {
     for (const md of this.items.values()) {
       if (!md.labels.length) continue;
+      // (a part that's just been tapped stays lit while what it does is said, whatever else that names: "Turbine: …
+      // carry that spin forward to the fan and compressor")
+      if (md.pinned && performance.now() < md.pinned.until) continue;
       const id = lastNamed(text, md.labels.map((l) => ({ id: l.it.spec.id, words: l.words })));
       if (id && id !== md.saidId) {
         md.saidId = id;
@@ -1015,6 +1040,7 @@ export class Models3D {
       if (id && md.parts.has(id) && this.items.has(md.mark)) {
         this.highlight(md, id, 3200);
         md.saidId = id;
+        md.pinned = { id, until: performance.now() + 3200 };
         this.onTapPart(md, md.parts.get(id).spec);
       }
     }, TAP.doubleMs);

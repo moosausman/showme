@@ -180,7 +180,7 @@ export class MarkLayer {
       m.pin = this.ar.pin(ref, spec.x, spec.y);
       this.updatePin(m, this.map());
     } else if (follow && this.tracker?.ready && this.tracker.tw) {
-      m.anchor = this.tracker.anchor(ref, spec.x, spec.y);
+      m.anchor = this.tracker.anchor(ref, spec.x, spec.y, { float: !!spec.model });
       const a = m.anchor ? this.tracker.get(m.anchor) : null;
       if (a) {
         m.u = a.u;
@@ -268,7 +268,7 @@ export class MarkLayer {
       m.xf = IDENTITY;
     }
     if (this.tracker?.ready && this.tracker.tw && ref) {
-      m.anchor = this.tracker.anchor(ref, spec.x, spec.y);
+      m.anchor = this.tracker.anchor(ref, spec.x, spec.y, { float: !!spec.model });
       const a = m.anchor ? this.tracker.get(m.anchor) : null;
       if (a) {
         m.u = a.u;
@@ -528,7 +528,7 @@ export class MarkLayer {
     if (!this.tracker?.ready) return;
     for (const m of this.marks) {
       if (m.anchor) continue;
-      m.anchor = this.tracker.anchor(ref, m.spec.x, m.spec.y);
+      m.anchor = this.tracker.anchor(ref, m.spec.x, m.spec.y, { float: !!m.spec.model });
     }
   }
 

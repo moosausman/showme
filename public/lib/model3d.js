@@ -307,18 +307,22 @@ export function flyIn(u) {
  *  screen), screen {W, H, top, bottom} → [{x, y (the label's top left), side: "left" | "right" | "above" | "below" |
  *  "in", ax, ay (where its line starts)}]. Each on the side of the model its part's on: beside it, stacked down that
  *  side in the order of their parts' heights, if there's room for it there; if there isn't (a wide model), above or
- *  below it, where it's clear of the other labels and their lines; just inside its edge only if there's nowhere else */
-export function layoutLabels(items, box, screen, { gap = 14, spacing = 6 } = {}) {
+ *  below it, where it's clear of the other labels and their lines; just inside its edge only if there's nowhere else.
+ *  `prev`: what this gave last frame (in the same order): each label keeps its spot, carried along with its part, for
+ *  as long as it's still clear, and doesn't change sides for a few pixels' move, so labels don't jump about as the
+ *  model sways and the phone moves */
+export function layoutLabels(items, box, screen, { gap = 14, spacing = 6, prev = null } = {}) {
   const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
   const lo = screen.top + 6, hi = screen.H - screen.bottom - 6;
   const out = items.map(() => null);
   const taken = []; // (the labels placed so far, with their lines)
-  const put = (i, x, top, side, rightEnd) => {
+  const put = (i, x, top, side, rightEnd, col = side, row = null) => {
     const it = items[i];
     x = clamp(x, 4, screen.W - 4 - it.w);
-    out[i] = { x, y: top, side, ax: rightEnd ? x + it.w : x, ay: top + it.h / 2 };
+    out[i] = { x, y: top, side, ax: rightEnd ? x + it.w : x, ay: top + it.h / 2, col, row, dx: x - it.px, rightEnd };
     taken.push({ ...out[i], w: it.w, h: it.h, px: it.px, py: it.py });
   };
+  const was = (i) => prev?.[i] || null;
   const clash = (x, top, it) => taken.find((r) => x < r.x + r.w + spacing && r.x < x + it.w + spacing && top < r.y + r.h + spacing && r.y < top + it.h + spacing);
   // (whether the line from (x0, y0) to (x1, y1) crosses label t's line)
   const cross = (x0, y0, x1, y1, t) => {
@@ -366,7 +370,7 @@ export function layoutLabels(items, box, screen, { gap = 14, spacing = 6 } = {})
       if (outside) put(i, side === "left" ? box.x0 - gap - it.w : box.x1 + gap, top, side, side === "left");
       else {
         const x = side === "left" ? Math.max(4, box.x0 + 4) : Math.min(screen.W - 4 - it.w, box.x1 - 4 - it.w);
-        put(i, x, top, "in", it.px > x + it.w / 2);
+        put(i, x, top, "in", it.px > x + it.w / 2, side);
       }
     }
   };
@@ -376,7 +380,23 @@ export function layoutLabels(items, box, screen, { gap = 14, spacing = 6 } = {})
    *  another's, and no line already drawn runs under it → whether it found one */
   const stack = (i, side) => {
     const it = items[i];
-    const up = it.py < cy;
+    const p = was(i), stacked = p && (p.side === "above" || p.side === "below");
+    const first = stacked && Math.abs(it.py - cy) < 10 ? p.side === "above" : it.py < cy;
+    let up = first;
+    const rowTop = (row) => (up ? box.y0 - gap - it.h - row * (it.h + spacing) : box.y1 + gap + row * (it.h + spacing));
+    const clear = (x, top, rightEnd) => {
+      const r = { x, y: top, w: it.w, h: it.h }, ax = rightEnd ? x + it.w : x, ay = top + it.h / 2;
+      return !taken.some((t) => under(ax, ay, it.px, it.py, t) || under(t.ax, t.ay, t.px, t.py, r) || cross(ax, ay, it.px, it.py, t));
+    };
+    // (where it was last frame, carried along with its part, if it's still clear there)
+    if (stacked && p.col === side && p.row != null) {
+      up = p.side === "above";
+      const top = rowTop(p.row), x = clamp(it.px + p.dx, 4, screen.W - 4 - it.w);
+      if ((up ? top >= lo : top + it.h <= hi) && !clash(x, top, it) && clear(x, top, p.rightEnd)) {
+        put(i, x, top, up ? "above" : "below", p.rightEnd, side, p.row);
+        return true;
+      }
+    }
     const hang = side === "left" ? it.px + 6 - it.w : it.px - 6, other = side === "left" ? it.px - 6 : it.px + 6 - it.w;
     const shifts = [1, 2, 3, 4, 5, 6].flatMap((k) => [hang + (side === "left" ? -1 : 1) * k * 24, other + (side === "left" ? 1 : -1) * k * 24]);
     const mine = (x) => (clamp(x, 4, screen.W - 4 - it.w) + it.w / 2 < cx) === (side === "left");
@@ -384,19 +404,21 @@ export function layoutLabels(items, box, screen, { gap = 14, spacing = 6 } = {})
     // along, staying on its side; then anywhere; its line from either end; last, anywhere it's clear of the other
     // labels even if the lines can't be kept clear)
     const passes = [[hang], [other, ...shifts].filter(mine), shifts, [hang, other, ...shifts]];
-    for (let pass = 0; pass < passes.length; pass++) {
+    // (on the side of the model its part's nearer first, then the other: a part near the middle, crowded out below,
+    // can be labelled clearly above; only then anywhere, lines or not)
+    const tries = [[first, 0], [first, 1], [first, 2], [!first, 0], [!first, 1], [!first, 2], [first, 3]];
+    for (const [dir, pass] of tries) {
+      up = dir;
       for (let row = 0; row < 8; row++) {
-        const top = up ? box.y0 - gap - it.h - row * (it.h + spacing) : box.y1 + gap + row * (it.h + spacing);
+        const top = rowTop(row);
         if (up ? top < lo : top + it.h > hi) break;
         for (const x0 of passes[pass]) {
           const x = clamp(x0, 4, screen.W - 4 - it.w);
           if (clash(x, top, it)) continue;
-          const r = { x, y: top, w: it.w, h: it.h }, ay = top + it.h / 2;
           const near = it.px > x + it.w / 2;
           for (const rightEnd of [near, !near]) {
-            const ax = rightEnd ? x + it.w : x;
-            if (pass < 3 && taken.some((t) => under(ax, ay, it.px, it.py, t) || under(t.ax, t.ay, t.px, t.py, r) || cross(ax, ay, it.px, it.py, t))) continue;
-            put(i, x, top, up ? "above" : "below", rightEnd);
+            if (pass < 3 && !clear(x, top, rightEnd)) continue;
+            put(i, x, top, up ? "above" : "below", rightEnd, side, row);
             return true;
           }
         }
@@ -407,9 +429,15 @@ export function layoutLabels(items, box, screen, { gap = 14, spacing = 6 } = {})
 
   // beside the model, each that there's room for there; then the rest above or below it, the parts nearest each side
   // first; then just inside its edge, any that are left
+  // (a label stays on the side it was on till its part's a little way past the middle; one that was beside the model
+  // stays there with a little less room, one that wasn't needs a little more)
+  const sideOf = (i) => (was(i)?.col && Math.abs(items[i].px - cx) < 16 ? was(i).col : items[i].px < cx ? "left" : "right");
   const sides = ["left", "right"].map((side) => {
-    const idx = items.map((it, i) => i).filter((i) => (items[i].px < cx) === (side === "left"));
-    const fits = (i) => (side === "left" ? box.x0 - gap - items[i].w >= 4 : box.x1 + gap + items[i].w <= screen.W - 4);
+    const idx = items.map((it, i) => i).filter((i) => sideOf(i) === side);
+    const fits = (i) => {
+      const slack = was(i) ? (was(i).side === side ? 8 : -8) : 0;
+      return side === "left" ? box.x0 - gap - items[i].w >= 4 - slack : box.x1 + gap + items[i].w <= screen.W - 4 + slack;
+    };
     column(idx.filter(fits), side, true);
     return [side, idx.filter((i) => !fits(i)).sort((a, b) => (side === "left" ? items[a].px - items[b].px : items[b].px - items[a].px))];
   });

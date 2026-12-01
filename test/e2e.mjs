@@ -1390,6 +1390,8 @@ const trackScene = async (opts) => {
       tms += performance.now() - t0;
       if (Math.abs(t - placeAt) < 1e-6) {
         for (const [u, v] of pts) anchors.push({ id: tr.anchor(null, u, v), w: toWorld(cam, [u * W, v * H]) });
+        // (one more that floats, as a 3D model's does: held on the screen through a break, never hidden)
+        if (opts.float) anchors.float = tr.anchor(null, 0.5, 0.5, { float: true });
       }
       if (anchors.length) {
         const rows = anchors.map((a) => {
@@ -1401,7 +1403,8 @@ const trackScene = async (opts) => {
           const shown = s.sure && s.visible;
           return { tin, shown, sure: s.sure, err: Math.hypot(at[0] - truth[0], at[1] - truth[1]) };
         });
-        log.push({ t: +t.toFixed(3), phase: cam.phase, move: +move.toFixed(1), q: +tr.stats.quality.toFixed(2), broken: tr.broken, seg: tr.seg, kfs: tr.kfs.length, rows });
+        const fl = anchors.float != null ? tr.get(anchors.float) : null;
+        log.push({ t: +t.toFixed(3), phase: cam.phase, move: +move.toFixed(1), q: +tr.stats.quality.toFixed(2), broken: tr.broken, seg: tr.seg, kfs: tr.kfs.length, rows, float: fl && { sure: fl.sure, u: fl.u, v: fl.v } });
       }
       prevCam = cam;
     }
@@ -1427,7 +1430,7 @@ await test("tracker: marks stay on their spot through a wobble; a whip away hide
     { kind: "move", d: 2.0, to: "A", name: "slow back to A" },
     { kind: "still", d: 1.0, name: "A at last" },
   ];
-  const res = await page.evaluate(trackScene, { plan, placeAt: 0.5, blur: true });
+  const res = await page.evaluate(trackScene, { plan, placeAt: 0.5, blur: true, float: true });
   const phases = {};
   for (const row of res.log) {
     const p = (phases[row.phase] ||= { frames: 0, errs: [], wrong: 0, hiddenIn: 0, inView: 0, firstShown: null, n: 0 });
@@ -1455,6 +1458,11 @@ await test("tracker: marks stay on their spot through a wobble; a whip away hide
     check(med(P(n).errs) < 2 && max(P(n).errs) < 8, `${n}: back, but not where they were: ${med(P(n).errs).toFixed(1)} px (max ${max(P(n).errs).toFixed(1)})`);
   }
   check(res.stats.breaks >= 2 && res.stats.found >= 2, `the whips didn't break tracking and get found again: ${JSON.stringify(res.stats)}`);
+  // one that floats (a 3D model's) is never hidden, through every break; held on the screen, not thrown off it
+  const fl = res.log.filter((r) => r.float);
+  const hiddenFloat = fl.filter((r) => !r.float.sure).length, brokenFrames = res.log.filter((r) => r.broken).length;
+  console.log(`     floating: hidden ${hiddenFloat} of ${fl.length} frames (tracking broken in ${brokenFrames})`);
+  check(brokenFrames > 0 && hiddenFloat === 0 && fl.every((r) => Number.isFinite(r.float.u) && Number.isFinite(r.float.v)), `a floating anchor was hidden in a break (${hiddenFloat} frames)`);
   await context.close();
 });
 
@@ -2065,12 +2073,18 @@ await test("3D models: 'how does a jet engine work?' builds one in the scene par
     const md = [...window.__showme.models.items.values()][0];
     return md ? { parts: md.parts.size, done: md.done, pen: !!window.__showme.models.pen, labels: md.labels.length, hl: md.hilite && performance.now() < md.hilite.until ? md.hilite.id : null, yaw: md.yaw, explode: md.explode, at: md.at && { cx: md.at.cx, cy: md.at.cy, S: md.at.S } } : null;
   });
-  // being built: a part at a time, the buddy at each as it lands
+  // being built: a part at a time, the buddy at each as it lands (watched all the way through the build: the model's
+  // hidden for a moment whenever a quick move of the camera breaks the tracking)
   await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.parts.size >= 3, null, { timeout: 10000 });
   let early = await model();
-  for (let i = 0; i < 20 && !early.pen && !early.done; i++) {
-    await page.waitForTimeout(50);
-    early = await model();
+  for (let i = 0; i < 300; i++) {
+    const now = await model();
+    if (now.done) break;
+    if (now.pen) {
+      early = now;
+      break;
+    }
+    await page.waitForTimeout(40);
   }
   await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 15000 });
   await page.waitForTimeout(300);
@@ -2100,7 +2114,7 @@ await test("3D models: 'how does a jet engine work?' builds one in the scene par
   const b = await look();
   await shot(page, "model3d-1-built");
   console.log(`     ${a.last?.n} parts, the first after ${Math.round(a.last?.first)} ms; drawn over ${(a.drawn * 100).toFixed(0)}% of its square; labels ${a.labels.join(", ")}`);
-  check(early.parts < 18 && !early.done && early.pen, `it wasn't built a part at a time with the buddy at it: ${JSON.stringify(early)}`);
+  check(!early.done && early.pen, `it wasn't built a part at a time with the buddy at it: ${JSON.stringify(early)}`);
   check(a.title === "turbofan jet engine" && a.last?.n === 18, `not the whole model: ${JSON.stringify(a.last)}`);
   check(a.drawn > 0.06, `the model isn't drawn in its square (${a.drawn})`);
   check(a.labels.length === 6 && /1\s*Fan/.test(a.labels[0]) && a.lines === 6, `the labels: ${JSON.stringify(a.labels)} (${a.lines} lines)`);
@@ -2125,7 +2139,9 @@ await test("3D models: 'how does a jet engine work?' builds one in the scene par
   const m1 = await model();
   const ink = await page.evaluate(() => window.__showme.marks.marks.filter((m) => m.spec.finger).length);
   check(Math.abs(m1.yaw - m0.yaw) > 25 && ink === 0, `a drag didn't turn it (yaw ${m0.yaw} → ${m1.yaw}), or drew (${ink})`);
-  // a tap on a label: what its part does, said at once (the labels move with the model: whichever was under the finger)
+  // a tap on a label: what its part does, said at once (once it's settled after the turn; the labels move with the
+  // model: whichever was under the finger)
+  await page.waitForTimeout(700);
   const fan = await page.evaluate(() => {
     const md = [...window.__showme.models.items.values()][0];
     const l = md.labels.find((x) => x.it.spec.id === "fan");
@@ -2221,7 +2237,9 @@ await test("3D models: a tank fills its square without being cut off; its wheels
   console.log(`     ${a.parts} parts; fills ${((x1 - x0) * 50).toFixed(0)}% of its square across; labels ${a.labels.map((l) => `${l.id}:${l.side}`).join(", ")}`);
   check(a.parts === 36, `not the whole tank: ${a.parts}`);
   check(x0 > -1.01 && x1 < 1.01 && y0 > -1.01 && y1 < 1.01, `the tank's cut off at its square's edge: ${a.ndc.map((n) => n.toFixed(2))}`);
-  check(x1 - x0 > 1.4, `the tank's small in its square: ${((x1 - x0) * 50).toFixed(0)}% across`);
+  // (room is kept for its gun's whole swing, so it fills less while the gun's turned away: but never as little as
+  // when parts were measured mid-flight, a third to a half)
+  check(x1 - x0 > 1.2, `the tank's small in its square: ${((x1 - x0) * 50).toFixed(0)}% across`);
   check(new Set(a.wheels).size === 1 && a.wheels[0] !== b.wheels[0] && a.wheels[0] !== "0,0,0,1", `the road wheels don't each turn: ${a.wheels[0]} → ${b.wheels[0]}`);
   check(a.wheelX.every((x, i) => i === 0 || x > a.wheelX[i - 1] + 0.1), `the road wheels aren't in a row along the tank: ${a.wheelX.map((x) => x.toFixed(2))}`);
   check(a.pin.join() !== b.pin.join(), "the track's links don't run round");

@@ -516,7 +516,9 @@ being written). With keys, the artist draws whatever you ask.
   everything (at most 120 parts, 8 labels, 48 copies, 128 points an outline), and each part goes to the phone the
   moment its line is whole. Gemini builds when there's no Claude key. 40 models per 10 minutes per client.
 - **On the phone** the model is a mark, placed where the live model said or in the clear middle of the view, so the
-  tracker carries it with the scene as it does the ink. three.js (a 147 KB bundle of only what's used, loaded the
+  tracker carries it with the scene as it does the ink. Its anchor floats: a model sits in a clear space, not on a
+  particular thing, so when tracking breaks (a whip of the phone, or the page busy for a moment) it's held where it
+  is on the screen rather than hidden, and goes on with the scene from there. three.js (a 147 KB bundle of only what's used, loaded the
   first time it's needed) draws it in a WebGL canvas over the video, in the mark's square. Each part flies into place
   as it comes (one after another, overshooting a little); a group is in place at once, so the parts that go in it fly
   into a settled place. Ink outlines (back faces pushed out a pixel or two), a studio light, a soft shadow under it.
@@ -531,11 +533,15 @@ being written). With keys, the artist draws whatever you ask.
   its part's side if there's room. If not (a wide model), it goes above or below the model: in the row nearest it,
   hanging off its part's spot towards its side if it can, wherever it's clear of the other labels, its line doesn't
   cross another label's or run under one, and no line already there runs under it. Only if nothing fits does it go
-  just inside the model's edge. A label whose part is hidden behind another fades, and its line is dashed.
+  just inside the model's edge. A label keeps its spot from one frame to the next, carried along with its part, for as
+  long as it's still clear there, and doesn't change sides for a few pixels' move, so labels don't jump about as the
+  model sways and the phone moves. A label on a spinning part points at it as if it weren't spinning (a fan's label
+  doesn't go round with a blade). A label whose part is hidden behind another fades, and its line is dashed.
 - **The walk-through:** once it's built, the live model is told `[phone] built: your 3D model of … its key parts
   numbered: 1. Armour, 2. Engine, …` and explains it. As each part's name is said (the caption's words matched to
   the labels' own words: "Bypass air" is listened for as "bypass", not "air"), that part lights up and everything
-  else goes faint and pale, an X-ray, so a part inside still shows.
+  else goes faint and pale, an X-ray, so a part inside still shows. A part you tap stays lit while what it does is
+  said, even when that names other parts.
 - **Hands on:** drag to turn it (no ink is drawn), pinch to zoom, tap a part or its label to hear what it does at once
   (a second tap asks the live model about it), double-tap to pull it apart. The eraser clears it with the drawings.
 - **The demos:** `?mock=live&script=mock/tank-script.json`: a tank whose wheels turn, whose track's links run round,
@@ -740,7 +746,7 @@ checklist need the real things.
 npm test
 ```
 
-181 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
+182 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
 your hands as shapes and pointing, outlines from a mask (regions, boundaries round necks, believable or not), the
 hands-free voice detector (a sentence, a click, a cough, a fan, showme's own echo), cleaning model output (marks with a box and a point, notes,
 sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
@@ -812,7 +818,8 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   "not yet", nothing's said; when it agrees, its words are.
 - **The tracker, on a synthetic desk** (its own frames, fed to a tracker of its own, five marks measured against the
   truth every frame): a wobble (within 3 px), a quick pan away and back, a whip with blur somewhere never seen and
-  back, a slow pan away and back. Never shown where it isn't; back within 6 frames, within 2 px.
+  back, a slow pan away and back. Never shown where it isn't; back within 6 frames, within 2 px. A floating anchor
+  (a 3D model's) is never hidden through any of it.
 - **The eraser:** with a step's arrow, a note, two labels, a sketch and a drawing still coming, it clears all but the
   arrow, stops the drawing, and goes away.
 - **Captions** through the whole demo on a tall phone and a short one: never over the middle of the view, the card
