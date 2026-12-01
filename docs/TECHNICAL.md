@@ -955,9 +955,9 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **Push to talk** (tap mode), **History, the share card, a recorded clip and settings**, **AR mode** (a mark pinned
   in 3D from a frame seen 1.2 s earlier stays on the button, with a stand-in WebXR device), **the access code**.
 
-Latest full run: 36/36 and 182/182. Ink on the surface turned with the camera to within 0.14° (median), 0.23° (p90)
-over turns of 6.9°. Marks on the moving camera: the port's arrow median 1.6%, p90 2.1%; the Input button's circle
-median 1.7%, p90 2.1% of the screen's width; in AR, median 1.1%. The tracker's synthetic desk: 2.7 px through the
+Latest full run: 39/39 and 188/188. Ink on the surface turned with the camera to within 0.13° (median), 0.22° (p90)
+over turns of 6.9°. Marks on the moving camera: the port's arrow median 1.6%, p90 2.0%; the Input button's circle
+median 1.7%, p90 2.2% of the screen's width; in AR, median 1.1%. The tracker's synthetic desk: 2.7 px through the
 wobble, and back exactly where they were (0.0–0.3 px) after each quick pan, whip and slow pan away; a floating
 anchor shown in all 428 frames, through 22 of broken tracking. The tank: no line under a label in any of 8 frames.
 While it was still talking, your hand leaving the port was looked at at once and Sonnet's second look 0.2 s after.
