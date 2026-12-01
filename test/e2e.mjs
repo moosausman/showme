@@ -303,7 +303,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   report.protocol = conns.map((c) => ({ url: c.url.replace(/access_token=[^&]+/, "access_token=…"), frames: c.frames, audio: c.audio, responses: c.responses, texts: c.texts, handle: c.setup?.sessionResumption?.handle ?? null }));
   const [a, b] = conns;
   check(a && a.url.includes("BidiGenerateContentConstrained?access_token=auth_tokens%2Ffake"), `first connection URL: ${a?.url}`);
-  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 12, "setup missing model or tools");
+  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 13, "setup missing model or tools");
   check(a.frames >= 3 && a.frames <= 6, `expected ~1 frame a second, got ${a.frames} in ~4 s`);
   check(before === 0, `audio was sent before the button was held (${before} chunks)`);
   check(afterTap.length === 0, `a 90 ms tap sent something: ${afterTap}`);
@@ -2176,6 +2176,20 @@ await test("3D models: 'how does a jet engine work?' builds one in the scene par
   });
   console.log(`     tapped: ${tapped.id}; said "${tapped.cap.slice(0, 50)}…"`);
   check(tapped.cap.startsWith(tapped.said.slice(0, 40)) && tapped.lit === tapped.id, `a tapped part didn't say what it does: ${JSON.stringify(tapped)}`);
+  // asked out loud to turn it round, spin it, take it apart and put it back (the model_view tool): it does each
+  const asked = await page.evaluate(async () => {
+    const M = window.__showme.models, md = [...M.items.values()][0];
+    const wait = (f, ms = 20000) => new Promise((res) => { const t0 = performance.now(); const go = () => (f() || performance.now() - t0 > ms ? res(f()) : setTimeout(go, 50)); go(); });
+    const y0 = md.yaw;
+    M.view("turn");
+    const turned = await wait(() => md.yawTo == null && Math.abs(md.yaw - (y0 + 150)) < 0.01);
+    M.view("apart");
+    const apart = await wait(() => md.explode > 0.9);
+    M.view("together");
+    const together = await wait(() => md.explode < 0.05);
+    return { turned, apart, together, yaw: [y0, md.yaw], none: M.view("fly") };
+  });
+  check(asked.turned && asked.apart && asked.together && asked.none === null, `asked out loud, it wasn't turned, taken apart and put back: ${JSON.stringify(asked)}`);
   // a double tap: pulled apart, to see inside (where the model is now: it's moved with the panning video since)
   await page.waitForTimeout(400);
   const mNow = await model();

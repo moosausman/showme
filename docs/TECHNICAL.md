@@ -556,8 +556,30 @@ were being written. With keys, the artist draws whatever you ask.
   the outline, with a faint grid and a glowing edge; a scan beam sweeps across, and each part appears as the beam
   passes it, with a white flash, drawn as glowing glass (an additive shader, its edges bright, the casing barely
   there); the model's clipped to the outline so nothing spills past the real thing's edge, until it's pulled apart.
-  The labels come with the parts they name, and the walk-through lights each one pink as it's said. The demo:
+  The labels come with the parts they name, and the walk-through lights each one pink as it's said. Each pass of the
+  beam is heard as a soft rising sweep, and each part it finds as a blip a step up a pentatonic scale. The demo:
   `?mock=live&script=mock/xray-script.json`, the real builder's X-ray of the remote on the desk.
+- **Touch the real thing.** While an X-ray's up, the hand tracker keeps looking (it otherwise runs only when there's
+  ink to go under your fingers), and your index fingertip is cast into the X-ray as a tap would be (`feel` in
+  [`public/model3d.js`](../public/model3d.js)), counting only the insides it's revealed, never the casing round them.
+  The part under your finger lights up pink while the rest dims, and what flows through the thing surges (its dots
+  rush, bigger, for 1.6 s), and what gives off light blinks fast, as an infrared LED does through a phone's camera when
+  a remote's button is pressed. Held there 0.55 s, it's said what that part is (once a touch; lift your finger for a
+  moment and it can be said again). Your real hand is painted back over the insides from the camera's own picture,
+  inside your hand's shape (lib/handshape.js) and a soft edge round it, so your finger's in front of them, as it is
+  in front of the ink; only the part of the frame your hand covers is copied. With a real hand composited onto the
+  test video, MediaPipe's hand landmarker found the finger on the remote's power button and the X-ray lit and named
+  it.
+- **Pull its insides out.** A double tap on an X-ray (or "take it apart" out loud) lifts its insides off the real
+  thing: its square grows 1.7 times (to fit the screen) and moves up most of its height into the clear part of the
+  screen, it turns to a three-quarter view (34° round, 30° from above), it's no longer clipped to the real thing's
+  outline, and it comes apart in layers, as an exploded assembly drawing shows a thing (`layerOut`): along its
+  slimmest way (a remote's or a TV's front to back, the way that faced the camera up), each part's height at rest
+  sorted into layers (parts about level share one), each layer a fifth of its size from the next, and the casing
+  lifted off the top like a lid. A drag turns it then; a double tap flies it back in, lined up and clipped again.
+- **Shown differently, asked out loud:** "take it apart", "put it back", "turn it round", "spin it", "closer": the
+  live model's `model_view` tool (Claude's "view" field) with apart, together, turn (150° round, eased), spin (a
+  whole turn) or zoom. An X-ray turned or brought closer comes out of the real thing first.
 - **Framed tightly:** the camera fits every corner of every part's own box (a row by its first and last copies, a
   ring by the box round all of it) and the corners each part reaches as what it hangs from swings (the gun in a
   turret's 30° sweep), all measured with every part in its place, not mid-flight. It looks at the middle of that
@@ -569,8 +591,12 @@ were being written. With keys, the artist draws whatever you ask.
   cross another label's or run under one, and no line already there runs under it. Only if nothing fits does it go
   just inside the model's edge. A label keeps its spot from one frame to the next, carried along with its part, for as
   long as it's still clear there, and doesn't change sides for a few pixels' move, so labels don't jump about as the
-  model sways and the phone moves. A label on a spinning part points at it as if it weren't spinning (a fan's label
+  model sways and the phone moves; but when a line has come to run under another label (the model turned under them),
+  they're laid out afresh if that's tidier. A label on a spinning part points at it as if it weren't spinning (a fan's label
   doesn't go round with a blade). A label whose part is hidden behind another fades, and its line is dashed.
+- **The walk-through, filmed:** as each part's named and lights up, the model turns smoothly (up to 35°, a 0.65 s
+  ease) to show it head on, from where its middle is round the model's, and settles back once the talk moves on; not
+  while it's being handled, not pulled apart, never an X-ray (it stays lined up).
 - **The walk-through:** once it's built, the live model is told `[phone] built: your 3D model of … its key parts
   numbered: 1. Armour, 2. Engine, …` and explains it. As each part's name is said (the caption's words matched to
   the labels' own words: "Bypass air" is listened for as "bypass", not "air"), that part lights up and everything
@@ -801,7 +827,7 @@ checklist need the real things.
 npm test
 ```
 
-187 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
+188 unit tests: the cover mapping, homographies (and their Jacobian, and ink on the surface: turn, tilt, the limits),
 your hands as shapes and pointing, outlines from a mask (regions, boundaries round necks, believable or not), the
 hands-free voice detector (a sentence, a click, a cough, a fan, showme's own echo), cleaning model output (marks with a box and a point, notes,
 sketches, step actions), Max's hand and pen (pace, loops, arrows, ink, stroke and letter timing), the action glyphs,
@@ -822,7 +848,8 @@ label), which part's being talked about, the canned jet engine and tank read who
 Fable 5.2 falling back to Opus) and `/api/build`; and showing how: a plug sliding in and coming again, a button
 pressed and let go, a key turned and back, the part to act on marked, what to show and the part going to the builder
 from Claude's turn and from `/api/build`; materials by their word (worded roughly, their colour and finish unless the
-part says its own, glass see-through) and printed markings.
+part says its own, glass see-through) and printed markings; and a model shown differently, asked out loud (Claude's
+"view" to the model_view action).
 
 ```bash
 node test/make-video.mjs && node test/e2e.mjs        # one test: node test/e2e.mjs --only "drawings"
@@ -848,7 +875,7 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   numbered labels with lines; the fan spins and the air flows; each part lights up as it's named; a drag turns it
   (no ink), a tap says what a part does, a double tap pulls it apart; the eraser clears it; its parts are made of
   what they say (the casing's brushed grain in its colour and its shine, the spinner chrome, a flame no surface at
-  all). Through the server: the
+  all); asked out loud, it turns round, comes apart and goes back together. Through the server: the
   phone streams `/api/build`, counts its cost, and the live model is told the numbered parts. A tank: it fills its
   square without being cut off, its wheels each turn, its tracks run round, its turret turns, and its labels sit above
   and below it, clear of it and of each other, no line under another label. An air fryer the real builder wrote,
@@ -860,7 +887,10 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
   its outline (the models' canvas clipped to it) while a beam scans across; its insides appear as the beam passes (1
   of 4 shown mid-scan), all 14 by the end with 6 labels; its casing lined up on the remote (277 px wide on the
   remote's 277, centred on it); its parts lit as they're named (the board, the keypad's mat, the power button); a drag
-  doesn't turn it out of line; the eraser takes it all away.
+  doesn't turn it out of line; a fingertip on the real power button (a stand-in hand tracker) lights it up, makes
+  what flows through it surge, says what it is and paints the finger back in front; a double tap pulls the insides
+  out (up 71 px, 319 → 374 px across, turned 29°, the casing lifted off further than the board), a drag turns them,
+  and a double tap puts them back, lined up exactly; the eraser takes it all away.
 - **Labels:** "what are all these ports?": five labels written one after another by the pen, none on another, each
   line on its own port (from the video's truth, which has every port), staying on them; tapped, one is named.
 - **The hello:** the first time (`?hello=1`), the model's told, the buddy says hi and labels three things it sees,
@@ -897,7 +927,7 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **A check that never gets an answer** (a stalled connection) gives up after 12 s, and the next one goes.
 - **Hands-free:** its own browser, with a fake mic playing a voice-like WAV: a turn each time it plays (with the half
   second before it noticed), the click in it ignored, the button pausing it and closing the mic.
-- **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (twelve tools), a frame a second,
+- **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (thirteen tools), a frame a second,
   mic audio only while the button's held, tool calls and responses, GoAway, a resumed reconnect.
 - **Falling back** to snapshot mode when live fails twice; **snapshot mode** (freeze, marks, steps, back to live).
 - **Claude live:** a typed question, a spoken one streamed to a stand-in realtime speech-to-text socket, one sent as

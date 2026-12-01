@@ -588,6 +588,12 @@ function runTool(name, args) {
       marks.setDim(false);
       return { ok: true, xray: subject, note: "its insides are appearing through it on their screen now; you'll get a [phone] built note with its parts when it's done" };
     }
+    case "model_view": {
+      // the model or X-ray on their screen shown differently: pulled apart (an X-ray's insides out of the real thing),
+      // put back, turned round, spun, brought closer
+      const done = models.view(String(args.do || ""));
+      return done ? { ok: true, shown: done } : { ok: false, error: "there's no model on their screen to show differently" };
+    }
     case "draw": {
       // a sketch round something: lines, arrows, curves, a loop or a box, a tick, a cross, an underline, a highlight;
       // and a drawing of something with a subject, which the artist draws (startArt)
@@ -3007,7 +3013,7 @@ function draw(now) {
 requestAnimationFrame(draw);
 
 // the first time: before they've asked anything, the buddy says hi and names what it sees, to show it understands it
-const HELLO = "[phone] hello: it's their first time with showme. Say hi in one short sentence (under 12 words) that shows you can see what's in front of them, and label up to five of the useful things you can see (each its real name, as printed on it when you can read it: a port, a valve, a breaker, a button). No steps, no doodles, nothing decorative. Then wait for them to ask.";
+const HELLO = "[phone] hello: it's their first time with showme. Say hi in one short sentence (under 12 words) that shows you can see what's in front of them, and label up to five of the useful things you can see (each its real name, as printed on it when you can read it: a port, a valve, a breaker, a button). If there's a device in view (a TV, a console, a remote, a laptop, an appliance), add a second short sentence inviting them to say \"x-ray\" to see inside it. No steps, no doodles, nothing decorative. Then wait for them to ask.";
 
 /** The first launch's hello (after the intro, or ?hello=1): once, a moment after the camera's on, unless they've
  *  already started talking or a task's going: it says hi and labels a few of the things it can see */

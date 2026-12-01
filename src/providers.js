@@ -8,6 +8,9 @@ import { SayParser } from "./saystream.js";
 import { elevenSay } from "./voice.js";
 import { CHECK_SYSTEM, checkUserText, CLAUDE_CHECK_SCHEMA, CLAUDE_LIVE_SYSTEM, CLAUDE_SCHEMA, CLAUDE_STREAM_SYSTEM, CLAUDE_TURN_SCHEMA, GEMINI_POINT_SCHEMA, GEMINI_SCHEMA, POINT_SCHEMA, POINT_SYSTEM, pointUserText, snapshotPrompt, turnPrompt } from "./prompts.js";
 
+// (how a model on their screen can be shown differently, asked out loud: public/model3d.js view)
+const VIEWS = ["apart", "together", "turn", "spin", "zoom"];
+
 export class ProviderError extends Error {
   constructor(provider, message, status = 502) {
     super(message);
@@ -240,6 +243,8 @@ export function turnActions(raw, req) {
     const box = [k(Math.min(y0, y1), req.height), k(Math.min(x0, x1), req.width), k(Math.max(y0, y1), req.height), k(Math.max(x0, x1), req.width)];
     if (box[2] - box[0] > 10 && box[3] - box[1] > 10) actions.push({ name: "xray", args: { subject: xs, box } });
   }
+  // (the model on their screen shown differently: apart, together, turned, spun, closer)
+  if (VIEWS.includes(raw.view?.do)) actions.push({ name: "model_view", args: { do: raw.view.do } });
   return actions;
 }
 

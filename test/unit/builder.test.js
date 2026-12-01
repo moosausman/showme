@@ -133,6 +133,15 @@ test("Claude's turn asking to show how: build_model with what to show and the pa
   assert.deepEqual([b.args.show, b.args.target], [undefined, undefined]);
 });
 
+test("asked out loud to show the model differently (take it apart, turn it round…): Claude's view to an action; none for nothing or a word it doesn't know", async () => {
+  const { turnActions } = await import("../../src/providers.js");
+  const req = { width: 320, height: 640, current: 0 };
+  for (const how of ["apart", "together", "turn", "spin", "zoom"]) assert.deepEqual(turnActions({ view: { do: how } }, req).find((x) => x.name === "model_view"), { name: "model_view", args: { do: how } });
+  assert.equal(turnActions({ view: { do: "" } }, req).find((x) => x.name === "model_view"), undefined);
+  assert.equal(turnActions({ view: { do: "explode" } }, req).find((x) => x.name === "model_view"), undefined);
+  assert.equal(turnActions({}, req).find((x) => x.name === "model_view"), undefined);
+});
+
 test("an X-ray: Claude's box (the picture's pixels) to 0–1000 [y0, x0, y1, x1]; the builder told what and where; the route passes the box; the casing marked", async () => {
   const { turnActions } = await import("../../src/providers.js");
   const { cleanPart } = await import("../../public/lib/model3d.js");

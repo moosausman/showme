@@ -418,6 +418,7 @@ export class Models3D {
     g.stroke();
     g.restore();
     this.canvas.style.clipPath = md.explode > 0.05 ? "" : `polygon(${pts.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(", ")})`;
+    this.clipPts = md.explode > 0.05 ? null : pts; // (for a recorded clip, which can't see the page's clip)
     this.xrayShown = true;
   }
 
@@ -458,8 +459,17 @@ export class Models3D {
     }
     g.globalAlpha = 1;
     g.globalCompositeOperation = "source-in";
-    const k = Math.max(W / v.videoWidth, H / v.videoHeight);
-    g.drawImage(v, (W - v.videoWidth * k) / 2, (H - v.videoHeight * k) / 2, v.videoWidth * k, v.videoHeight * k);
+    // (only the part of the camera's picture the hand covers: a phone's frame is big to copy every frame)
+    const k = Math.max(W / v.videoWidth, H / v.videoHeight), ox = (W - v.videoWidth * k) / 2, oy = (H - v.videoHeight * k) / 2;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const sh of shapes) {
+      const pad = sh.size * 0.5;
+      for (const [x, y] of [...sh.palm, ...sh.forearm.points, ...sh.fingers.flatMap((f) => f.points)]) {
+        x0 = Math.min(x0, x - pad), y0 = Math.min(y0, y - pad), x1 = Math.max(x1, x + pad), y1 = Math.max(y1, y + pad);
+      }
+    }
+    [x0, y0, x1, y1] = [Math.max(x0, ox, 0), Math.max(y0, oy, 0), Math.min(x1, ox + v.videoWidth * k, W), Math.min(y1, oy + v.videoHeight * k, H)];
+    if (x1 > x0 && y1 > y0) g.drawImage(v, (x0 - ox) / k, (y0 - oy) / k, (x1 - x0) / k, (y1 - y0) / k, x0, y0, x1 - x0, y1 - y0);
     g.restore();
     this.handShown = true;
   }
@@ -467,6 +477,7 @@ export class Models3D {
   xrayOff() {
     if (!this.xrayShown) return;
     this.xrayShown = false;
+    this.clipPts = null;
     this.canvas.style.clipPath = "";
     const c = this.xrayCanvas;
     c?.getContext("2d").clearRect(0, 0, c.width, c.height);
@@ -1187,6 +1198,15 @@ export class Models3D {
   /** A model's parts as they are now: flying in, moving as they do, pulled apart, lit up */
   animate(md, now, dt) {
     md.explode += (md.explodeTo - md.explode) * (1 - Math.exp(-dt / 200));
+    // turned as asked out loud: eased round to it (a drag takes over)
+    if (md.yawTo != null) {
+      const d = md.yawTo - md.yaw;
+      if (Math.abs(d) < 0.5 || this.gesture?.md === md) {
+        if (Math.abs(d) < 0.5) md.yaw = md.yawTo;
+        md.yawTo = null;
+      } else md.yaw += d * (1 - Math.exp(-dt / (Math.abs(d) > 200 ? 700 : 380)));
+      md.touchedAt = now;
+    }
     // the walk-through, filmed: the model turned a little to show the part being talked about, head on (not an X-ray,
     // which stays lined up; not while it's being handled; back as it was once the talk's moved on)
     if (!md.xray && !this.reduced) {
@@ -1626,6 +1646,29 @@ export class Models3D {
   /** How much what flows through a model is surging now (0 to 1): for a moment after the real thing's touched */
   surgeOf(md, now) {
     return md.surge ? Math.max(0, 1 - (now - md.surge) / SURGE_MS) : 0;
+  }
+
+  /** The newest model shown differently, as asked out loud: "apart" (an X-ray's insides out of the real thing, in
+   *  layers), "together", "turn" (round to another side), "spin" (one whole turn), "zoom" (closer) → what was done, or
+   *  null when there's no model or nothing to do */
+  view(how) {
+    const md = [...this.items.values()].filter((m) => m.ready).pop();
+    if (!md || !["apart", "together", "turn", "spin", "zoom"].includes(how)) return null;
+    const now = performance.now();
+    md.touchedAt = now;
+    // (an X-ray turned or brought closer comes out of the real thing first: in it, it stays lined up)
+    if (how === "apart" || (md.xray && how !== "together")) md.explodeTo = 1;
+    if (how === "together") {
+      md.explodeTo = 0;
+      md.yawTo = null;
+    }
+    if (how === "turn" || how === "spin") {
+      if (md.xray) md.turned = true;
+      md.yawTo = (md.yawTo ?? md.yaw) + (how === "spin" ? 360 : 150);
+    }
+    if (how === "zoom") md.zoom = clamp(md.zoom * 1.35, 0.5, 2.4);
+    this.sound?.whoosh?.(0, how === "spin" ? 700 : 420);
+    return how;
   }
 
   /** Whether an X-ray's up (so the app keeps looking for your fingertip on the real thing) */

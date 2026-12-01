@@ -116,7 +116,20 @@ export class Recorder {
     // the 3D models (their own canvas: model3d.js), and their labels with their lines
     if (models?.canvas && models.items?.size) {
       try {
+        // (an X-ray as it's seen: the real thing darkened within its outline under it, its insides only within that
+        // outline unless they've been pulled out, and your hand in front of them)
+        const xr = models.xrayShown && models.xrayCanvas;
+        if (xr) ctx.drawImage(models.xrayCanvas, 0, 0, W, H);
+        ctx.save();
+        if (xr && models.clipPts?.length > 2) {
+          ctx.beginPath();
+          models.clipPts.forEach(([x, y], i) => (i ? ctx.lineTo(x * k, y * k) : ctx.moveTo(x * k, y * k)));
+          ctx.closePath();
+          ctx.clip();
+        }
         ctx.drawImage(models.canvas, 0, 0, W, H);
+        ctx.restore();
+        if (xr && models.handShown && models.handCanvas) ctx.drawImage(models.handCanvas, 0, 0, W, H);
       } catch {
         /* not drawn yet */
       }

@@ -374,12 +374,44 @@ export function flyIn(u) {
  *  as long as it's still clear, and doesn't change sides for a few pixels' move, so labels don't jump about as the
  *  model sways and the phone moves */
 export function layoutLabels(items, box, screen, opts = {}) {
-  // (kept where they were if that's clean; if it leaves some label without a clean place, laid out afresh too, and
-  // whichever's cleaner kept: labels that stay put mustn't keep a muddle going)
+  // (kept where they were if that's clean; if it leaves some label without a clean place, or a line running under
+  // another label (the model's turned under them), laid out afresh too, and whichever's cleaner kept: labels that
+  // stay put mustn't keep a muddle going)
   const kept = layoutOnce(items, box, screen, opts);
-  if (!opts.prev || !kept.untidy) return kept.out;
+  if (!opts.prev) return kept.out;
+  const mess = (r) => r.untidy * 10 + tangles(items, r.out);
+  const m = mess(kept);
+  if (!m) return kept.out;
   const fresh = layoutOnce(items, box, screen, { ...opts, prev: null });
-  return fresh.untidy < kept.untidy ? fresh.out : kept.out;
+  return mess(fresh) < m ? fresh.out : kept.out;
+}
+
+/** How many labels' lines run under another label: the muddle a layout's in */
+function tangles(items, out) {
+  let n = 0;
+  out.forEach((a, i) => {
+    if (!a) return;
+    const it = items[i];
+    if (out.some((b, j) => j !== i && b && lineUnder(a.ax, a.ay, it.px, it.py, { x: b.x, y: b.y, w: items[j].w, h: items[j].h }))) n++;
+  });
+  return n;
+}
+
+/** Whether the line from (x0, y0) to (x1, y1) runs under the box r ({x, y, w, h}), a pixel in from its edge */
+function lineUnder(x0, y0, x1, y1, r) {
+  let t0 = 0, t1 = 1;
+  const dx = x1 - x0, dy = y1 - y0;
+  for (const [p, q] of [[-dx, x0 - (r.x + 1)], [dx, r.x + r.w - 1 - x0], [-dy, y0 - (r.y + 1)], [dy, r.y + r.h - 1 - y0]]) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const t = q / p;
+      if (p < 0) t0 = Math.max(t0, t);
+      else t1 = Math.min(t1, t);
+      if (t0 > t1) return false;
+    }
+  }
+  return true;
 }
 
 /** One go at laying the labels out → { out, untidy: how many couldn't be put anywhere clean } */
@@ -403,21 +435,7 @@ function layoutOnce(items, box, screen, { gap = 14, spacing = 6, prev = null } =
     return side(x0, y0, x1, y1, t.ax, t.ay) * side(x0, y0, x1, y1, t.px, t.py) < 0 && side(t.ax, t.ay, t.px, t.py, x0, y0) * side(t.ax, t.ay, t.px, t.py, x1, y1) < 0;
   };
   // (whether the line from (x0, y0) to (x1, y1) runs under the label r: its box, a pixel in from its edge)
-  const under = (x0, y0, x1, y1, r) => {
-    let t0 = 0, t1 = 1;
-    const dx = x1 - x0, dy = y1 - y0;
-    for (const [p, q] of [[-dx, x0 - (r.x + 1)], [dx, r.x + r.w - 1 - x0], [-dy, y0 - (r.y + 1)], [dy, r.y + r.h - 1 - y0]]) {
-      if (p === 0) {
-        if (q < 0) return false;
-      } else {
-        const t = q / p;
-        if (p < 0) t0 = Math.max(t0, t);
-        else t1 = Math.min(t1, t);
-        if (t0 > t1) return false;
-      }
-    }
-    return true;
-  };
+  const under = lineUnder;
 
   /** A column down one side, in the order of their parts' heights, kept on the screen: beside the model, or just
    *  inside its edge */

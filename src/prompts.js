@@ -61,7 +61,11 @@ X-ray: when they say "x-ray", "see inside" or "what's inside this" about a thing
 laptop, a router, a remote, a toaster, a drill), call xray with what it is, as exactly as you can tell ("a
 PlayStation 5, standing upright, seen from the front-left") and its box in the frame. Its insides appear through it,
 lined up on the real one, and a [phone] built note lists them; then walk them through, a short sentence each. Say one
-line while it scans ("X-raying it…").`;
+line while it scans ("X-raying it…").
+A model or X-ray on their screen can be shown differently when they ask, instead of building another: "take it
+apart" or "show me the insides" (apart: an X-ray's insides come out of the real thing and come apart in layers),
+"put it back" (together), "turn it round" or "show me the back" (turn), "spin it" (spin), "closer" or "bigger" (zoom).
+Say a few words as it moves ("here's what's in it").`;
 
 export const LIVE_SYSTEM = `You are standing next to the user, watching through their phone camera and talking with them.
 Be a calm, friendly expert. Speak in short sentences: one or two per step. The step card on their screen holds the detail.
@@ -275,6 +279,16 @@ export const LIVE_TOOLS = [
         frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
       },
       required: ["subject", "box"],
+    }),
+  },
+  {
+    name: "model_view",
+    description: "Show the 3D model or X-ray on their screen differently, when they ask: take it apart, put it back together, turn it round, spin it, or bring it closer.",
+    parameters: S("OBJECT", {
+      properties: {
+        do: S("STRING", { enum: ["apart", "together", "turn", "spin", "zoom"], description: "apart: pulled apart (an X-ray's insides out of the real thing, in layers); together: put back; turn: turned round to show another side; spin: one full turn; zoom: closer." }),
+      },
+      required: ["do"],
     }),
   },
   {
@@ -505,6 +519,8 @@ the app), the steps on their card and which one they're on. Answer with one JSON
   "target": ""} for none.
 - "xray": an X-ray of a thing in front of them, {"subject": what it is, as exactly as you can tell, "box": [x0, y0,
   x1, y1] all of it in the frame}, or {"subject": "", "box": []} for none.
+- "view": the model or X-ray on their screen shown differently, {"do": "apart" | "together" | "turn" | "spin" |
+  "zoom"}, or {"do": ""} for none.
 ${DOODLE_HELP}
 ${MODEL_HELP}
 ${SCREENS_HELP}
@@ -535,7 +551,7 @@ const markJson = {
 export const CLAUDE_TURN_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks", "notes", "labels", "sketch", "model", "xray"],
+  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks", "notes", "labels", "sketch", "model", "xray", "view"],
   properties: {
     say: { type: "string" },
     steps: {
@@ -591,6 +607,12 @@ export const CLAUDE_TURN_SCHEMA = {
       additionalProperties: false,
       required: ["subject", "box"],
       properties: { subject: { type: "string" }, box: { type: "array", items: { type: "number" } } },
+    },
+    view: {
+      type: "object",
+      additionalProperties: false,
+      required: ["do"],
+      properties: { do: { type: "string", enum: ["", "apart", "together", "turn", "spin", "zoom"] } },
     },
   },
 };
@@ -648,7 +670,7 @@ export const CLAUDE_STREAM_SYSTEM = CLAUDE_LIVE_SYSTEM.replace(
   /Answer with one JSON object:\n- "say": what to say now \(may be "" when a \[phone\] note needs no words\)\./,
   `Answer in exactly this order, nothing else:
 <say>what to say now, spoken aloud (may be empty when a [phone] note needs no words)</say>
-<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "labels": [], "sketch": [], "model": {"subject": "", "focus": "", "at": [], "show": "", "target": ""}, "xray": {"subject": "", "box": []}}</json>
+<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "labels": [], "sketch": [], "model": {"subject": "", "focus": "", "at": [], "show": "", "target": ""}, "xray": {"subject": "", "box": []}, "view": {"do": ""}}</json>
 Write the <say> part first and quickly: it's spoken while you write the rest. The JSON has these fields:`,
 ) + `
 
@@ -661,7 +683,7 @@ The JSON's shape, exactly:
  "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}, {"kind": "route", "points": [[x0, y0], [x1, y1], [x2, y2]], "color": "blue"},
             {"kind": "drawing", "points": [[x0, y0], [x1, y1]], "subject": "a red dragon rearing up and breathing fire, wings spread"}],
  "model": {"subject": "a turbofan jet engine, cut away to show the fan, compressor, combustor and turbine", "focus": "how air goes through it and makes thrust", "at": [x, y], "show": "", "target": ""},
- "xray": {"subject": "", "box": []}}`;
+ "xray": {"subject": "", "box": []}, "view": {"do": ""}}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
 export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera, while they do it. The pictures (their order is

@@ -130,7 +130,8 @@ It's a web app, so it opens from a link with no App Store.
       <img src="docs/screenshots/model3d-apart.png" alt="The tank pulled apart: turret lifted off, engine out of its bay, tracks pulled away">
       <h3>Turn it, tap it, take it apart</h3>
       Drag to turn it round, pinch to zoom, tap any part to hear what it does, and double-tap to pull it apart and
-      see how it fits together. It stays where it was built as you move the phone.
+      see how it fits together. Or just say it: "take it apart", "turn it round", "spin it". It stays where it was
+      built as you move the phone.
     </td>
   </tr>
   <tr>
@@ -184,11 +185,34 @@ It's a web app, so it opens from a link with no App Store.
       traced round the real device, not drawn as a box.
     </td>
     <td width="33%" valign="top">
+      <img src="docs/screenshots/xray-touch.png" alt="A real finger on a remote's power button: the X-ray shows the button lit pink under the finger, the signal running along the board, and says: Power button: Pressing it tells the chip to send the on/off code">
+      <h3>Touch the real thing</h3>
+      Put your finger on the real remote and the X-ray answers: the part under your finger lights up, the signal
+      runs through the board to the infrared LED, which blinks, and it tells you what it is. Your finger stays in
+      front of the insides. Here the hand tracking runs on a real hand.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/xray-pulled-out.png" alt="The remote's insides lifted out of it into the air, apart in layers: the casing lifted off like a lid, the board and keypad, the batteries below">
+      <h3>Pull its insides out</h3>
+      Double-tap, or say "take it apart", and the insides lift out of the real thing and come apart in layers like
+      an exploded drawing, the casing lifted off like a lid. Turn them round with a finger, then double-tap and
+      they fly back in, lined up again.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
       <img src="docs/screenshots/builder-guitar.png" alt="An electric guitar: a red wooden body with its grain, a maple neck, chrome frets, strings and bridge, copper pickup coils, labelled">
       <h3>Made of real stuff</h3>
       Each part says what it's made of in one word and gets that surface: brushed metal, chrome, brass, copper, a
       circuit board with its traces, rubber, wood grain, glass, a grille you can see through, a glowing screen.
       Printed markings too ("HDMI", "5V"). This guitar took the real builder 9 seconds.
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/model3d-focus.png" alt="The tank turned to show its road wheels, lit pink as they're named, the rest of it pale">
+      <h3>The walk-through, filmed</h3>
+      As each part's named, the model turns to show it head on while it lights up, like a camera moving round it,
+      and settles back when the talk moves on. X-rays have a sound too: a sweep as the beam passes, a blip for each
+      part it finds.
     </td>
     <td width="33%" valign="top">
       <img src="docs/screenshots/artist-panda.png" alt="A cel-shaded red panda holding a steaming mug of cocoa, drawn on a TV">
@@ -238,7 +262,7 @@ Then open one of these:
 | <http://127.0.0.1:8787/?mock=live&script=mock/tank-script.json> | "How does a tank work?": a 3D tank built in the scene, then walked through part by part. Drag it, tap a part, double-tap to take it apart (a canned model: with keys, it builds whatever you ask) |
 | <http://127.0.0.1:8787/?mock=live&script=mock/model-script.json> | The same with a jet engine, cut open: the fan spins and the air flows through it |
 | <http://127.0.0.1:8787/?mock=live&script=mock/guitar-script.json> | "How does an electric guitar make its sound?": the real builder's guitar, in wood, chrome and copper |
-| <http://127.0.0.1:8787/?mock=live&script=mock/xray-script.json> | "X-ray": the TV remote on the desk seen through, its board, keypad and batteries lined up on it (the real builder's X-ray) |
+| <http://127.0.0.1:8787/?mock=live&script=mock/xray-script.json> | "X-ray": the TV remote on the desk seen through, its board, keypad and batteries lined up on it (the real builder's X-ray). Double-tap it to pull its insides out |
 | <http://127.0.0.1:8787/?mock=live&script=mock/pi-script.json> | "The SD card won't go in": a Raspberry Pi built from below, its slot glowing, the card sliding in (the real builder's model) |
 | <http://127.0.0.1:8787/?mock=live&scenario=stuck> | The HDMI plug in the wrong port twice: shown how on a model of the laptop's side, then pointed at on the real one |
 | <http://127.0.0.1:8787/?mock=1> | Snapshot mode with a canned answer |
@@ -374,7 +398,7 @@ Before a demo, run through the [real-phone checklist](docs/real-phone-checklist.
 | **Ink** | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and Max's hand, pen and pointer |
 | **AI** | Claude through the Anthropic SDK (streaming, structured output, prompt caching); Gemini Live; ElevenLabs |
 | **Server** | Cloudflare Workers: static assets and the API, access codes, rate limits, a daily spending cap |
-| **Tests** | `node:test` (187 unit tests); Playwright with Chromium's fake camera and mic (39 end-to-end tests) |
+| **Tests** | `node:test` (188 unit tests); Playwright with Chromium's fake camera and mic (39 end-to-end tests) |
 
 ## Testing
 
