@@ -856,11 +856,15 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **Push to talk** (tap mode), **History, the share card, a recorded clip and settings**, **AR mode** (a mark pinned
   in 3D from a frame seen 1.2 s earlier stays on the button, with a stand-in WebXR device), **the access code**.
 
-Latest full run: 34/34 and 164/164. Ink on the surface turned with the camera to within 0.10° (median), 0.19° (p90)
-over turns of 6.9°. Marks on the moving camera: the port's arrow median 1.8%, p90 3.0%; the Input button's circle
-median 1.6%, p90 2.2% of the screen's width; in AR, median 1.0%. The tracker's synthetic desk: 2.7 px through the
-wobble, and back exactly where they were (0.0–0.3 px) after each quick pan, whip and slow pan away. While it was
-still talking, your hand leaving the port was looked at at once and Sonnet's second look 0.2 s after.
+Latest full run: 36/36 and 182/182. Ink on the surface turned with the camera to within 0.14° (median), 0.23° (p90)
+over turns of 6.9°. Marks on the moving camera: the port's arrow median 1.6%, p90 2.1%; the Input button's circle
+median 1.7%, p90 2.1% of the screen's width; in AR, median 1.1%. The tracker's synthetic desk: 2.7 px through the
+wobble, and back exactly where they were (0.0–0.3 px) after each quick pan, whip and slow pan away; a floating
+anchor shown in all 428 frames, through 22 of broken tracking. The tank: no line under a label in any of 8 frames.
+While it was still talking, your hand leaving the port was looked at at once and Sonnet's second look 0.2 s after.
+Three things the 3D tests turned up on the way: a model hidden after its first frame held the page up, and so never
+built (now its anchor floats); labels jumping up to 45 px a frame (now they keep their places); a tapped part's
+light moving to a part its description named (now it stays).
 "Live, scripted" used to fail its p90 limit about one run in five, after a re-point from a frame seen 1.4 s earlier,
 until the tracker refitted each frame's motion on all its inliers and dropped the points that drift from it.
 
