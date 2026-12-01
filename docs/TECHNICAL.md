@@ -854,7 +854,7 @@ each, so the stand-in models can point at the true spot for the frame they saw, 
 - **A check that never gets an answer** (a stalled connection) gives up after 12 s, and the next one goes.
 - **Hands-free:** its own browser, with a fake mic playing a voice-like WAV: a turn each time it plays (with the half
   second before it noticed), the click in it ignored, the button pausing it and closing the mic.
-- **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (eleven tools), a frame a second,
+- **Live, protocol:** the real Gemini Live client against a stand-in WebSocket: setup (twelve tools), a frame a second,
   mic audio only while the button's held, tool calls and responses, GoAway, a resumed reconnect.
 - **Falling back** to snapshot mode when live fails twice; **snapshot mode** (freeze, marks, steps, back to live).
 - **Claude live:** a typed question, a spoken one streamed to a stand-in realtime speech-to-text socket, one sent as

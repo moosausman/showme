@@ -1,0 +1,18 @@
+{
+  "name": "X-ray: the remote on the desk, its insides showing through it, lined up on it (the real builder's X-ray of it, from the camera's frame)",
+  "events": [
+    { "at": 400, "type": "user-text", "text": "X-ray this remote." },
+    { "at": 800, "type": "model-text", "text": "X-raying it…" },
+    { "at": 900, "type": "tool", "name": "xray", "seenAgo": 300, "args": { "subject": "a TV remote control lying flat on the desk, seen from above, its red power button at the left end", "box": [331, 383, 447, 967] } }
+  ],
+  "replies": {
+    "built": [
+      { "at": 300, "type": "model-text", "text": "The circuit board reads every press." },
+      { "at": 2500, "type": "model-text", "text": "Under the buttons, a rubber keypad: each one pushes a contact." },
+      { "at": 4700, "type": "model-text", "text": "The power button sits on its own at the end." },
+      { "at": 6900, "type": "model-text", "text": "The encoder chip turns a press into a code." },
+      { "at": 9100, "type": "model-text", "text": "Two batteries keep it going." },
+      { "at": 11300, "type": "model-text", "text": "And the infrared LED flashes that code at the TV." }
+    ]
+  }
+}

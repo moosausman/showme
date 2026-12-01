@@ -8,7 +8,7 @@ import { readLines } from "./claude-live.js";
 import { PartStream } from "./lib/model3d.js";
 
 // the canned models, by a word in what's asked for (the first word found wins), and the one for anything else
-const CANNED = [["tank", "tank"], ["fryer", "air-fryer"], ["raspberry", "raspberry-pi"], ["hdmi", "laptop-hdmi"], ["engine", "jet-engine"]];
+const CANNED = [["tank", "tank"], ["fryer", "air-fryer"], ["raspberry", "raspberry-pi"], ["hdmi", "laptop-hdmi"], ["remote", "remote-xray"], ["engine", "jet-engine"]];
 const CANNED_ELSE = "jet-engine";
 
 /** A 3D model: {subject, focus, image?, model?, deep?} → its name to `onMeta`, its parts one at a time to `onPart`, as

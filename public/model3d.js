@@ -13,6 +13,18 @@ import { DEMO_MOVES, flyIn, labelWords, lastNamed, layoutLabels, moveAt } from "
 import { turnOf } from "./lib/surface.js";
 
 let T = null; // three.js: loaded when the first model's asked for (public/vendor/three.min.js)
+/** A rounded box's outline ({x, y, w, h}): an X-ray's when the thing's own couldn't be traced */
+function roundRect({ x, y, w, h }) {
+  const r = Math.min(w, h) * 0.08, pts = [];
+  for (const [cx, cy, a0] of [[x + w - r, y + r, -90], [x + w - r, y + h - r, 0], [x + r, y + h - r, 90], [x + r, y + r, 180]]) {
+    for (let k = 0; k <= 4; k++) {
+      const a = ((a0 + k * 22.5) * Math.PI) / 180;
+      pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+  }
+  return pts;
+}
+
 const loadThree = () => (T ? Promise.resolve(T) : import("./vendor/three.min.js").then((m) => (T = m)));
 
 const BUILD_MS = 560; // a part's flight into its place
@@ -25,6 +37,8 @@ const GHOST = { opacity: 0.24, tint: 0xe4ebf5, mix: 0.6 }; // ...and the rest th
 const TARGET = 0xffd23f; // the part to act on, when it's showing someone how: a highlighter's yellow, glowing on and off
 const PAPER = 0xfbf7ef; // a part as it's first drawn in: the paper, ink round it, before its colour washes in
 const BOIL_FPS = 8; // the ink's wobble, redrawn this often, as a hand-drawn line is (not while motion's reduced)
+const SCAN_MS = 1500; // an X-ray's beam, once across the thing
+const XRAY = { glow: 0x5fd7ff, tint: "rgba(2, 12, 30, 0.8)", grid: "rgba(110, 220, 255, 0.07)", edge: "rgba(150, 230, 255, 0.9)" };
 const HILITE_MS = 2400;
 const TAP = { ms: 350, px: 9, doubleMs: 300 };
 const FOV = 28;
@@ -61,9 +75,10 @@ export class Models3D {
 
   /** A model's begun (its mark is up): three.js loads if it hasn't, its scene's set up; parts can come before that
    *  (they wait) */
-  start(mark, { subject = "", show = "", target = "" } = {}) {
-    // (how: what it's showing them how to do, if anything; actOn: the part they act on, as asked for)
-    const md = { mark, subject, how: show, actOn: target, targetId: null, title: subject, view: { yaw: -32, pitch: 18 }, parts: new Map(), order: [], queue: [], ready: false, done: false, last: 0, yaw: -32, pitch: 18, zoom: 1, touchedAt: 0, explode: 0, explodeTo: 0, hilite: null, labels: [], center: null, radius: 0, born: performance.now(), builtAt: 0 };
+  start(mark, { subject = "", show = "", target = "", xray = false } = {}) {
+    // (how: what it's showing them how to do, if anything; actOn: the part they act on, as asked for; xray: its
+    // insides, showing through the real thing, lined up on it)
+    const md = { mark, subject, how: show, actOn: target, targetId: null, xray, casingHull: [], title: subject, view: { yaw: -32, pitch: 18 }, parts: new Map(), order: [], queue: [], ready: false, done: false, last: 0, yaw: -32, pitch: 18, zoom: 1, touchedAt: 0, explode: 0, explodeTo: 0, hilite: null, labels: [], center: null, radius: 0, born: performance.now(), builtAt: 0 };
     this.items.set(mark, md);
     this.stats.models++;
     loadThree().then(() => {
@@ -121,6 +136,7 @@ export class Models3D {
       l.dot.remove();
     }
     md.hint?.remove();
+    if (md.xray) this.xrayOff();
     md.scene?.traverse((o) => {
       if (o.geometry && !o.userData.sharedGeometry) o.geometry.dispose();
       const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
@@ -306,6 +322,93 @@ export class Models3D {
     return { inner, caps };
   }
 
+  /** A part in an X-ray: seen through, glowing at its edges as on a radiograph (its own colour a little in the glow, so
+   *  parts stay told apart; a casing, just its outline) */
+  xrayMaterial(p) {
+    const casing = !!p.casing;
+    const tint = new T.Color(XRAY.glow).lerp(new T.Color(p.color), casing ? 0.1 : 0.42).multiplyScalar(1 + Math.min(1, p.glow) * 0.6);
+    const m = new T.ShaderMaterial({
+      uniforms: { tint: { value: tint }, opacity: { value: 0 }, rim: { value: casing ? 2.6 : 1.3 }, base: { value: casing ? 0.03 : 0.34 }, hi: { value: new T.Color(0xffffff) }, hiAmt: { value: 0 } },
+      vertexShader: `varying vec3 vN; varying vec3 vV;
+        void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }`,
+      fragmentShader: `uniform vec3 tint; uniform float opacity; uniform float rim; uniform float base; uniform vec3 hi; uniform float hiAmt;
+        varying vec3 vN; varying vec3 vV;
+        void main() {
+          float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), rim);
+          vec3 c = mix(tint * 0.9, vec3(0.88, 0.98, 1.0), f);
+          gl_FragColor = vec4(mix(c, hi, hiAmt), (base + (1.0 - base) * f) * opacity);
+        }`,
+      transparent: true,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+      side: T.DoubleSide,
+    });
+    m.userData.opacity = 1;
+    m.userData.glow = 0;
+    m.userData.xray = true;
+    return m;
+  }
+
+  /** The X-ray's layer, under the 3D one: the real thing darkened within its outline, a faint grid, its edge glowing,
+   *  the scan's beam; the 3D drawn only within the outline (unless it's pulled apart: then its insides spill out) */
+  drawXray(md, at, now) {
+    if (!this.xrayCanvas) {
+      this.xrayCanvas = document.createElement("canvas");
+      this.xrayCanvas.id = "xray";
+      this.canvas.parentNode.insertBefore(this.xrayCanvas, this.canvas);
+    }
+    const c = this.xrayCanvas, W = this.canvas.clientWidth, H = this.canvas.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) [c.width, c.height] = [Math.round(W * dpr), Math.round(H * dpr)];
+    const g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const pts = at.xray.outline, r = at.xray.rect;
+    const path = () => {
+      g.beginPath();
+      pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+      g.closePath();
+    };
+    g.save();
+    g.globalAlpha = Math.min(1, (now - md.born) / 350);
+    path();
+    g.fillStyle = XRAY.tint;
+    g.fill();
+    g.save();
+    g.clip();
+    g.strokeStyle = XRAY.grid;
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let x = r.x0 + 7; x < r.x1; x += 14) g.moveTo(x, r.y0), g.lineTo(x, r.y1);
+    for (let y = r.y0 + 7; y < r.y1; y += 14) g.moveTo(r.x0, y), g.lineTo(r.x1, y);
+    g.stroke();
+    if (md.beam) {
+      const bx = md.beam.x, gr = g.createLinearGradient(bx - 46, 0, bx + 4, 0);
+      gr.addColorStop(0, "rgba(95, 215, 255, 0)");
+      gr.addColorStop(0.8, "rgba(95, 215, 255, 0.28)");
+      gr.addColorStop(1, "rgba(225, 250, 255, 0.95)");
+      g.fillStyle = gr;
+      g.fillRect(bx - 46, r.y0 - 4, 50, r.h + 8);
+    }
+    g.restore();
+    path();
+    g.shadowColor = XRAY.edge;
+    g.shadowBlur = 10;
+    g.strokeStyle = XRAY.edge;
+    g.lineWidth = 1.6;
+    g.stroke();
+    g.restore();
+    this.canvas.style.clipPath = md.explode > 0.05 ? "" : `polygon(${pts.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(", ")})`;
+    this.xrayShown = true;
+  }
+
+  xrayOff() {
+    if (!this.xrayShown) return;
+    this.xrayShown = false;
+    this.canvas.style.clipPath = "";
+    const c = this.xrayCanvas;
+    c?.getContext("2d").clearRect(0, 0, c.width, c.height);
+  }
+
   /** The faces where a part's cut open: its colour, lighter and matt, as a cutaway drawing shades a section */
   sectionMaterial(p) {
     const m = new T.MeshStandardMaterial({ color: new T.Color(p.color).lerp(new T.Color(0xffffff), 0.42), roughness: 0.85, metalness: 0, side: T.DoubleSide, transparent: p.opacity < 0.999, opacity: p.opacity, depthWrite: p.opacity > 0.6 });
@@ -399,7 +502,7 @@ export class Models3D {
     const step = p.repeat?.step ? new T.Vector3(...p.repeat.step).applyQuaternion(turn.clone().invert()).divide(new T.Vector3(...p.scale)) : null;
     if (geo) {
       geo.computeBoundingBox();
-      const mat = this.material(p);
+      const mat = md.xray ? this.xrayMaterial(p) : this.material(p);
       const copies = p.repeat?.count || 1;
       for (let i = 0; i < copies; i++) {
         const mesh = new T.Mesh(geo, mat);
@@ -424,7 +527,7 @@ export class Models3D {
         holder.add(copy);
         meshes.push(mesh);
         // (cut open: a wall with a thickness, its inside and the faces where it's cut, as a cutaway drawing shows them)
-        if (p.shape === "lathe" && p.arc < 359 && !p.repeat) {
+        if (p.shape === "lathe" && p.arc < 359 && !p.repeat && !md.xray) {
           const { inner, caps } = this.cutaway(p, phiStart);
           const wall = new T.Mesh(inner, mat);
           const face = new T.Mesh(caps, this.sectionMaterial(p));
@@ -435,7 +538,7 @@ export class Models3D {
           }
         }
         // (the ink round it, if it's solid enough to have an edge)
-        if (p.opacity >= 0.6 && p.shape !== "tube") {
+        if (p.opacity >= 0.6 && p.shape !== "tube" && !md.xray) {
           const ink = new T.Mesh(geo, this.outlineMaterial());
           ink.userData.sharedGeometry = true;
           ink.userData.skip = true;
@@ -495,7 +598,15 @@ export class Models3D {
     const inv = new T.Matrix4().copy(parentObj.matrixWorld).invert();
     const w0 = at.clone().add(dir).applyMatrix4(inv), w1 = at.clone().applyMatrix4(inv);
     it.from = base.pos.clone().add(w0.sub(w1));
-    if (this.reduced || !geo) it.t0 = now - BUILD_MS;
+    if (md.xray) {
+      // (an X-ray's parts don't fly in: each is where it is, and shows when the scan's beam goes over it)
+      it.t0 = now - BUILD_MS;
+      it.landed = now;
+      holder.position.copy(base.pos);
+      holder.quaternion.copy(base.quat);
+      holder.scale.setScalar(0.0001);
+      if (!geo) it.revealed = now;
+    } else if (this.reduced || !geo) it.t0 = now - BUILD_MS;
     else this.place(it, 0);
     // its label
     if (p.label) this.addLabel(md, it);
@@ -512,6 +623,10 @@ export class Models3D {
     // (drawn in first, paper inside its ink, then its colour washes in, as the pen colours in a drawing)
     const wash = Math.min(1, Math.max(0, (u - 0.3) / 0.55));
     for (const mat of new Set(it.meshes.map((m) => m.material))) {
+      if (mat.isShaderMaterial) {
+        mat.uniforms.opacity.value = mat.userData.opacity * a;
+        continue;
+      }
       mat.transparent = a < 1 || mat.userData.opacity < 0.999;
       mat.opacity = mat.userData.opacity * a;
       if (mat.userData.color) mat.color.set(PAPER).lerp(mat.userData.color, wash * wash * (3 - 2 * wash));
@@ -562,6 +677,7 @@ export class Models3D {
       for (const p of this.cornersOf(it)) {
         md.hull.push(p);
         md.bounds.expandByPoint(p);
+        if (it.spec.casing) md.casingHull.push(p);
       }
     };
     take();
@@ -599,7 +715,7 @@ export class Models3D {
     }
     // (its shadow on the ground, under it)
     const size = md.bounds.getSize(new T.Vector3());
-    md.shadow.visible = true;
+    md.shadow.visible = !md.xray;
     md.shadow.position.set((md.bounds.min.x + md.bounds.max.x) / 2, md.bounds.min.y - 0.02, (md.bounds.min.z + md.bounds.max.z) / 2);
     md.shadow.scale.set(Math.max(0.4, size.x * 1.35), Math.max(0.4, size.z * 1.6), 1);
   }
@@ -656,13 +772,27 @@ export class Models3D {
     const ox = b.x + b.w / 2, oy = b.y + b.h / 2;
     const cx = m.shown[0] + M[0] * ox + M[1] * oy, cy = m.shown[1] + M[2] * ox + M[3] * oy;
     const S = b.w * det * md.zoom;
-    return { cx, cy, S, x0: cx - S / 2, y0: cy - S / 2, x1: cx + S / 2, y1: cy + S / 2, turn: m.xf ? turnOf(m.xf) : 0 };
+    const out = { cx, cy, S, x0: cx - S / 2, y0: cy - S / 2, x1: cx + S / 2, y1: cy + S / 2, turn: m.xf ? turnOf(m.xf) : 0 };
+    // (an X-ray: the real thing's box and outline as they are now, carried as the model is)
+    const xr = m.model3d?.xray;
+    if (xr) {
+      const tx = ([x, y]) => [m.shown[0] + M[0] * x + M[1] * y, m.shown[1] + M[2] * x + M[3] * y];
+      const xb = xr.box;
+      const cs = [[xb.x, xb.y], [xb.x + xb.w, xb.y], [xb.x + xb.w, xb.y + xb.h], [xb.x, xb.y + xb.h]].map(tx);
+      const xs = cs.map((p) => p[0]), ys = cs.map((p) => p[1]);
+      const rect = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+      rect.w = rect.x1 - rect.x0;
+      rect.h = rect.y1 - rect.y0;
+      out.xray = { rect, outline: (xr.outline || roundRect(xb)).map(tx) };
+    }
+    return out;
   }
 
   /** Every animation frame: each model animated and drawn into its square, its labels placed */
   frame(now = performance.now(), screen = null /* {top, bottom}: the clear part of the screen */) {
     this.pen = null;
     this.lead = null;
+    let xrayed = false;
     if (!this.items.size || !this.renderer) return;
     const t0 = performance.now();
     const r = this.renderer;
@@ -694,7 +824,7 @@ export class Models3D {
       // its camera: round its middle, at its angle (the surface's turn too), far enough back to fit it
       const cam = md.camera;
       const k = 1 - Math.exp(-dt / 220);
-      const sway = this.reduced || now - Math.max(md.touchedAt, md.builtAt || md.born) < (md.touchedAt ? SWAY.restMs : 0) ? 0 : SWAY.deg * Math.sin(((now - md.born) / SWAY.ms) * Math.PI * 2);
+      const sway = md.xray || this.reduced || now - Math.max(md.touchedAt, md.builtAt || md.born) < (md.touchedAt ? SWAY.restMs : 0) ? 0 : SWAY.deg * Math.sin(((now - md.born) / SWAY.ms) * Math.PI * 2);
       const yaw = rad(md.yaw + (md.touchedAt && now - md.touchedAt < SWAY.restMs ? 0 : sway)), pitch = rad(clamp(md.pitch, -60, 75));
       const fwd = new T.Vector3(Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw));
       const right = new T.Vector3(0, 1, 0).cross(fwd).normalize();
@@ -703,24 +833,28 @@ export class Models3D {
       const tanH = Math.tan(rad(FOV / 2));
       let need = 0.3;
       const c = new T.Vector3();
-      for (const p of md.hull) {
+      // (an X-ray: its casing fills the real thing's box, so its insides line up on it; else all of it fits its square)
+      const xr = md.xray && at.xray;
+      const hull = xr && md.casingHull.length ? md.casingHull : md.hull;
+      const kx = xr ? Math.max(0.05, at.xray.rect.w / at.S) : 1, ky = xr ? Math.max(0.05, at.xray.rect.h / at.S) : 1;
+      for (const p of hull) {
         c.copy(p).sub(md.center);
-        need = Math.max(need, Math.max(Math.abs(c.dot(right)), Math.abs(c.dot(up))) / tanH + c.dot(fwd));
+        need = Math.max(need, Math.max(Math.abs(c.dot(right)) / kx, Math.abs(c.dot(up)) / ky) / tanH + c.dot(fwd));
       }
-      const want = need * 1.06 * (1 + md.explode * 0.35);
+      const want = need * (xr ? 1 : 1.06) * (1 + md.explode * 0.35);
       md.dist = md.dist ? md.dist + (want - md.dist) * k : want;
       const dist = md.dist;
       // looking at the middle of its outline as it's seen from here, the near end bigger (a long thing at an angle, a
       // gun out in front: it sits in the middle of its square, not wherever the middle of its extent falls)
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-      for (const p of md.hull) {
+      for (const p of hull) {
         c.copy(p).sub(md.center);
         const depth = Math.max(0.05, dist - c.dot(fwd)) * tanH;
         const xn = c.dot(right) / depth, yn = c.dot(up) / depth;
         x0 = Math.min(x0, xn), x1 = Math.max(x1, xn), y0 = Math.min(y0, yn), y1 = Math.max(y1, yn);
       }
       const goal = md.center.clone().addScaledVector(fwd, md.target.center.clone().sub(md.center).dot(fwd));
-      if (md.hull.length) goal.addScaledVector(right, ((x0 + x1) / 2) * tanH * dist).addScaledVector(up, ((y0 + y1) / 2) * tanH * dist);
+      if (hull.length) goal.addScaledVector(right, ((x0 + x1) / 2) * tanH * dist).addScaledVector(up, ((y0 + y1) / 2) * tanH * dist);
       md.center.lerp(goal, k);
       cam.position.copy(md.center).addScaledVector(fwd, dist);
       cam.up.set(0, 1, 0);
@@ -738,7 +872,12 @@ export class Models3D {
       this.lead = this.leadFor(md, now) || this.lead;
       this.placeLabels(md, at, scr, now);
       this.placeHint(md, at, now, scr);
+      if (md.xray && at.xray) {
+        this.drawXray(md, at, now);
+        xrayed = true;
+      }
     }
+    if (!xrayed) this.xrayOff();
     this.stats.frames++;
     this.stats.ms = this.stats.ms * 0.9 + (performance.now() - t0) * 0.1;
   }
@@ -747,7 +886,26 @@ export class Models3D {
   animate(md, now, dt) {
     md.explode += (md.explodeTo - md.explode) * (1 - Math.exp(-dt / 200));
     let flying = null;
+    // an X-ray's scan: a beam across it, again and again while it's built and once more after the last part's come;
+    // each part shows as the beam goes over it
+    if (md.xray) {
+      const r = md.at?.xray?.rect;
+      const t = now - (md.scanT0 ??= now);
+      if ((md.ended || md.mark.model3d?.ended) && md.scanStop == null) md.scanStop = (Math.floor(t / SCAN_MS) + 2) * SCAN_MS;
+      md.beam = r && (md.scanStop == null || t < md.scanStop) ? { x: r.x0 - 14 + (r.w + 28) * ((t % SCAN_MS) / SCAN_MS) } : null;
+    }
     for (const it of md.parts.values()) {
+      if (md.xray && !it.revealed) {
+        const [px] = it.meshes.length ? this.toScreen(md, new T.Vector3().setFromMatrixPosition(it.holder.matrixWorld)) : [0];
+        if (!it.meshes.length || (md.beam && Number.isFinite(px) && md.beam.x >= px - 2) || (md.scanStop != null && now - md.scanT0 >= md.scanStop)) {
+          it.revealed = now;
+          this.sound?.land?.();
+        } else {
+          it.holder.scale.setScalar(0.0001);
+          flying = it;
+          continue;
+        }
+      }
       const u = (now - it.t0) / BUILD_MS;
       if (u < 1) {
         if (u >= 0) {
@@ -817,6 +975,18 @@ export class Models3D {
       const mats = [...new Set(it.meshes.map((m) => m.material))];
       const mat = mats[0];
       const target = it.spec.target && it.landed;
+      if (mat.isShaderMaterial) {
+        // (an X-ray: a white flash as the beam finds it, pink while it's talked about, the rest dimmer then)
+        const flash = it.revealed ? Math.max(0, 1 - (now - it.revealed) / 450) : 0;
+        const appear = it.revealed ? Math.min(1, (now - it.revealed) / 220) : 0;
+        const fade = hl && !on ? 0.4 : 1;
+        for (const m of mats) {
+          m.uniforms.hi.value.setHex(on ? HILITE : 0xffffff);
+          m.uniforms.hiAmt.value = on ? 0.45 + 0.2 * Math.sin(now / 140) : flash * 0.85;
+          m.uniforms.opacity.value = m.userData.opacity * appear * fade;
+        }
+        continue;
+      }
       if (on) {
         mat.emissive.setHex(HILITE);
         mat.emissiveIntensity = 0.38 + 0.22 * Math.sin(now / 140);
@@ -946,7 +1116,7 @@ export class Models3D {
   /** The labels: each by its part's side of the model, stacked clear of each other, a line to its part; faded when
    *  its part is behind something; lit when its part's talked about */
   placeLabels(md, at, scr, now) {
-    const list = md.labels.filter((l) => l.it.landed && now - l.it.landed > 120);
+    const list = md.labels.filter((l) => l.it.landed && now - l.it.landed > 120 && (!md.xray || (l.it.revealed && now - l.it.revealed > 150)));
     for (const l of md.labels) if (!list.includes(l)) l.el.style.opacity = "0";
     if (!list.length) return;
     const items = list.map((l) => {
@@ -967,7 +1137,7 @@ export class Models3D {
       const s = spots[i];
       if (!s) return;
       // (behind something else: what the camera meets first on the way to it isn't it)
-      const hidden = this.occluded(md, l);
+      const hidden = md.xray ? false : this.occluded(md, l);
       // (the one being talked about is always clear: the rest of the model's ghostly then)
       const a = hidden && l.it.spec.id !== hl ? 0.45 : 1;
       l.el.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px)`;
@@ -1008,7 +1178,7 @@ export class Models3D {
       this.hinted = true;
       md.hint = document.createElement("div");
       md.hint.className = "m3-hint";
-      md.hint.textContent = "drag to turn · tap a part · double-tap to open it up";
+      md.hint.textContent = md.xray ? "tap a part · double-tap to pull its insides out" : "drag to turn · tap a part · double-tap to open it up";
       this.labels.appendChild(md.hint);
       md.hintAt = now;
     }
@@ -1101,6 +1271,10 @@ export class Models3D {
     const x = e.clientX - r.left, y = e.clientY - r.top;
     g.pointers.set(e.pointerId, { x, y });
     const md = g.md;
+    if (md.xray) {
+      if (!g.moved && Math.hypot(x - g.x0, y - g.y0) > TAP.px) g.moved = true;
+      return;
+    }
     if (g.pointers.size >= 2) {
       const [a, b] = [...g.pointers.values()];
       md.zoom = clamp(g.zoom0 * (Math.hypot(a.x - b.x, a.y - b.y) / g.dist0), 0.5, 2.4);

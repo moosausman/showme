@@ -2,6 +2,7 @@
 // scripts/three-bundle.mjs into public/vendor/three.min.js (only what's here goes in).
 export {
   ACESFilmicToneMapping,
+  AdditiveBlending,
   AmbientLight,
   BackSide,
   Box3,
@@ -33,6 +34,7 @@ export {
   PMREMGenerator,
   Quaternion,
   Raycaster,
+  RepeatWrapping,
   Scene,
   Shape,
   Path,

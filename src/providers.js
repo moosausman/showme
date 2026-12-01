@@ -231,6 +231,15 @@ export function turnActions(raw, req) {
     const focus = said(raw.model.focus, 200), show = said(raw.model.show, 200), target = said(raw.model.target, 100);
     actions.push({ name: "build_model", args: { step: Math.max(0, Math.round(Number(raw.point?.step)) || 0), subject, ...(focus ? { focus } : {}), ...(at ? { at } : {}), ...(show ? { show, target } : {}) } });
   }
+  // an X-ray of a thing in front of them: its box, from the picture's pixels [x0, y0, x1, y1] to 0–1000 [y0, x0, y1, x1]
+  const xs = typeof raw.xray?.subject === "string" ? raw.xray.subject.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+  const xb = Array.isArray(raw.xray?.box) && raw.xray.box.length >= 4 ? raw.xray.box.slice(0, 4).map(Number) : null;
+  if (xs && xb?.every(Number.isFinite) && req.width > 0 && req.height > 0) {
+    const [x0, y0, x1, y1] = xb;
+    const k = (n, d) => Math.round(Math.min(1000, Math.max(0, (n / d) * 1000)));
+    const box = [k(Math.min(y0, y1), req.height), k(Math.min(x0, x1), req.width), k(Math.max(y0, y1), req.height), k(Math.max(x0, x1), req.width)];
+    if (box[2] - box[0] > 10 && box[3] - box[1] > 10) actions.push({ name: "xray", args: { subject: xs, box } });
+  }
   return actions;
 }
 

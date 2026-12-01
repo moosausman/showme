@@ -314,6 +314,17 @@ export class MarkLayer {
    *  is drawn by model3d.js, into that square, wherever the mark's got to. */
   modelStart(spec, m) {
     const map = this.map(), safe = this.safe();
+    // an X-ray: on the thing itself (its box in the frame the model saw, round where its middle's got to now), a square
+    // round it to draw in, and room for its outline (outline.js, set when it's traced)
+    if (spec.model.xray) {
+      const [u0, v0, u1, v1] = spec.model.xray.box;
+      const cu = (u0 + u1) / 2, cv = (v0 + v1) / 2;
+      const a = toScreen(map, m.u - (cu - u0), m.v - (cv - v0)), b = toScreen(map, m.u + (u1 - cu), m.v + (v1 - cv));
+      const [nx, ny] = toScreen(map, m.u, m.v);
+      const w = Math.max(40, b[0] - a[0]), h = Math.max(40, b[1] - a[1]);
+      const S = Math.max(w, h) * 1.15, mx = (a[0] + b[0]) / 2 - nx, my = (a[1] + b[1]) / 2 - ny;
+      return { live: true, subject: spec.model.subject || "", xray: { box: { x: a[0] - nx, y: a[1] - ny, w, h }, outline: null }, box: { x: mx - S / 2, y: my - S / 2, w: S, h: S } };
+    }
     const room = Math.min(map.W - 20, map.H - safe.top - safe.bottom - 20);
     const S = clamp(spec.model.size || room * 0.7, Math.min(170, room), Math.max(170, room));
     const [nx, ny] = toScreen(map, m.u, m.v);

@@ -575,6 +575,19 @@ function runTool(name, args) {
       marks.setDim(false);
       return { ok: true, building: subject, note: "it's being built on their screen now, part by part; you'll get a [phone] built note with its parts when it's done" };
     }
+    case "xray": {
+      // an X-ray of a thing in front of them: its insides, built by the builder, showing through it, lined up on it
+      if (!builders()) return { ok: false, error: "there's no builder on the server" };
+      const subject = String(args.subject || "").replace(/\s+/g, " ").trim().slice(0, 300);
+      const box = Array.isArray(args.box) && args.box.length >= 4 ? args.box.slice(0, 4).map(Number) : null;
+      if (!subject || !box?.every(Number.isFinite)) return { ok: false, error: "an X-ray needs what it is and its box in the frame" };
+      const b = [Math.min(box[0], box[2]), Math.min(box[1], box[3]), Math.max(box[0], box[2]), Math.max(box[1], box[3])].map((n) => Math.min(1000, Math.max(0, n)));
+      if (b[2] - b[0] < 20 || b[3] - b[1] < 20) return { ok: false, error: "that box is too small to X-ray" };
+      const frame = grabber.pick(Number(args.frame), LAG_MS);
+      startModel({ subject, xray: b }, frame, S.steps.length ? S.current + 1 : 0);
+      marks.setDim(false);
+      return { ok: true, xray: subject, note: "its insides are appearing through it on their screen now; you'll get a [phone] built note with its parts when it's done" };
+    }
     case "draw": {
       // a sketch round something: lines, arrows, curves, a loop or a box, a tick, a cross, an underline, a highlight;
       // and a drawing of something with a subject, which the artist draws (startArt)
@@ -605,14 +618,17 @@ const builders = () => MOCK === "live" || !!S.server?.builder;
  *  in view; the middle of the clear part of the screen if it didn't say), the buddy flies there, and the builder's
  *  parts are built into it one at a time as they're written (builder.js, model3d.js). With the frame they're looking
  *  at, so a model of the thing in front of them can look like it. One at a time: a new one replaces the last. */
-async function startModel({ subject, focus = "", at = null, show = "", target = "" }, frame, step) {
+async function startModel({ subject, focus = "", at = null, show = "", target = "", xray = null }, frame, step) {
   marks.clear((m) => !!m.model3d);
   const map = marks.map(), safe = insets();
-  let [u, v] = Array.isArray(at) && at.length >= 2 && at.every(Number.isFinite) ? [at[1] / 1000, at[0] / 1000] : toImage(map, map.W / 2, (safe.top + map.H - safe.bottom) / 2);
+  // (an X-ray goes on the thing itself: [y0, x0, y1, x1] 0–1000 in the frame the model saw)
+  const xbox = xray ? [xray[1] / 1000, xray[0] / 1000, xray[3] / 1000, xray[2] / 1000] : null;
+  let [u, v] = xbox ? [(xbox[0] + xbox[2]) / 2, (xbox[1] + xbox[3]) / 2] : Array.isArray(at) && at.length >= 2 && at.every(Number.isFinite) ? [at[1] / 1000, at[0] / 1000] : toImage(map, map.W / 2, (safe.top + map.H - safe.bottom) / 2);
   u = Math.min(0.95, Math.max(0.05, u));
   v = Math.min(0.95, Math.max(0.05, v));
-  const m = marks.add({ kind: "sketch", x: u, y: v, shapes: [], model: { subject } }, { ref: frame?.ref ?? null, step });
-  const md = models.start(m, { subject, show, target });
+  const m = marks.add({ kind: "sketch", x: u, y: v, shapes: [], model: { subject, ...(xbox ? { xray: { box: xbox } } : {}) } }, { ref: frame?.ref ?? null, step });
+  const md = models.start(m, { subject, show, target, xray: !!xbox });
+  if (xbox) traceXray(m);
   if (show) S.shownFor = step;
   const ctl = new AbortController();
   m.model3d.cancel = () => ctl.abort();
@@ -623,7 +639,7 @@ async function startModel({ subject, focus = "", at = null, show = "", target = 
   try {
     const image = MOCK ? null : await spotShot(video, { x0: 0, y0: 0, x1: 1, y1: 1 }, 640).catch(() => null);
     const info = await buildModel({
-      body: { subject, focus, ...(show ? { show, target } : {}), image: image || undefined, ...claudeChoice(S.settings, "build") },
+      body: { subject, focus, ...(show ? { show, target } : {}), ...(xray ? { xray } : {}), image: image || undefined, ...claudeChoice(S.settings, "build") },
       stream: apiStream,
       mock: MOCK === "live",
       rate: Number(params.get("buildrate")) || 0,
@@ -665,6 +681,11 @@ function modelBuilt(md) {
   const parts = models.labelsOf(md);
   if (!parts.length || S.mode !== "live" || !client?.ready) return;
   const list = parts.map((p) => `${p.n}. ${p.text}`).join(", ");
+  // (an X-ray: its insides, through the real one)
+  if (md.xray) {
+    client.sendText(`[phone] built: your X-ray of ${md.title} is on their screen now, its insides showing through the real one, lined up on it, the main ones numbered: ${list}. Walk them through it now: name each part in that order, one short sentence each on what it does (each lights up as you say its name). No more than 30 seconds in all.`);
+    return;
+  }
   // (showing them how to do a step: say how, on the model, then point at the same part on theirs)
   if (md.how) {
     const target = (md.actOn || md.parts.get(md.targetId)?.spec.label?.text || "that part").replace(/^the /i, "");
@@ -2660,6 +2681,26 @@ function traceOutline(m) {
     const r = outliner.trace(video, vw, vh, m.u, m.v, box);
     const set = !!r.points && marks.setOutline(m, r.points);
     S.lastOutline = { asked: Math.round(asked), pen: Math.round(m.t0), ms: outliner.stats.ms, set, why: r.reject || "" };
+  });
+}
+
+/** An X-ray's outline: the real thing's own edge (the segmenter's, round its middle), so its insides show only within
+ *  it; kept as px round the mark's spot, as its box is, and carried with the scene. Without one, its box. */
+function traceXray(m) {
+  if (!outliner.ready || !visionOn("outline") || S.frozen || S.ar || !m.model3d?.xray) return;
+  requestAnimationFrame(() => {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !marks.marks.includes(m)) return;
+    const map = marks.map();
+    const [nx, ny] = toScreen(map, m.u, m.v);
+    const xb = m.model3d.xray.box;
+    const a = toImage(map, nx + xb.x, ny + xb.y), b = toImage(map, nx + xb.x + xb.w, ny + xb.y + xb.h);
+    const r = outliner.trace(video, vw, vh, m.u, m.v, { x0: a[0], y0: a[1], x1: b[0], y1: b[1] });
+    if (r.points?.length >= 3) m.model3d.xray.outline = r.points.map(([pu, pv]) => {
+      const [x, y] = toScreen(map, pu, pv);
+      return [x - nx, y - ny];
+    });
+    S.lastXrayOutline = { ms: outliner.stats.ms, set: !!m.model3d.xray.outline, why: r.reject || "" };
   });
 }
 

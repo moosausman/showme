@@ -428,6 +428,7 @@ async function buildModel(request, env, deps, meter = { calls: [] }) {
     focus: str(body.focus, 200),
     show: str(body.show, 200),
     target: str(body.target, 100),
+    xray: Array.isArray(body.xray) && body.xray.length === 4 && body.xray.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000) ? body.xray : null,
     image,
     provider,
     model: choice.model,

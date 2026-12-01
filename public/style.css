@@ -60,6 +60,7 @@ button { cursor: pointer; }
 #labels { position: absolute; inset: 0; pointer-events: none; }
 /* 3D models (model3d.js): their canvas over the video, under the ink; their labels and lines over everything drawn */
 #models { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#xray { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #model-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .m3-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .m3-line { stroke: rgb(255 255 255 / .92); stroke-width: 1.6; stroke-linecap: round; filter: drop-shadow(0 0 1.5px rgb(0 0 0 / .7)); transition: opacity 200ms ease; }

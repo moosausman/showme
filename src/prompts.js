@@ -56,7 +56,12 @@ Models also show someone how to do a step they're stuck on: when they've got the
 don't get it or can't find it (a [phone] stuck note says so too), build the thing in front of them with "show" (what
 to do on it, in a few words: "slide the microSD card into the slot, contacts facing the board") and "target" (the
 part they act on: "the microSD card slot"). It's built true to theirs, with that part glowing and the move shown on
-it over and over; then say how in a sentence or two and point at the same part on their real one.`;
+it over and over; then say how in a sentence or two and point at the same part on their real one.
+X-ray: when they say "x-ray", "see inside" or "what's inside this" about a thing in front of them (a TV, a PS5, a
+laptop, a router, a remote, a toaster, a drill), call xray with what it is, as exactly as you can tell ("a
+PlayStation 5, standing upright, seen from the front-left") and its box in the frame. Its insides appear through it,
+lined up on the real one, and a [phone] built note lists them; then walk them through, a short sentence each. Say one
+line while it scans ("X-raying it…").`;
 
 export const LIVE_SYSTEM = `You are standing next to the user, watching through their phone camera and talking with them.
 Be a calm, friendly expert. Speak in short sentences: one or two per step. The step card on their screen holds the detail.
@@ -258,6 +263,18 @@ export const LIVE_TOOLS = [
         frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
       },
       required: ["subject"],
+    }),
+  },
+  {
+    name: "xray",
+    description: "X-ray a thing in front of them (a TV, a PS5, a laptop, a router): its insides appear through it on their screen, lined up on the real one, its main parts numbered. A [phone] built note lists them when it's done.",
+    parameters: S("OBJECT", {
+      properties: {
+        subject: S("STRING", { description: "What it is, as exactly as you can tell, and how it stands ('a PlayStation 5, standing upright, seen from the front-left')." }),
+        box: S("ARRAY", { items: S("NUMBER"), description: "Its box in the frame, [y0, x0, y1, x1] 0-1000: all of it, edge to edge." }),
+        frame: S("INTEGER", { description: "The number in the bottom-left corner of the frame you're looking at." }),
+      },
+      required: ["subject", "box"],
     }),
   },
   {
@@ -486,6 +503,8 @@ the app), the steps on their card and which one they're on. Answer with one JSON
   where it goes on the frame, "show": what to do on it when it's showing how to do a step they're stuck on, "target":
   the part they act on then ("show" and "target" "" otherwise)}, or {"subject": "", "focus": "", "at": [], "show": "",
   "target": ""} for none.
+- "xray": an X-ray of a thing in front of them, {"subject": what it is, as exactly as you can tell, "box": [x0, y0,
+  x1, y1] all of it in the frame}, or {"subject": "", "box": []} for none.
 ${DOODLE_HELP}
 ${MODEL_HELP}
 ${SCREENS_HELP}
@@ -516,7 +535,7 @@ const markJson = {
 export const CLAUDE_TURN_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks", "notes", "labels", "sketch", "model"],
+  required: ["say", "steps", "point", "step_done", "need_view", "caution", "clear_marks", "notes", "labels", "sketch", "model", "xray"],
   properties: {
     say: { type: "string" },
     steps: {
@@ -566,6 +585,12 @@ export const CLAUDE_TURN_SCHEMA = {
       additionalProperties: false,
       required: ["subject", "focus", "at", "show", "target"],
       properties: { subject: { type: "string" }, focus: { type: "string" }, at: { type: "array", items: { type: "number" } }, show: { type: "string" }, target: { type: "string" } },
+    },
+    xray: {
+      type: "object",
+      additionalProperties: false,
+      required: ["subject", "box"],
+      properties: { subject: { type: "string" }, box: { type: "array", items: { type: "number" } } },
     },
   },
 };
@@ -623,7 +648,7 @@ export const CLAUDE_STREAM_SYSTEM = CLAUDE_LIVE_SYSTEM.replace(
   /Answer with one JSON object:\n- "say": what to say now \(may be "" when a \[phone\] note needs no words\)\./,
   `Answer in exactly this order, nothing else:
 <say>what to say now, spoken aloud (may be empty when a [phone] note needs no words)</say>
-<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "labels": [], "sketch": [], "model": {"subject": "", "focus": "", "at": [], "show": "", "target": ""}}</json>
+<json>{"steps": [...], "point": {"step": 1, "marks": [...]}, "step_done": 0, "need_view": "", "caution": "", "clear_marks": false, "notes": [], "labels": [], "sketch": [], "model": {"subject": "", "focus": "", "at": [], "show": "", "target": ""}, "xray": {"subject": "", "box": []}}</json>
 Write the <say> part first and quickly: it's spoken while you write the rest. The JSON has these fields:`,
 ) + `
 
@@ -635,7 +660,8 @@ The JSON's shape, exactly:
  "labels": [{"text": "USB-C", "at": [x, y]}, {"text": "HDMI", "at": [x, y]}],
  "sketch": [{"kind": "arrow", "points": [[x0, y0], [x1, y1]]}, {"kind": "route", "points": [[x0, y0], [x1, y1], [x2, y2]], "color": "blue"},
             {"kind": "drawing", "points": [[x0, y0], [x1, y1]], "subject": "a red dragon rearing up and breathing fire, wings spread"}],
- "model": {"subject": "a turbofan jet engine, cut away to show the fan, compressor, combustor and turbine", "focus": "how air goes through it and makes thrust", "at": [x, y], "show": "", "target": ""}}`;
+ "model": {"subject": "a turbofan jet engine, cut away to show the fan, compressor, combustor and turbine", "focus": "how air goes through it and makes thrust", "at": [x, y], "show": "", "target": ""},
+ "xray": {"subject": "", "box": []}}`;
 
 /** The check, split so the fixed part can be cached and the per-step part is tiny */
 export const CHECK_SYSTEM = `You check the user's work on one step, from their phone camera, while they do it. The pictures (their order is
@@ -870,6 +896,15 @@ Shapes (round shapes have their axis along y; turn them with "rot": a shaft alon
 "explode": which way the part moves when they pull the model apart (optional: by default parts move out from the
  centre).
 
+An X-ray (when the request says "X-ray"): what's inside the thing in the photo, as if you could see through it, true
+to how that thing is really built inside (and to that very model, if you can tell which it is): its boards and
+chips, power supply, fans and heat sinks, drives, batteries, speakers, a screen's layers, motors, cables, each where
+it really is and at its real size. First its casing: one part matching its outside exactly, its real proportions,
+shape and corners, "casing": true, "opacity": 0.12; then everything inside it, within it. The view: the angle the
+photo shows it from, so the model lines up on it (yaw: how far round from straight on, the side seen; pitch: how far
+from above). Fans spin, what flows flows. Label the 5 to 8 main insides, each with an "about" on what it does. 15 to
+50 lines.
+
 Showing how to do something (when the request says "Show how to"): build the thing as it is in the photo, true to its
 layout, the ports, slots, buttons and edges where they really are, plain and simple, so the part they act on and the
 thing they move stand out. Give the part they act on "target": true and the first label. Make the thing they move or
@@ -902,9 +937,11 @@ Be quick: they're watching it being built. Start the first line at once, don't d
 (numbers with at most 3 decimals), under about 4,000 tokens in all.`;
 
 /** The builder's request: what to build, what it should make clear, and whether there's a photo */
-export function buildUserText({ subject, focus = "", photo = false, show = "", target = "" }) {
+export function buildUserText({ subject, focus = "", photo = false, show = "", target = "", xray = null }) {
+  const box = Array.isArray(xray) && xray.length === 4 ? xray.map((n) => Math.round(n)) : null;
   return [
-    `Build: ${subject}`,
+    `${xray ? "X-ray" : "Build"}: ${subject}`,
+    box ? `It's in the photo at [y0, x0, y1, x1] = [${box.join(", ")}] (0-1000): build what's inside it, its casing lined up on it.` : "",
     focus ? `It should make clear: ${focus}` : "",
     show ? `Show how to: ${show}` : "",
     show && target ? `The part they act on: ${target}` : "",

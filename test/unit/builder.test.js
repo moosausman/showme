@@ -133,6 +133,25 @@ test("Claude's turn asking to show how: build_model with what to show and the pa
   assert.deepEqual([b.args.show, b.args.target], [undefined, undefined]);
 });
 
+test("an X-ray: Claude's box (the picture's pixels) to 0–1000 [y0, x0, y1, x1]; the builder told what and where; the route passes the box; the casing marked", async () => {
+  const { turnActions } = await import("../../src/providers.js");
+  const { cleanPart } = await import("../../public/lib/model3d.js");
+  const req = { width: 320, height: 640, current: 0 };
+  const a = turnActions({ xray: { subject: " a PS5,  standing up ", box: [160, 64, 32, 448] } }, req).find((x) => x.name === "xray");
+  assert.deepEqual(a.args, { subject: "a PS5, standing up", box: [100, 100, 700, 500] });
+  assert.equal(turnActions({ xray: { subject: "a TV", box: [10, 10, 12, 12] } }, req).find((x) => x.name === "xray"), undefined, "too small a box is no X-ray");
+  assert.equal(turnActions({ xray: { subject: "", box: [] } }, req).find((x) => x.name === "xray"), undefined);
+  assert.equal(buildUserText({ subject: "a TV remote", xray: [331, 383, 447, 967] }), "X-ray: a TV remote\nIt's in the photo at [y0, x0, y1, x1] = [331, 383, 447, 967] (0-1000): build what's inside it, its casing lined up on it.");
+  assert.match(BUILD_SYSTEM, /"casing": true/);
+  assert.equal(cleanPart({ id: "case", shape: "box", casing: true }, new Set(), { labels: 0 }).casing, true);
+  const stub = streamingClaude(ENGINE);
+  const w = makeWorker({ claude: stub });
+  await readEvents(await w.fetch(post({ subject: "a TV remote", xray: [331, 383, 447, 967] }), ENV));
+  assert.match(stub.calls[0].messages[0].content.at(-1).text, /^X-ray: a TV remote\nIt's in the photo at/);
+  await readEvents(await w.fetch(post({ subject: "a TV remote", xray: [331, 383, 1447, 967] }), ENV));
+  assert.match(stub.calls[1].messages[0].content.at(-1).text, /^Build: a TV remote$/, "a box off the picture isn't passed on");
+});
+
 test("/api/build: a builder that fails before building anything is an error event", async () => {
   const w = makeWorker({ claudeBuild: async () => { throw Object.assign(new Error("Claude is rate limited"), { status: 429 }); } });
   const evs = await readEvents(await w.fetch(post({ subject: "a heart" }), ENV));

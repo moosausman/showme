@@ -170,6 +170,8 @@ export function cleanPart(o, seen = new Set(), state = { labels: 0 }, limits = P
   if (label && state.labels < limits.labels) p.label = { text: label, n: ++state.labels };
   // (the part they act on, when it's showing someone how: lit up all the while)
   if (o.target === true) p.target = true;
+  // (an X-ray's casing: its outside, the part that's lined up on the real thing)
+  if (o.casing === true) p.casing = true;
   const about = str(o.about, 160);
   if (about) p.about = about;
   const ex = vec3(o.explode, null, -3, 3);

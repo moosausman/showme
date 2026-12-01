@@ -303,7 +303,7 @@ await test("live (protocol): setup, frames, audio, tool calls, GoAway and a resu
   report.protocol = conns.map((c) => ({ url: c.url.replace(/access_token=[^&]+/, "access_token=…"), frames: c.frames, audio: c.audio, responses: c.responses, texts: c.texts, handle: c.setup?.sessionResumption?.handle ?? null }));
   const [a, b] = conns;
   check(a && a.url.includes("BidiGenerateContentConstrained?access_token=auth_tokens%2Ffake"), `first connection URL: ${a?.url}`);
-  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 11, "setup missing model or tools");
+  check(a.setup?.model?.startsWith("models/") && a.setup.tools?.[0]?.functionDeclarations?.length === 12, "setup missing model or tools");
   check(a.frames >= 3 && a.frames <= 6, `expected ~1 frame a second, got ${a.frames} in ~4 s`);
   check(before === 0, `audio was sent before the button was held (${before} chunks)`);
   check(afterTap.length === 0, `a 90 ms tap sent something: ${afterTap}`);
@@ -2354,6 +2354,78 @@ await test("3D models guide: a step got wrong twice is shown on a model of the t
   check(/showing how to push the HDMI plug/.test(built) && /point_at for the HDMI port on their real one/.test(built), `the built note: ${built.slice(0, 200)}`);
   check(await page.evaluate(() => window.__showme.S.shownFor === 1), "it'd show the same step again");
   await context.close();
+});
+
+await test("X-ray: 'x-ray this remote' darkens the real remote within its outline, a beam scans across it and its insides show as it passes, glowing, lined up on it; labelled, walked through; the eraser takes it all away", async () => {
+  // (its own browser, on a still camera: frame 40 of the video, the remote whole in view, so where it is is known)
+  const still = `${root}test/videos/still40.y4m`;
+  if (!existsSync(still)) {
+    const src = await readFile(videoFile);
+    const head = src.indexOf(10) + 1, size = 360 * 640 * 1.5, frame = src.subarray(head + 40 * (6 + size) + 6, head + 40 * (6 + size) + 6 + size);
+    const parts = [src.subarray(0, head)];
+    for (let k = 0; k < 20; k++) parts.push(Buffer.from("FRAME\n"), frame);
+    await writeFile(still, Buffer.concat(parts));
+  }
+  const b = await chromium.launch({ headless: !process.argv.includes("--headed"), args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${still}`] });
+  const context = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, permissions: ["camera", "microphone"] });
+  await context.addInitScript(() => localStorage.setItem("showme:intro", "seen"));
+  const page = await context.newPage();
+  await page.goto(`${BASE}/?mock=live&speak=0&script=mock/xray-script.json&buildrate=12`);
+  await page.click("#btn-start");
+  await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
+  // mid-scan: the remote darkened within its outline, some of its insides shown, not all
+  await page.waitForFunction(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    return md && [...md.parts.values()].some((it) => it.revealed && it.meshes.length);
+  }, null, { timeout: 15000 });
+  const mid = await page.evaluate(() => {
+    const md = [...window.__showme.models.items.values()][0];
+    const c = document.getElementById("xray"), r = md.at.xray.rect, k = c.width / c.clientWidth;
+    const px = c.getContext("2d").getImageData(Math.round(((r.x0 + r.x1) / 2) * k), Math.round(((r.y0 + r.y1) / 2) * k), 1, 1).data;
+    return { revealed: [...md.parts.values()].filter((it) => it.revealed && it.meshes.length).length, parts: md.parts.size, beam: !!md.beam, tint: px[3], clip: !!document.getElementById("models").style.clipPath };
+  });
+  await shot(page, "xray-1-scan");
+  await page.waitForFunction(() => [...window.__showme.models.items.values()][0]?.done, null, { timeout: 25000 });
+  await page.waitForTimeout(500);
+  const done = await page.evaluate(() => {
+    const M = window.__showme.models, md = [...M.items.values()][0];
+    const v = md.camera.position.clone();
+    let x0 = 1, x1 = -1, y0 = 1, y1 = -1;
+    for (const p of md.casingHull) {
+      v.copy(p).project(md.camera);
+      x0 = Math.min(x0, v.x), x1 = Math.max(x1, v.x), y0 = Math.min(y0, v.y), y1 = Math.max(y1, v.y);
+    }
+    const at = md.at, r = at.xray.rect;
+    return { parts: md.parts.size, revealed: [...md.parts.values()].filter((it) => it.revealed).length, labels: md.labels.filter((l) => +l.el.style.opacity > 0.4).length, rect: [r.x0, r.x1, r.y0, r.y1], casing: [at.x0 + ((x0 + 1) / 2) * at.S, at.x0 + ((x1 + 1) / 2) * at.S, at.y0 + ((1 - y1) / 2) * at.S, at.y0 + ((1 - y0) / 2) * at.S], sway: md.yaw === md.view.yaw };
+  });
+  // the walk through: each part lit as it's named
+  await page.waitForFunction(() => window.__showme.client.texts?.some((t) => /^\[phone\] built: your X-ray/.test(t)), null, { timeout: 8000 });
+  const lit = [];
+  for (let i = 0; i < 40 && lit.length < 3; i++) {
+    const hl = await page.evaluate(() => { const md = [...window.__showme.models.items.values()][0]; return md.hilite && performance.now() < md.hilite.until ? md.hilite.id : null; });
+    if (hl && lit[lit.length - 1] !== hl) lit.push(hl);
+    await page.waitForTimeout(200);
+  }
+  await shot(page, "xray-2-insides");
+  // a drag doesn't turn it out of line with the real one
+  const yaw0 = await page.evaluate(() => [...window.__showme.models.items.values()][0].yaw);
+  await page.mouse.move((done.rect[0] + done.rect[1]) / 2, (done.rect[2] + done.rect[3]) / 2);
+  await page.mouse.down();
+  await page.mouse.move((done.rect[0] + done.rect[1]) / 2 + 80, (done.rect[2] + done.rect[3]) / 2, { steps: 6 });
+  await page.mouse.up();
+  const yaw1 = await page.evaluate(() => [...window.__showme.models.items.values()][0].yaw);
+  const w = done.rect[1] - done.rect[0], cw = done.casing[1] - done.casing[0];
+  console.log(`     mid-scan ${mid.revealed} of ${mid.parts} shown; done: ${done.revealed}/${done.parts}, ${done.labels} labels; the casing ${Math.round(cw)} px wide on the remote's ${Math.round(w)}; lit ${lit.join(" → ")}`);
+  check(mid.beam && mid.clip && mid.tint > 150, `the remote isn't darkened within its outline while it scans: ${JSON.stringify(mid)}`);
+  check(mid.revealed < mid.parts, `its insides weren't shown as the beam passed (all at once): ${mid.revealed}/${mid.parts}`);
+  check(done.revealed === done.parts && done.labels >= 5, `not all of it shown and labelled: ${JSON.stringify(done)}`);
+  check(Math.abs(cw - w) < w * 0.06 && Math.abs((done.casing[0] + done.casing[1]) / 2 - (done.rect[0] + done.rect[1]) / 2) < w * 0.05, `its casing isn't lined up on the remote: ${done.casing.map(Math.round)} vs ${done.rect.map(Math.round)}`);
+  check(lit.length >= 2, `its parts weren't lit as they were named: ${lit.join(", ")}`);
+  check(yaw1 === yaw0, `a drag turned it out of line: ${yaw0} → ${yaw1}`);
+  // the eraser: gone, the remote as it was
+  await page.click("#btn-clear");
+  await page.waitForFunction(() => window.__showme.models.items.size === 0 && !document.getElementById("models").style.clipPath, null, { timeout: 3000 });
+  await b.close();
 });
 
 await test("clear: the eraser wipes the drawings, the note and the labels (stopping a drawing that's still coming), keeps the step's arrow, and goes away", async () => {
