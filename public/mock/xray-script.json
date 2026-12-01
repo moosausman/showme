@@ -12,7 +12,8 @@
       { "at": 4700, "type": "model-text", "text": "The power button sits on its own at the end." },
       { "at": 6900, "type": "model-text", "text": "The encoder chip turns a press into a code." },
       { "at": 9100, "type": "model-text", "text": "Two batteries keep it going." },
-      { "at": 11300, "type": "model-text", "text": "And the infrared LED flashes that code at the TV." }
+      { "at": 11300, "type": "model-text", "text": "And the infrared LED flashes that code at the TV." },
+      { "at": 13500, "type": "model-text", "text": "Touch any part of the real one to hear what's under your finger, or double-tap to pull it all out." }
     ]
   }
 }

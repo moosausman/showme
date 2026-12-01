@@ -683,7 +683,7 @@ function modelBuilt(md) {
   const list = parts.map((p) => `${p.n}. ${p.text}`).join(", ");
   // (an X-ray: its insides, through the real one)
   if (md.xray) {
-    client.sendText(`[phone] built: your X-ray of ${md.title} is on their screen now, its insides showing through the real one, lined up on it, the main ones numbered: ${list}. Walk them through it now: name each part in that order, one short sentence each on what it does (each lights up as you say its name). No more than 30 seconds in all.`);
+    client.sendText(`[phone] built: your X-ray of ${md.title} is on their screen now, its insides showing through the real one, lined up on it, the main ones numbered: ${list}. Walk them through it now: name each part in that order, one short sentence each on what it does (each lights up as you say its name). Then, in one short sentence, tell them to touch any part of the real one to hear what's under their finger, or double-tap to pull its insides out. No more than 30 seconds in all.`);
     return;
   }
   // (showing them how to do a step: say how, on the model, then point at the same part on theirs)
@@ -2636,8 +2636,9 @@ function timingText() {
 /** Every camera frame: where your hands are (the ink goes under them), what a pointing finger's on, and your fingertip
  *  on the open step's target */
 function seeHands(vw, vh, now) {
-  // (only when there's something for it to do: marks to go under, or you talking, to point while you do; the battery)
-  const wanted = marks.marks.some((m) => m.step >= 0 || m.spec.finger) || talk.active;
+  // (only when there's something for it to do: marks to go under, you talking, to point while you do, or an X-ray to
+  // touch the real thing under; the battery)
+  const wanted = marks.marks.some((m) => m.step >= 0 || m.spec.finger) || talk.active || models.xrayUp();
   if (!hands.ready || !visionOn("hands") || !wanted || S.frozen || S.ar || S.phase === "idle" || S.mode !== "live") {
     if (marks.handShapes.length) marks.setHands([]);
     S.pointing = null;
@@ -2662,6 +2663,25 @@ function seeHands(vw, vh, now) {
     if (talk.active && now - S.pointing.since > 250) S.pointedInTalk = { ...S.pointing };
   } else if (S.pointing && now - S.pointing.last > 300) S.pointing = null;
   touchTarget(now);
+  feelXray(now);
+}
+
+/** Your fingertip on the real thing under an X-ray: the part under it lights up in the X-ray (the rest dim) and what
+ *  flows through it surges, as a press would send it; held there a moment, it's said what that part is (models.feel) */
+function feelXray(now) {
+  if (!models.xrayUp()) return;
+  // (your hands' shapes, so your real finger's painted in front of the insides)
+  models.hands = marks.handShapes;
+  const map = marks.map();
+  const tips = hands.hands.filter((h) => h.lm?.[8]).map((h) => toScreen(map, h.lm[8][0], h.lm[8][1]));
+  const found = models.feel(tips, now);
+  if (!found) return;
+  S.feels = (S.feels || 0) + 1;
+  S.felt = found.part.id;
+  navigator.vibrate?.(8);
+  sound.lock?.();
+  const name = found.part.label?.text || found.part.name;
+  tell(found.part.about ? `${name}: ${found.part.about}` : name);
 }
 
 /** A circle or box mark just placed: the outline of the thing it rings (outline.js), for the pen to go round instead

@@ -10,7 +10,7 @@ export class Sound {
     this.sources = new Set();
     this.onChunk = null; // (Int16Array, rms) => void
     this.level = 0;
-    this.stats = { pen: 0, whoosh: 0, land: 0, lock: 0 }; // (how many of each were made: for the tests)
+    this.stats = { pen: 0, whoosh: 0, land: 0, lock: 0, scan: 0, blip: 0 }; // (how many of each were made: for the tests)
   }
 
   /** Create and resume the context. Must be called from a tap. */
@@ -294,6 +294,61 @@ export class Sound {
     src.start(t, Math.random());
     src.stop(t + 0.05);
     this.stats.land++;
+  }
+
+  /** An X-ray's beam passing over the thing (`ms` long): a soft rising sweep of air, with a faint tone gliding up
+   *  under it */
+  scan(ms) {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime + 0.01, len = Math.max(0.4, Math.min(2, ms / 1000));
+    const vol = this.playing ? 0.012 : 0.026;
+    const src = this.noise();
+    const band = this.ctx.createBiquadFilter();
+    band.type = "bandpass";
+    band.Q.value = 6;
+    band.frequency.setValueAtTime(500, t);
+    band.frequency.exponentialRampToValueAtTime(3200, t + len);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(vol, t + len * 0.2);
+    gain.gain.linearRampToValueAtTime(vol * 0.7, t + len * 0.8);
+    gain.gain.exponentialRampToValueAtTime(0.0005, t + len);
+    src.connect(band).connect(gain).connect(this.out);
+    src.start(t, Math.random());
+    src.stop(t + len + 0.05);
+    const o = this.ctx.createOscillator(), og = this.ctx.createGain();
+    o.type = "triangle";
+    o.frequency.setValueAtTime(330, t);
+    o.frequency.exponentialRampToValueAtTime(660, t + len);
+    og.gain.setValueAtTime(0, t);
+    og.gain.linearRampToValueAtTime(vol * 0.35, t + len * 0.3);
+    og.gain.exponentialRampToValueAtTime(0.0003, t + len);
+    o.connect(og).connect(this.out);
+    o.start(t);
+    o.stop(t + len + 0.05);
+    this.stats.scan++;
+  }
+
+  /** A part found by an X-ray's beam: a short soft blip, the `n`th a step up a pentatonic scale from the last (a few
+   *  found at once: one) */
+  blip(n = 1) {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (this.blipAt && now - this.blipAt < 0.05) return;
+    this.blipAt = now;
+    const t = now + 0.005;
+    const steps = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
+    const freq = 880 * Math.pow(2, steps[(Math.max(1, n) - 1) % steps.length] / 12);
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(this.playing ? 0.012 : 0.028, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0005, t + 0.12);
+    o.connect(g).connect(this.out);
+    o.start(t);
+    o.stop(t + 0.14);
+    this.stats.blip++;
   }
 
   /** Your finger's on the right thing: a soft, high "ting" */

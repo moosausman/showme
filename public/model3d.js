@@ -11,6 +11,7 @@
 // One WebGL canvas for every model: each is drawn into its own square of it, from its own camera.
 import { DEMO_MOVES, flyIn, labelWords, lastNamed, layoutLabels, moveAt } from "./lib/model3d.js";
 import { turnOf } from "./lib/surface.js";
+import { handPaths } from "./lib/handshape.js";
 
 let T = null; // three.js: loaded when the first model's asked for (public/vendor/three.min.js)
 /** A rounded box's outline ({x, y, w, h}): an X-ray's when the thing's own couldn't be traced */
@@ -37,13 +38,23 @@ const GHOST = { opacity: 0.24, tint: 0xe4ebf5, mix: 0.6 }; // ...and the rest th
 const TARGET = 0xffd23f; // the part to act on, when it's showing someone how: a highlighter's yellow, glowing on and off
 const PAPER = 0xfbf7ef; // a part as it's first drawn in: the paper, ink round it, before its colour washes in
 const BOIL_FPS = 8; // the ink's wobble, redrawn this often, as a hand-drawn line is (not while motion's reduced)
-const SCAN_MS = 1500; // an X-ray's beam, once across the thing
+const SCAN_MS = 1500;
+// (an X-ray's insides pulled out of the real thing: how much bigger, how far up, turned how far, and how fast)
+const LIFT = { grow: 1.7, up: 0.85, yaw: 34, pitch: 30, ms: 380, top: 70, bottom: 170 };
+// (the walk-through: how far a model turns to show the part being talked about, how quickly, and how far off its middle
+// a part has to be for it to, in model units: a model's about 2 across)
+const FOCUS = { deg: 35, ms: 650, min: 0.16 };
+// (an X-ray pulled apart in layers: how far apart each layer goes, a share of its size, and the casing's lift above them)
+const LAYERS = { gap: 0.2, lid: 1.4 };
+const SURGE_MS = 1600; // (what flows through an X-rayed thing rushing, after it's touched)
+const FEEL = { holdMs: 550, litMs: 450, againMs: 900 }; // (a fingertip on the real thing under an X-ray) // an X-ray's beam, once across the thing
 const XRAY = { glow: 0x5fd7ff, tint: "rgba(2, 12, 30, 0.8)", grid: "rgba(110, 220, 255, 0.07)", edge: "rgba(150, 230, 255, 0.9)" };
 const HILITE_MS = 2400;
 const TAP = { ms: 350, px: 9, doubleMs: 300 };
 const FOV = 28;
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+const ease = (t) => t * t * (3 - 2 * t);
 const rad = (d) => (d * Math.PI) / 180;
 
 export class Models3D {
@@ -408,6 +419,49 @@ export class Models3D {
     g.restore();
     this.canvas.style.clipPath = md.explode > 0.05 ? "" : `polygon(${pts.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(", ")})`;
     this.xrayShown = true;
+  }
+
+  /** Your real hand over an X-ray: the camera's own picture of it painted back over the insides, so your finger's in
+   *  front of them, as it's in front of the ink (marks.js hides the ink under it the same way). `this.hands`: your
+   *  hands' shapes on the screen (lib/handshape.js), kept up to date by the app */
+  drawHandOver(on) {
+    const shapes = on ? this.hands || [] : [];
+    if (!shapes.length && !this.handShown) return;
+    const c = (this.handCanvas ||= (() => {
+      const n = document.createElement("canvas");
+      n.id = "xray-hand";
+      this.canvas.parentNode.insertBefore(n, this.canvas.nextSibling);
+      return n;
+    })());
+    const W = this.canvas.clientWidth, H = this.canvas.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) [c.width, c.height] = [Math.round(W * dpr), Math.round(H * dpr)];
+    const g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    this.handShown = false;
+    const v = (this.video ||= this.root.querySelector("video"));
+    if (!shapes.length || !v?.videoWidth) return;
+    // (the hand's shape, a little bigger, its edge soft, as a mask; then the camera's picture only where it is)
+    g.save();
+    g.lineCap = g.lineJoin = "round";
+    g.strokeStyle = g.fillStyle = "#fff";
+    for (const [grow, alpha] of [[shapes[0].size * 0.12, 0.45], [shapes[0].size * 0.04, 1]]) {
+      g.globalAlpha = alpha;
+      for (const sh of shapes) {
+        for (const p of handPaths(sh, grow)) {
+          const path = new Path2D(p.d);
+          g.lineWidth = p.width;
+          g.stroke(path);
+          if (p.fill) g.fill(path);
+        }
+      }
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = "source-in";
+    const k = Math.max(W / v.videoWidth, H / v.videoHeight);
+    g.drawImage(v, (W - v.videoWidth * k) / 2, (H - v.videoHeight * k) / 2, v.videoWidth * k, v.videoHeight * k);
+    g.restore();
+    this.handShown = true;
   }
 
   xrayOff() {
@@ -1021,6 +1075,16 @@ export class Models3D {
       rect.w = rect.x1 - rect.x0;
       rect.h = rect.y1 - rect.y0;
       out.xray = { rect, outline: (xr.outline || roundRect(xb)).map(tx) };
+      // (its insides pulled out: up off the real thing, bigger, into the clear part of the screen above it)
+      const L = ease(md.lift || 0);
+      if (L > 0.001) {
+        const W = this.canvas.clientWidth || 390, H = this.canvas.clientHeight || 844;
+        const S2 = Math.min(S * LIFT.grow, W * 0.96, (H - LIFT.top - LIFT.bottom) * 0.82);
+        const cx2 = clamp(cx, S2 / 2 + 4, W - S2 / 2 - 4);
+        const cy2 = clamp(cy - S * LIFT.up, LIFT.top + S2 / 2, Math.max(LIFT.top + S2 / 2, H - LIFT.bottom - S2 / 2));
+        const [lx, ly, lS] = [cx + (cx2 - cx) * L, cy + (cy2 - cy) * L, S + (S2 - S) * L];
+        Object.assign(out, { cx: lx, cy: ly, S: lS, x0: lx - lS / 2, y0: ly - lS / 2, x1: lx + lS / 2, y1: ly + lS / 2 });
+      }
     }
     return out;
   }
@@ -1061,8 +1125,8 @@ export class Models3D {
       // its camera: round its middle, at its angle (the surface's turn too), far enough back to fit it
       const cam = md.camera;
       const k = 1 - Math.exp(-dt / 220);
-      const sway = md.xray || this.reduced || now - Math.max(md.touchedAt, md.builtAt || md.born) < (md.touchedAt ? SWAY.restMs : 0) ? 0 : SWAY.deg * Math.sin(((now - md.born) / SWAY.ms) * Math.PI * 2);
-      const yaw = rad(md.yaw + (md.touchedAt && now - md.touchedAt < SWAY.restMs ? 0 : sway)), pitch = rad(clamp(md.pitch, -60, 75));
+      const sway = (md.xray && !md.explodeTo) || this.reduced || now - Math.max(md.touchedAt, md.builtAt || md.born) < (md.touchedAt ? SWAY.restMs : 0) ? 0 : SWAY.deg * Math.sin(((now - md.born) / SWAY.ms) * Math.PI * 2);
+      const yaw = rad(md.yaw + (md.focusOff || 0) + (md.touchedAt && now - md.touchedAt < SWAY.restMs ? 0 : sway)), pitch = rad(clamp(md.pitch, -60, 75));
       const fwd = new T.Vector3(Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw));
       const right = new T.Vector3(0, 1, 0).cross(fwd).normalize();
       const up = fwd.clone().cross(right);
@@ -1071,7 +1135,7 @@ export class Models3D {
       let need = 0.3;
       const c = new T.Vector3();
       // (an X-ray: its casing fills the real thing's box, so its insides line up on it; else all of it fits its square)
-      const xr = md.xray && at.xray;
+      const xr = md.xray && at.xray && (md.lift || 0) < 0.5;
       const hull = xr && md.casingHull.length ? md.casingHull : md.hull;
       const kx = xr ? Math.max(0.05, at.xray.rect.w / at.S) : 1, ky = xr ? Math.max(0.05, at.xray.rect.h / at.S) : 1;
       for (const p of hull) {
@@ -1115,6 +1179,7 @@ export class Models3D {
       }
     }
     if (!xrayed) this.xrayOff();
+    this.drawHandOver(xrayed);
     this.stats.frames++;
     this.stats.ms = this.stats.ms * 0.9 + (performance.now() - t0) * 0.1;
   }
@@ -1122,6 +1187,33 @@ export class Models3D {
   /** A model's parts as they are now: flying in, moving as they do, pulled apart, lit up */
   animate(md, now, dt) {
     md.explode += (md.explodeTo - md.explode) * (1 - Math.exp(-dt / 200));
+    // the walk-through, filmed: the model turned a little to show the part being talked about, head on (not an X-ray,
+    // which stays lined up; not while it's being handled; back as it was once the talk's moved on)
+    if (!md.xray && !this.reduced) {
+      const hl = md.hilite && now < md.hilite.until ? md.hilite.id : null;
+      let want = 0;
+      if (hl && now - (md.touchedAt || 0) > SWAY.restMs && md.explode < 0.05) {
+        const it = md.parts.get(hl);
+        const c = it?.landed ? this.partCenter(it).sub(md.target?.center || md.center) : null;
+        if (c && Math.hypot(c.x, c.z) > FOCUS.min) {
+          const face = (Math.atan2(c.x, c.z) * 180) / Math.PI;
+          want = clamp(((face - md.yaw + 540) % 360) - 180, -FOCUS.deg, FOCUS.deg);
+        }
+      }
+      md.focusOff = (md.focusOff || 0) + (want - (md.focusOff || 0)) * (1 - Math.exp(-dt / FOCUS.ms));
+    }
+    // an X-ray's insides pulled out of the real thing: lifted, turned to show them off (and turnable), and back in
+    if (md.xray) {
+      const to = md.explodeTo ? 1 : 0, lift = md.lift || 0;
+      md.lift = Math.abs(to - lift) < 0.002 ? to : lift + (to - lift) * (1 - Math.exp(-dt / LIFT.ms));
+      if (!md.explodeTo) md.turned = false;
+      if (!md.turned) {
+        const k = 1 - Math.exp(-dt / LIFT.ms);
+        const ty = md.view.yaw + LIFT.yaw * md.lift, tp = md.view.pitch + (LIFT.pitch - md.view.pitch) * md.lift;
+        md.yaw = Math.abs(ty - md.yaw) < 0.01 ? ty : md.yaw + (ty - md.yaw) * k;
+        md.pitch = Math.abs(tp - md.pitch) < 0.01 ? tp : md.pitch + (tp - md.pitch) * k;
+      }
+    }
     let flying = null;
     // an X-ray's scan: a beam across it, again and again while it's built and once more after the last part's come;
     // each part shows as the beam goes over it
@@ -1130,13 +1222,20 @@ export class Models3D {
       const t = now - (md.scanT0 ??= now);
       if ((md.ended || md.mark.model3d?.ended) && md.scanStop == null) md.scanStop = (Math.floor(t / SCAN_MS) + 2) * SCAN_MS;
       md.beam = r && (md.scanStop == null || t < md.scanStop) ? { x: r.x0 - 14 + (r.w + 28) * ((t % SCAN_MS) / SCAN_MS) } : null;
+      // (each pass of the beam heard as a soft rising sweep)
+      const pass = Math.floor(t / SCAN_MS);
+      if (md.beam && pass !== md.pass) {
+        md.pass = pass;
+        this.sound?.scan?.(SCAN_MS);
+      }
     }
     for (const it of md.parts.values()) {
       if (md.xray && !it.revealed) {
         const [px] = it.meshes.length ? this.toScreen(md, new T.Vector3().setFromMatrixPosition(it.holder.matrixWorld)) : [0];
         if (!it.meshes.length || (md.beam && Number.isFinite(px) && md.beam.x >= px - 2) || (md.scanStop != null && now - md.scanT0 >= md.scanStop)) {
           it.revealed = now;
-          this.sound?.land?.();
+          // (found: a blip, each a little higher than the last)
+          if (it.meshes.length) this.sound?.blip ? this.sound.blip((md.found = (md.found || 0) + 1)) : this.sound?.land?.();
         } else {
           it.holder.scale.setScalar(0.0001);
           flying = it;
@@ -1188,18 +1287,21 @@ export class Models3D {
       }
       // pulled apart: along its own way out, or out from the middle
       if (md.explode > 0.001 && (p.explode || !p.parent)) {
-        const v = p.explode ? new T.Vector3(...p.explode) : this.outward(md, it);
+        const v = md.xray ? this.layerOut(md, it) : p.explode ? new T.Vector3(...p.explode) : this.outward(md, it);
         h.position.addScaledVector(v, md.explode);
       }
       // dots running along its flow
       if (it.flow) {
-        const s = ((now - it.landed) / 1000) * p.flow.speed;
+        // (surging for a moment when the real thing's touched under an X-ray: what flows through it rushes, bigger)
+        const surge = this.surgeOf(md, now);
+        it.flowS = (it.flowS ?? 0) + (dt / 1000) * p.flow.speed * (1 + 3 * surge);
+        const s = it.flowS;
         for (const d of it.flow.dots) {
           const u2 = (d.k + s) % 1;
           d.dot.position.copy(it.flow.curve.getPointAt(u2));
           // (dots come in at one end and fade out at the other, unless it's a loop: a track, a belt, a circuit)
           const fade = p.closed ? 1 : Math.min(1, u2 * 8, (1 - u2) * 8);
-          d.dot.scale.setScalar(0.4 + 0.6 * fade);
+          d.dot.scale.setScalar((0.4 + 0.6 * fade) * (1 + 0.7 * surge));
         }
       }
     }
@@ -1217,10 +1319,12 @@ export class Models3D {
         const flash = it.revealed ? Math.max(0, 1 - (now - it.revealed) / 450) : 0;
         const appear = it.revealed ? Math.min(1, (now - it.revealed) / 220) : 0;
         const fade = hl && !on ? 0.4 : 1;
+        // (what gives off light blinks fast while the signal surges through: an IR LED firing, as a camera sees one)
+        const blink = it.spec.glow > 0 ? this.surgeOf(md, now) * (Math.sin(now / 45) > 0 ? 1 : 0.15) : 0;
         for (const m of mats) {
-          m.uniforms.hi.value.setHex(on ? HILITE : 0xffffff);
-          m.uniforms.hiAmt.value = on ? 0.45 + 0.2 * Math.sin(now / 140) : flash * 0.85;
-          m.uniforms.opacity.value = m.userData.opacity * appear * fade;
+          m.uniforms.hi.value.setHex(on ? HILITE : blink ? 0xffe2f4 : 0xffffff);
+          m.uniforms.hiAmt.value = Math.max(on ? 0.45 + 0.2 * Math.sin(now / 140) : flash * 0.85, blink * 0.95);
+          m.uniforms.opacity.value = m.userData.opacity * appear * Math.max(fade, blink);
         }
         continue;
       }
@@ -1308,6 +1412,53 @@ export class Models3D {
     [h.position, h.quaternion, h.scale].forEach((v, i) => v.copy(keep[i]));
     it.out = c.lengthSq() > 1e-4 ? c.multiplyScalar(0.55) : new T.Vector3();
     return it.out;
+  }
+
+  /** An X-ray pulled apart, as an exploded assembly drawing shows a thing: its insides in layers, apart along its
+   *  slimmest way (a remote's or a TV's front to back), in the order they sit, the casing lifted off the top like a lid
+   *  → this part's way out */
+  layerOut(md, it) {
+    if (!md.layers) {
+      const hull = md.casingHull.length ? md.casingHull : md.hull;
+      const lo = new T.Vector3(Infinity, Infinity, Infinity), hi = new T.Vector3(-Infinity, -Infinity, -Infinity);
+      for (const q of hull) {
+        lo.min(q);
+        hi.max(q);
+      }
+      const size = hi.clone().sub(lo), mid = lo.clone().add(hi).multiplyScalar(0.5);
+      const axis = size.x <= size.y && size.x <= size.z ? new T.Vector3(1, 0, 0) : size.y <= size.z ? new T.Vector3(0, 1, 0) : new T.Vector3(0, 0, 1);
+      // (the way that faced the camera in the photo is up: the front comes off first)
+      const view = new T.Vector3(Math.sin(rad(md.view.yaw)) * Math.cos(rad(md.view.pitch)), Math.sin(rad(md.view.pitch)), Math.cos(rad(md.view.yaw)) * Math.cos(rad(md.view.pitch)));
+      if (axis.dot(view) < 0) axis.negate();
+      const span = Math.max(size.x, size.y, size.z, 0.2);
+      // each top part's height along it, at rest; parts about level share a layer
+      const top = [...md.parts.values()].filter((x) => x.meshes.length && !x.spec.parent);
+      const height = new Map();
+      for (const x of top) {
+        const h = x.holder, keep = [h.position.clone(), h.quaternion.clone(), h.scale.clone()];
+        h.position.copy(x.base.pos);
+        h.quaternion.copy(x.base.quat);
+        h.scale.copy(x.base.scale);
+        md.root.updateMatrixWorld(true);
+        height.set(x.spec.id, this.partCenter(x).sub(mid).dot(axis));
+        [h.position, h.quaternion, h.scale].forEach((v, i) => v.copy(keep[i]));
+      }
+      md.root.updateMatrixWorld(true);
+      const order = top.filter((x) => !x.spec.casing).sort((a, b) => height.get(a.spec.id) - height.get(b.spec.id));
+      const layerOf = new Map();
+      let n = -1, last = -Infinity;
+      for (const x of order) {
+        const h = height.get(x.spec.id);
+        if (h - last > span * 0.015) n++;
+        last = h;
+        layerOf.set(x.spec.id, n);
+      }
+      const gap = span * LAYERS.gap, count = n + 1;
+      md.layers = new Map();
+      for (const [id, l] of layerOf) md.layers.set(id, axis.clone().multiplyScalar((l - (count - 1) / 2) * gap));
+      for (const x of top) if (x.spec.casing) md.layers.set(x.spec.id, axis.clone().multiplyScalar(((count - 1) / 2 + LAYERS.lid) * gap));
+    }
+    return md.layers.get(it.spec.id) || new T.Vector3();
   }
 
   /** Whether a part is inside (a child of) the part with id `id` */
@@ -1425,11 +1576,19 @@ export class Models3D {
       this.hinted = true;
       md.hint = document.createElement("div");
       md.hint.className = "m3-hint";
-      md.hint.textContent = md.xray ? "tap a part · double-tap to pull its insides out" : "drag to turn · tap a part · double-tap to open it up";
+      md.hint.textContent = md.xray ? "touch a part on the real one · double-tap to pull its insides out" : "drag to turn · tap a part · double-tap to open it up";
       this.labels.appendChild(md.hint);
       md.hintAt = now;
     }
     if (!md.hint) return;
+    // (pulled out: how to turn it and put it back, shown again)
+    const out = !!(md.xray && md.explodeTo);
+    if (md.xray && out !== !!md.hintOut) {
+      md.hintOut = out;
+      md.hint.textContent = out ? "drag to turn · tap a part · double-tap to put it back" : "touch a part on the real one · double-tap to pull its insides out";
+      md.hintW = 0;
+      md.hintAt = now;
+    }
     const t = now - md.hintAt;
     md.hint.style.opacity = t < 5200 ? "1" : "0";
     // (under the model and its labels, kept on the screen; over them if there's no room under)
@@ -1462,6 +1621,49 @@ export class Models3D {
 
   highlight(md, id, ms = HILITE_MS) {
     md.hilite = { id, until: performance.now() + ms };
+  }
+
+  /** How much what flows through a model is surging now (0 to 1): for a moment after the real thing's touched */
+  surgeOf(md, now) {
+    return md.surge ? Math.max(0, 1 - (now - md.surge) / SURGE_MS) : 0;
+  }
+
+  /** Whether an X-ray's up (so the app keeps looking for your fingertip on the real thing) */
+  xrayUp() {
+    for (const md of this.items.values()) if (md.xray && md.ready) return true;
+    return false;
+  }
+
+  /** Your fingertips on the screen ([[x, y]…]) over the real thing an X-ray's on: the part under one lights up in the
+   *  X-ray (the rest dim), and what flows through the thing surges, as a press would send it; held there a moment, that
+   *  part's returned, once a touch, to be said → {md, part} or null */
+  feel(tips, now) {
+    let md = null;
+    for (const m of this.items.values()) if (m.xray && m.done && m.explode < 0.05 && m.at) md = m;
+    if (!md) return null;
+    let id = null;
+    for (const [x, y] of tips) if ((id = this.pick(md, x, y, { parts: true }))) break;
+    const f = (md.feel ||= { id: null, since: 0, left: 0, said: null });
+    if (!id) {
+      // (gone for a moment: the same part can be said again when it's touched again)
+      if (f.id) f.left = now;
+      f.id = null;
+      if (f.said && now - f.left > FEEL.againMs) f.said = null;
+      return null;
+    }
+    if (id !== f.id) {
+      f.id = id;
+      f.since = now;
+      md.surge = now;
+    }
+    this.highlight(md, id, FEEL.litMs);
+    if (now - md.surge > SURGE_MS * 0.6) md.surge = now - SURGE_MS * 0.3; // (held: it keeps flowing)
+    if (now - f.since < FEEL.holdMs || f.said === id) return null;
+    f.said = id;
+    md.saidId = id;
+    md.pinned = { id, until: now + 3200 };
+    this.highlight(md, id, 3200);
+    return { md, part: md.parts.get(id).spec };
   }
 
   /** A model's labelled parts, in order: [{n, text, id, about}] */
@@ -1516,10 +1718,12 @@ export class Models3D {
     const x = e.clientX - r.left, y = e.clientY - r.top;
     g.pointers.set(e.pointerId, { x, y });
     const md = g.md;
-    if (md.xray) {
+    // (an X-ray stays lined up on the real thing; pulled out, it can be turned)
+    if (md.xray && !md.explodeTo) {
       if (!g.moved && Math.hypot(x - g.x0, y - g.y0) > TAP.px) g.moved = true;
       return;
     }
+    if (md.xray && g.moved) md.turned = true;
     if (g.pointers.size >= 2) {
       const [a, b] = [...g.pointers.values()];
       md.zoom = clamp(g.zoom0 * (Math.hypot(a.x - b.x, a.y - b.y) / g.dist0), 0.5, 2.4);
@@ -1568,19 +1772,26 @@ export class Models3D {
   }
 
   /** The part at a point on the screen: a label's, or the first thing the camera meets there */
-  pick(md, x, y) {
-    // (a label where it is now first, then where it was a frame ago)
-    for (const l of md.labels) {
-      const s = l.at;
-      if (s && x >= s.x - 4 && x <= s.x + l.w + 4 && y >= s.y - 4 && y <= s.y + l.h + 4) return l.it.spec.id;
+  pick(md, x, y, { parts = false } = {}) {
+    // (a label where it is now first, then where it was a frame ago; a fingertip on the real thing: only its parts)
+    if (!parts) {
+      for (const l of md.labels) {
+        const s = l.at;
+        if (s && x >= s.x - 4 && x <= s.x + l.w + 4 && y >= s.y - 4 && y <= s.y + l.h + 4) return l.it.spec.id;
+      }
+      for (const l of md.labels) if (this.onLabel(l, x, y)) return l.it.spec.id;
     }
-    for (const l of md.labels) if (this.onLabel(l, x, y)) return l.it.spec.id;
     const at = md.at;
     if (!at) return null;
     const ndc = new T.Vector2(((x - at.x0) / at.S) * 2 - 1, 1 - ((y - at.y0) / at.S) * 2);
     this.ray.far = Infinity;
     this.ray.setFromCamera(ndc, md.camera);
-    const hits = this.ray.intersectObject(md.root, true).filter((h) => !h.object.userData.skip && h.object.userData.part && h.object.material?.opacity > 0.15);
+    let hits = this.ray.intersectObject(md.root, true).filter((h) => !h.object.userData.skip && h.object.userData.part && h.object.material?.opacity > 0.15);
+    // (an X-ray: what's inside, shown, not the casing round it all)
+    if (md.xray) hits = hits.filter((h) => {
+      const it = md.parts.get(h.object.userData.part);
+      return it?.revealed && !it.spec.casing;
+    });
     // (a glass casing in front: what's behind it is what they meant)
     const solid = hits.find((h) => h.object.material.opacity > 0.6) || hits[0];
     if (!solid) return null;

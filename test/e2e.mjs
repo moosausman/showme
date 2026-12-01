@@ -2383,8 +2383,24 @@ await test("X-ray: 'x-ray this remote' darkens the real remote within its outlin
   const b = await chromium.launch({ headless: !process.argv.includes("--headed"), args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${still}`] });
   const context = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, permissions: ["camera", "microphone"] });
   await context.addInitScript(() => localStorage.setItem("showme:intro", "seen"));
+  // (a stand-in hand tracker: a hand with its index finger out, its fingertip at window.__tip, normalised in the frame)
+  await context.addInitScript(() => {
+    window.__tip = null;
+    window.__showmeFakeHands = () => {
+      const tip = window.__tip;
+      if (!tip) return [];
+      const P = [[0, 0]], L = [0.15, 0.14, 0.15, 0.14, 0.12];
+      [[-0.2, -0.2], [-0.13, -0.52], [0, -0.55], [0.13, -0.52], [0.24, -0.46]].forEach(([kx, ky], f) => {
+        P.push([kx, ky]);
+        if (f === 1) for (let j = 1; j <= 3; j++) P.push([kx, ky - L[f] * j]);
+        else P.push([kx, ky - L[f] * 0.6], [kx, ky + L[f] * 0.1], [kx, ky + L[f] * 0.7]);
+      });
+      const lm = P.map(([x, y]) => [x * 0.17, y * 0.3]);
+      return [{ lm: lm.map(([x, y]) => [x + tip[0] - lm[8][0], y + tip[1] - lm[8][1]]), handed: "Right", score: 0.95 }];
+    };
+  });
   const page = await context.newPage();
-  await page.goto(`${BASE}/?mock=live&speak=0&script=mock/xray-script.json&buildrate=12`);
+  await page.goto(`${BASE}/?mock=live&speak=0&hands=fake&script=mock/xray-script.json&buildrate=12`);
   await page.click("#btn-start");
   await page.waitForSelector("#app[data-phase='live']", { timeout: 8000 });
   // mid-scan: the remote darkened within its outline, some of its insides shown, not all
@@ -2421,6 +2437,28 @@ await test("X-ray: 'x-ray this remote' darkens the real remote within its outlin
     await page.waitForTimeout(200);
   }
   await shot(page, "xray-2-insides");
+  // your fingertip on the real remote's power button: it lights up in the X-ray, the signal surges through to the LED,
+  // and held there, it's said what it is; your finger's painted back in front of the insides
+  await page.waitForFunction(() => !window.__showme.client.texts?.length || performance.now() > 0, null, { timeout: 1000 });
+  const tip = await page.evaluate(async () => {
+    const { toImage } = await import("/lib/cover.js");
+    const M = window.__showme.models, md = [...M.items.values()][0], mesh = md.parts.get("pwr").meshes[0];
+    const v = mesh.geometry.boundingBox.getCenter(mesh.position.clone()).applyMatrix4(mesh.matrixWorld);
+    const [x, y] = M.toScreen(md, v);
+    return { x, y, uv: toImage(window.__showme.marks.map(), x, y) };
+  });
+  await page.evaluate((uv) => (window.__tip = uv), tip.uv);
+  await page.waitForFunction(() => (window.__showme.S.feels || 0) >= 1, null, { timeout: 8000, polling: 100 });
+  const felt = await page.evaluate(({ x, y }) => {
+    const S = window.__showme.S, M = window.__showme.models, md = [...M.items.values()][0];
+    const c = document.getElementById("xray-hand"), k = c ? c.width / c.clientWidth : 1;
+    const px = c ? c.getContext("2d").getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data[3] : 0;
+    return { felt: S.felt, lit: md.hilite && performance.now() < md.hilite.until ? md.hilite.id : null, surge: M.surgeOf(md, performance.now()), hand: px, lock: window.__showme.sound.stats.lock };
+  }, tip);
+  await page.evaluate(() => (window.__tip = null));
+  console.log(`     touched the real power button: ${JSON.stringify(felt)}`);
+  check(felt.felt === "pwr" && felt.lit === "pwr" && felt.surge > 0 && felt.hand > 200, `a fingertip on the real thing didn't light up its part, surge and show the finger: ${JSON.stringify(felt)}`);
+  await page.waitForFunction(() => { const md = [...window.__showme.models.items.values()][0]; return !md.feel?.id; }, null, { timeout: 4000, polling: 100 });
   // a drag doesn't turn it out of line with the real one
   const yaw0 = await page.evaluate(() => [...window.__showme.models.items.values()][0].yaw);
   await page.mouse.move((done.rect[0] + done.rect[1]) / 2, (done.rect[2] + done.rect[3]) / 2);
@@ -2436,6 +2474,31 @@ await test("X-ray: 'x-ray this remote' darkens the real remote within its outlin
   check(Math.abs(cw - w) < w * 0.06 && Math.abs((done.casing[0] + done.casing[1]) / 2 - (done.rect[0] + done.rect[1]) / 2) < w * 0.05, `its casing isn't lined up on the remote: ${done.casing.map(Math.round)} vs ${done.rect.map(Math.round)}`);
   check(lit.length >= 2, `its parts weren't lit as they were named: ${lit.join(", ")}`);
   check(yaw1 === yaw0, `a drag turned it out of line: ${yaw0} → ${yaw1}`);
+  // a double tap pulls its insides out of the real remote: up, bigger, turned to a three-quarter view, apart in layers
+  // (the casing lifted off like a lid), no longer clipped to the remote; turnable; a double tap puts them back, lined up
+  const pose = () => page.evaluate(() => {
+    const M = window.__showme.models, md = [...M.items.values()][0];
+    const off = (id) => md.parts.get(id).holder.position.clone().sub(md.parts.get(id).base.pos).length();
+    return { lift: md.lift || 0, explode: md.explode, yaw: md.yaw, view: md.view.yaw, at: [md.at.cx, md.at.cy, md.at.S], clip: !!document.getElementById("models").style.clipPath, hint: md.hint?.textContent || "", lid: off("case"), board: off("pcb") };
+  });
+  const p0 = await pose();
+  await page.mouse.dblclick(p0.at[0], p0.at[1]);
+  await page.waitForFunction(() => { const md = [...window.__showme.models.items.values()][0]; return md.lift > 0.95 && md.explode > 0.95; }, null, { timeout: 12000, polling: 100 });
+  const p1 = await pose();
+  await shot(page, "xray-3-pulled-out");
+  await page.mouse.move(p1.at[0], p1.at[1]);
+  await page.mouse.down();
+  await page.mouse.move(p1.at[0] + 60, p1.at[1], { steps: 5 });
+  await page.mouse.up();
+  const p2 = await pose();
+  await page.mouse.dblclick(p2.at[0], p2.at[1]);
+  await page.waitForFunction(() => { const md = [...window.__showme.models.items.values()][0]; return md.lift < 0.01 && md.explode < 0.01 && md.yaw === md.view.yaw; }, null, { timeout: 15000, polling: 100 });
+  const p3 = await pose();
+  console.log(`     pulled out: up ${Math.round(p0.at[1] - p1.at[1])} px, ${Math.round(p0.at[2])} → ${Math.round(p1.at[2])} px across, turned ${Math.round(p1.yaw - p1.view)}°, the lid off ${p1.lid.toFixed(2)} (the board ${p1.board.toFixed(2)}); turned by a drag to ${Math.round(p2.yaw)}°; back: ${Math.round(p3.at[2])} px, ${p3.yaw}°`);
+  check(p1.at[1] < p0.at[1] - 20 && p1.at[2] > p0.at[2] * 1.1 && Math.abs(p1.yaw - p1.view) > 20 && !p1.clip && /put it back/.test(p1.hint), `its insides didn't come out of the remote: ${JSON.stringify({ p0, p1 })}`);
+  check(p1.lid > p1.board + 0.2, `it didn't come apart in layers, the casing off like a lid: ${JSON.stringify(p1)}`);
+  check(Math.abs(p2.yaw - p1.yaw) > 15, `pulled out, a drag didn't turn it: ${p1.yaw} → ${p2.yaw}`);
+  check(Math.abs(p3.at[2] - p0.at[2]) < 2 && p3.clip && p3.yaw === p3.view && /pull its insides out/.test(p3.hint), `put back, it isn't lined up on the remote again: ${JSON.stringify({ p0, p3 })}`);
   // the eraser: gone, the remote as it was
   await page.click("#btn-clear");
   await page.waitForFunction(() => window.__showme.models.items.size === 0 && !document.getElementById("models").style.clipPath, null, { timeout: 3000 });
