@@ -441,6 +441,9 @@ scripts/   vendor.mjs: copies MediaPipe into public/vendor/ on npm install; thre
            bundle in public/vendor/ (npm run three)
 ```
 
+Picking the project up? [CONTEXT.md](CONTEXT.md) has the whole context in one file: where it stands, the
+architecture, where each feature lives, how to run and test it, the decisions behind it, and what's still open.
+
 ## Credits
 
 - **Inspiration:** [Clicky](https://heyclicky.com), the AI buddy that lives by your cursor and points at things.
